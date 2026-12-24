@@ -985,6 +985,11 @@ fn fit_of(
     e0: &str,
     sigma2: &str,
 ) -> Result<FeffitResult, feffit::FitError> {
+    feffit(params, &mut one_path(e0, sigma2))
+}
+
+/// What [`fit_of_x`] fits.
+fn one_path(e0: &str, sigma2: &str) -> [FitDataSet; 1] {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let transform = || {
         Transform::new(
@@ -1024,7 +1029,7 @@ fn fit_of(
     let wiggle = |(i, v): (usize, &f64)| v * (1.0 + 1e-6 * (0.1 * i as f64).sin());
     let chi = chi.iter().enumerate().map(wiggle).collect();
 
-    let mut fit = [FitDataSet {
+    [FitDataSet {
         dataset: DataSet::new(k, chi, vec![path()], transform()),
         specs: vec![PathSpec {
             s02: Spec::Expr("amp".into()),
@@ -1033,8 +1038,68 @@ fn fit_of(
             ..PathSpec::defaults(degen)
         }],
         epsilon_k: None,
-    }];
-    feffit(params, &mut fit)
+    }]
+}
+
+/// The answer of the fit without its search, down to the path's expression a
+/// reason is about.
+#[test]
+fn feffit_check_refuses_what_the_fit_does() {
+    use feffit::{FitError, PathExpr, feffit_check};
+    let param = |name| Some(PathExpr::Param(name));
+    let definition = |name: &str| Some(PathExpr::Definition(name.to_owned()));
+    let debye = "sigma2_debye(1e12, 1 + x)";
+    let cases = [
+        ("nothing", "0", "ss*x", "0.5 * reff", None, None),
+        ("a name of none", "etok", "x", "", None, param("e0")),
+        (
+            "a function of none",
+            "0",
+            "coth(x)",
+            "",
+            None,
+            param("sigma2"),
+        ),
+        (
+            "no expression",
+            "0",
+            "1.0d-3 * x",
+            "",
+            None,
+            param("sigma2"),
+        ),
+        ("an argument", "0", debye, "", None, param("sigma2")),
+        ("a definition's", "0", "ss", debye, None, definition("ss")),
+        ("a definition", "0", "ss*x", "2 * AMP", None, None),
+        ("a cycle", "0", "x", "ss + 1", None, None),
+        ("not used", "0", "0.004", "", None, None),
+        ("a path's name", "0", "x", "", Some("reff"), None),
+        ("not finite", "0", "sqrt(-x)", "", None, None),
+        ("too large", "0", "-30 - x", "", None, None),
+    ];
+    for (what, e0, sigma2, ss, fixed, expr) in cases {
+        let mut params = Parameters::new();
+        params.add_var("amp", 1.0);
+        params.add_var("x", 1e-3);
+        if !ss.is_empty() {
+            params.add_expr("ss", ss);
+        }
+        if let Some(name) = fixed {
+            params.add_fixed(name, 2.5);
+        }
+        let mut fds = one_path(e0, sigma2);
+        let before = format!("{params:?}");
+        let checked = feffit_check(&params, &mut fds);
+        assert_eq!(format!("{params:?}"), before, "{what}");
+        let about = match &checked {
+            Err(FitError::Path { expr, .. }) => expr.clone(),
+            _ => None,
+        };
+        assert_eq!(about, expr, "{what}: {checked:?}");
+        let fitted = feffit(&mut params, &mut fds).map(|_| ());
+        assert_eq!(format!("{checked:?}"), format!("{fitted:?}"), "{what}");
+        assert_eq!(checked.is_ok(), what == "nothing", "{what}: {checked:?}");
+    }
 }
 
 /// lmfit's start on a bound is where its transform is flat: from there it may

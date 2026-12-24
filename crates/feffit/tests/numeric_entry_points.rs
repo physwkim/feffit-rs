@@ -73,7 +73,8 @@ use feffit::xasproc::{
     mback_norm, pre_edge, preedge::norm_range, xas_convolve, xas_deconvolve,
 };
 use feffit::{
-    DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
+    DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_check, feffit_eval,
+    xafsft,
 };
 use num_complex::Complex64;
 use rayon::prelude::*;
@@ -829,6 +830,9 @@ fn data_sets() -> Vec<Case> {
                 fds[0].epsilon_k = fds[0].epsilon_k.or(Some(0.01));
                 fit(params, fds)
             })
+        }),
+        ("feffit_check", |at| {
+            at_fits(at, |params, fds| says!(feffit_check(params, fds)))
         }),
         ("feffit_eval", |at| {
             at_fits(at, |params, fds| {

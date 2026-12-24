@@ -195,6 +195,15 @@ pub struct FeffitResult {
     pub bic: f64,
 }
 
+/// The expression of a path that a [`FitError::Path`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathExpr {
+    /// The path's own, for this one of [`PATH_PNAMES`].
+    Param(&'static str),
+    /// The per-path definition of this name, one of the fit's parameters.
+    Definition(String),
+}
+
 /// Errors raised while setting up or running a [`feffit`] fit.
 #[derive(Debug)]
 pub enum FitError {
@@ -206,10 +215,12 @@ pub enum FitError {
     DataSet { dataset: usize, reason: String },
     /// A path cannot be computed, or an expression of its own failed to parse
     /// or evaluate. `dataset` is the place, from 0, of its data set in the fit,
-    /// and `path` its own in [`DataSet::paths`].
+    /// and `path` its own in [`DataSet::paths`]; `expr` is none where the path
+    /// itself is refused.
     Path {
         dataset: usize,
         path: usize,
+        expr: Option<PathExpr>,
         reason: String,
     },
     /// A parameter has the name of a path-local symbol, which every
@@ -232,6 +243,7 @@ impl std::fmt::Display for FitError {
                 dataset,
                 path,
                 reason,
+                ..
             } => write!(f, "dataset {dataset}, path {path}: {reason}"),
             FitError::PathSymbolName(n) => {
                 write!(f, "parameter '{n}' has the name of a path value; rename it")
@@ -272,23 +284,30 @@ impl FitError {
         FitError::Path {
             dataset,
             path,
+            expr: None,
             reason: reason.to_string(),
         }
     }
 
-    /// The refusal of an expression evaluated for the path at `place`: its own,
-    /// or that of the per-path definition `def`, which is told by its name. The
-    /// path is told too where its file may be what is wrong.
-    fn of_expr(place: (usize, usize), def: Option<&str>, e: ExprError) -> Self {
-        match (e, def) {
+    /// The refusal of the expression `of` evaluated for the path at
+    /// `(data set, path)`. A per-path definition is told by its name, and the
+    /// path too where its file may be what is wrong.
+    fn of_expr((dataset, path): (usize, usize), of: PathExpr, e: ExprError) -> Self {
+        let reason = match (e, &of) {
             (ExprError::UnknownVar(n), _) if PATH_SYMBOLS.contains(&n.as_str()) => {
-                FitError::of_path(place, format!("its feff file gives no number for `{n}`"))
+                format!("its feff file gives no number for `{n}`")
             }
-            (e, None) => FitError::of_path(place, format!("path parameter expression: {e}")),
-            (e @ ExprError::Argument(..), Some(def)) => {
-                FitError::of_path(place, ParamError::Expr(def.to_owned(), e))
+            (e, PathExpr::Param(_)) => format!("path parameter expression: {e}"),
+            (e @ ExprError::Argument(..), PathExpr::Definition(def)) => {
+                ParamError::Expr(def.clone(), e).to_string()
             }
-            (e, Some(def)) => ParamError::Expr(def.to_owned(), e).into(),
+            (e, PathExpr::Definition(def)) => return ParamError::Expr(def.clone(), e).into(),
+        };
+        FitError::Path {
+            dataset,
+            path,
+            expr: Some(of),
+            reason,
         }
     }
 }
@@ -387,7 +406,8 @@ impl CompiledPathSpec {
                     CompiledSpec::Const(*v)
                 }
                 Spec::Expr(s) => {
-                    CompiledSpec::Expr(parse(s).map_err(|e| FitError::of_expr(place, None, e))?)
+                    let of = PathExpr::Param(name);
+                    CompiledSpec::Expr(parse(s).map_err(|e| FitError::of_expr(place, of, e))?)
                 }
             })
         };
@@ -417,27 +437,28 @@ impl CompiledPathSpec {
         let ctx = PathFuncCtx { fdat };
         for (name, e) in defs {
             let v = e.eval_ctx(&sym, &ctx);
-            let v = v.map_err(|e| FitError::of_expr(self.place, Some(name), e))?;
+            let of = || PathExpr::Definition(name.clone());
+            let v = v.map_err(|e| FitError::of_expr(self.place, of(), e))?;
             sym.insert(name.clone(), v);
         }
-        let ev = |c: &CompiledSpec| -> Result<f64, FitError> {
+        let ev = |name, c: &CompiledSpec| -> Result<f64, FitError> {
             match c {
                 CompiledSpec::Const(v) => Ok(*v),
                 CompiledSpec::Expr(e) => {
                     let v = e.eval_ctx(&sym, &ctx);
-                    v.map_err(|e| FitError::of_expr(self.place, None, e))
+                    v.map_err(|e| FitError::of_expr(self.place, PathExpr::Param(name), e))
                 }
             }
         };
         Ok(PathParams {
-            degen: ev(&self.degen)?,
-            s02: ev(&self.s02)?,
-            e0: ev(&self.e0)?,
-            ei: ev(&self.ei)?,
-            deltar: ev(&self.deltar)?,
-            sigma2: ev(&self.sigma2)?,
-            third: ev(&self.third)?,
-            fourth: ev(&self.fourth)?,
+            degen: ev("degen", &self.degen)?,
+            s02: ev("s02", &self.s02)?,
+            e0: ev("e0", &self.e0)?,
+            ei: ev("ei", &self.ei)?,
+            deltar: ev("deltar", &self.deltar)?,
+            sigma2: ev("sigma2", &self.sigma2)?,
+            third: ev("third", &self.third)?,
+            fourth: ev("fourth", &self.fourth)?,
         })
     }
 
@@ -459,28 +480,29 @@ impl CompiledPathSpec {
         let ctx = PathFuncCtx { fdat };
         for (name, e) in defs {
             let vg = e.eval_dual_ctx(&sym, &grads, &ctx);
-            let (v, g) = vg.map_err(|e| FitError::of_expr(self.place, Some(name), e))?;
+            let of = || PathExpr::Definition(name.clone());
+            let (v, g) = vg.map_err(|e| FitError::of_expr(self.place, of(), e))?;
             sym.insert(name.clone(), v);
             grads.insert(name.clone(), g);
         }
-        let ev = |c: &CompiledSpec| -> Result<(f64, Vec<f64>), FitError> {
+        let ev = |name, c: &CompiledSpec| -> Result<(f64, Vec<f64>), FitError> {
             match c {
                 CompiledSpec::Const(v) => Ok((*v, vec![0.0; nvar])),
                 CompiledSpec::Expr(e) => {
                     let vg = e.eval_dual_ctx(&sym, &grads, &ctx);
-                    vg.map_err(|e| FitError::of_expr(self.place, None, e))
+                    vg.map_err(|e| FitError::of_expr(self.place, PathExpr::Param(name), e))
                 }
             }
         };
         Ok([
-            ev(&self.degen)?,
-            ev(&self.s02)?,
-            ev(&self.e0)?,
-            ev(&self.ei)?,
-            ev(&self.deltar)?,
-            ev(&self.sigma2)?,
-            ev(&self.third)?,
-            ev(&self.fourth)?,
+            ev("degen", &self.degen)?,
+            ev("s02", &self.s02)?,
+            ev("e0", &self.e0)?,
+            ev("ei", &self.ei)?,
+            ev("deltar", &self.deltar)?,
+            ev("sigma2", &self.sigma2)?,
+            ev("third", &self.third)?,
+            ev("fourth", &self.fourth)?,
         ])
     }
 }
@@ -682,6 +704,167 @@ fn eval_with(
     apply_params(params, datasets, &compiled, defs, &bkg_names)
 }
 
+/// A fit with nothing left to refuse before its first step: its data sets
+/// prepared, their paths at the start values.
+struct Start {
+    compiled: Vec<Vec<CompiledPathSpec>>,
+    /// The variables of each data set's refined background, added to the
+    /// parameters.
+    bkg_names: Vec<Vec<String>>,
+}
+
+impl Start {
+    fn new(
+        params: &mut Parameters,
+        datasets: &mut [FitDataSet],
+        defs: &[PathDef],
+    ) -> Result<Self, FitError> {
+        // prepare datasets and pre-parse the path-parameter expressions
+        let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
+        for (di, fds) in datasets.iter_mut().enumerate() {
+            fds.dataset
+                .check_data()
+                .map_err(|e| FitError::of_data_set(di, e))?;
+            compiled.push(prepared(di, fds)?);
+            // Data ending below `kmin` leave nothing to fit in any space: the
+            // k residual is empty (lmdif then rejects the problem) and the R/q
+            // transforms of an all-zero window give NaN statistics.
+            if fds.dataset.fit_k_range().is_empty() {
+                let t = fds.dataset.transform();
+                let data_kmax = fds
+                    .dataset
+                    .data_k()
+                    .iter()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let reason = format!(
+                    "no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
+                    t.kmin(),
+                    t.kmax()
+                );
+                return Err(FitError::of_data_set(di, reason));
+            }
+            let t = fds.dataset.transform();
+            let r_window = match t.fitspace() {
+                FitSpace::Q => t.check_r_window(t.nfft() / 2),
+                FitSpace::K | FitSpace::R | FitSpace::W => Ok(()),
+            };
+            let reads_r = matches!(t.fitspace(), FitSpace::R | FitSpace::W) || r_window.is_err();
+            if reads_r && fds.dataset.fit_r_range().is_empty() {
+                let reason = format!(
+                    "no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
+                    t.rmin(),
+                    t.rmax()
+                );
+                return Err(FitError::of_data_set(di, reason));
+            }
+            (r_window.and_then(|()| fds.dataset.check_k_window()))
+                .map_err(|e| FitError::of_data_set(di, e))?;
+            fds.dataset
+                .check_epsilon()
+                .map_err(|e| FitError::of_data_set(di, e))?;
+        }
+
+        // Reject varied parameters no path references before touching the fit
+        // vector (UWXAFS feffit does the same for unused `guess`es): each one adds
+        // a zero Jacobian column, so the covariance turns singular and every
+        // uncertainty — not just its own — comes back NaN with no diagnostic.
+        let orphans = unused_vars(params, &compiled, defs);
+        if !orphans.is_empty() {
+            return Err(FitError::Unused(orphans));
+        }
+
+        // refine_bkg: each background-refining dataset contributes `nspline` free
+        // variables (the spline coefficients), added after the user's variables so
+        // the variable order matches larch (user variables, then bkg coefficients),
+        // and named as none of the user's is.
+        // `bkg_names[di]` is empty for datasets that do not refine a background.
+        let taken = params.symbols();
+        let mut bkg_names: Vec<Vec<String>> = Vec::with_capacity(datasets.len());
+        for (di, fds) in datasets.iter().enumerate() {
+            if fds.dataset.refine_bkg() {
+                let names: Vec<String> = (0..fds.dataset.bkg_nspline())
+                    .map(|i| {
+                        let mut name = format!("bkg{i:02}_ds{di}");
+                        while taken.contains_key(&name) {
+                            name.push('_');
+                        }
+                        name
+                    })
+                    .collect();
+                for name in &names {
+                    params.add_var(name, 0.0);
+                }
+                bkg_names.push(names);
+            } else {
+                bkg_names.push(Vec::new());
+            }
+        }
+
+        apply_params(params, datasets, &compiled, defs, &bkg_names)?;
+        for (di, fds) in datasets.iter_mut().enumerate() {
+            let data = &mut fds.dataset;
+            let grid = KGrid::Explicit(data.model_k().to_vec());
+            for (pi, path) in data.paths.iter_mut().enumerate() {
+                if path.params.check().is_ok() {
+                    path.calc_chi(&grid, data.interp)
+                        .map_err(|e| FitError::of_path((di, pi), e))?;
+                }
+            }
+        }
+        Ok(Start {
+            compiled,
+            bkg_names,
+        })
+    }
+
+    /// The residual at the values `params` holds, `None` where it is not finite.
+    fn residual(
+        &self,
+        params: &mut Parameters,
+        datasets: &mut [FitDataSet],
+        defs: &[PathDef],
+    ) -> Result<Vec<f64>, Option<FitError>> {
+        apply_params(params, datasets, &self.compiled, defs, &self.bkg_names).map_err(
+            |e| match e {
+                FitError::Param(ParamError::Number { .. }) => None,
+                e => Some(e),
+            },
+        )?;
+        let mut out = Vec::new();
+        for fds in datasets.iter_mut() {
+            out.extend(fds.dataset.residual(false).map_err(|_| None)?);
+        }
+        Ok(out)
+    }
+}
+
+/// MINPACK refuses fewer points than variables (`info = 0`) and leaves `x` at
+/// the start point; scipy's leastsq raises for it, so do not dress that up as a
+/// result.
+fn enough_points(ndata: usize, nvarys: usize) -> Result<(), FitError> {
+    if ndata < nvarys {
+        return Err(FitError::Shape(format!(
+            "the fit has {ndata} residual points for {nvarys} variables; widen the k-range or fix some variables"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses, without the search, what [`feffit`] refuses before its first step,
+/// and a model that is not finite at the start values (from which a fit may
+/// still find its way where one of them is on its bound). The data sets are
+/// left with the model at those values, as [`feffit_eval`] leaves them.
+pub fn feffit_check(params: &Parameters, datasets: &mut [FitDataSet]) -> Result<(), FitError> {
+    with_path_defs(&mut params.clone(), |params, defs| {
+        let start = Start::new(params, datasets, defs)?;
+        let residual = start.residual(params, datasets, defs);
+        let residual =
+            residual.map_err(|e| e.unwrap_or_else(|| nonfinite(params, &start.bkg_names)))?;
+        enough_points(residual.len(), params.n_vary())
+    })
+}
+
 /// Fit a sum of Feff paths to one or more datasets (port of larch `feffit()`).
 ///
 /// `params` holds the free variables and any global constraint parameters. On
@@ -704,92 +887,15 @@ fn fit_with(
     datasets: &mut [FitDataSet],
     defs: &[PathDef],
 ) -> Result<FeffitResult, FitError> {
-    // prepare datasets and pre-parse the path-parameter expressions
-    let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
-    for (di, fds) in datasets.iter_mut().enumerate() {
-        fds.dataset
-            .check_data()
-            .map_err(|e| FitError::of_data_set(di, e))?;
-        compiled.push(prepared(di, fds)?);
-        // Data ending below `kmin` leave nothing to fit in any space: the
-        // k residual is empty (lmdif then rejects the problem) and the R/q
-        // transforms of an all-zero window give NaN statistics.
-        if fds.dataset.fit_k_range().is_empty() {
-            let t = fds.dataset.transform();
-            let data_kmax = fds
-                .dataset
-                .data_k()
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max);
-            let reason = format!(
-                "no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
-                t.kmin(),
-                t.kmax()
-            );
-            return Err(FitError::of_data_set(di, reason));
-        }
-        let t = fds.dataset.transform();
-        let r_window = match t.fitspace() {
-            FitSpace::Q => t.check_r_window(t.nfft() / 2),
-            FitSpace::K | FitSpace::R | FitSpace::W => Ok(()),
-        };
-        let reads_r = matches!(t.fitspace(), FitSpace::R | FitSpace::W) || r_window.is_err();
-        if reads_r && fds.dataset.fit_r_range().is_empty() {
-            let reason = format!(
-                "no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
-                t.rmin(),
-                t.rmax()
-            );
-            return Err(FitError::of_data_set(di, reason));
-        }
-        (r_window.and_then(|()| fds.dataset.check_k_window()))
-            .map_err(|e| FitError::of_data_set(di, e))?;
-        fds.dataset
-            .check_epsilon()
-            .map_err(|e| FitError::of_data_set(di, e))?;
-    }
-
-    // Reject varied parameters no path references before touching the fit
-    // vector (UWXAFS feffit does the same for unused `guess`es): each one adds
-    // a zero Jacobian column, so the covariance turns singular and every
-    // uncertainty — not just its own — comes back NaN with no diagnostic.
-    let orphans = unused_vars(params, &compiled, defs);
-    if !orphans.is_empty() {
-        return Err(FitError::Unused(orphans));
-    }
-
-    // refine_bkg: each background-refining dataset contributes `nspline` free
-    // variables (the spline coefficients), added after the user's variables so
-    // the variable order matches larch (user variables, then bkg coefficients),
-    // and named as none of the user's is.
-    // `bkg_names[di]` is empty for datasets that do not refine a background.
-    let taken = params.symbols();
-    let mut bkg_names: Vec<Vec<String>> = Vec::with_capacity(datasets.len());
-    for (di, fds) in datasets.iter().enumerate() {
-        if fds.dataset.refine_bkg() {
-            let names: Vec<String> = (0..fds.dataset.bkg_nspline())
-                .map(|i| {
-                    let mut name = format!("bkg{i:02}_ds{di}");
-                    while taken.contains_key(&name) {
-                        name.push('_');
-                    }
-                    name
-                })
-                .collect();
-            for name in &names {
-                params.add_var(name, 0.0);
-            }
-            bkg_names.push(names);
-        } else {
-            bkg_names.push(Vec::new());
-        }
-    }
+    let start = Start::new(params, datasets, defs)?;
+    let Start {
+        compiled,
+        bkg_names,
+    } = &start;
 
     let var_names = params.var_names();
     let nvarys = var_names.len();
 
-    params.update_constraints()?;
     // The minimiser optimises in internal (unbounded) coordinates; for an
     // unbounded variable this equals its value, for a bounded one it is the
     // Minuit-style transform (lmfit `setup_bounds`). The residual closure maps
@@ -797,17 +903,6 @@ fn fit_with(
     // unconstrained least-squares (matching lmfit/larch with bounds).
     let x0 = params.internal_x0();
     let bounds = params.var_bounds();
-    apply_params(params, datasets, &compiled, defs, &bkg_names)?;
-    for (di, fds) in datasets.iter_mut().enumerate() {
-        let data = &mut fds.dataset;
-        let grid = KGrid::Explicit(data.model_k().to_vec());
-        for (pi, path) in data.paths.iter_mut().enumerate() {
-            if path.params.check().is_ok() {
-                path.calc_chi(&grid, data.interp)
-                    .map_err(|e| FitError::of_path((di, pi), e))?;
-            }
-        }
-    }
 
     let cfg = LmfitConfig {
         ftol: 1.0e-6,
@@ -821,20 +916,9 @@ fn fit_with(
     let fitted = {
         let params = &mut *params;
         let datasets = &mut *datasets;
-        let compiled = &compiled;
-        let bkg_names = &bkg_names;
-        // `None`: not finite at the values `params` holds.
-        let fcn = |vars: &[f64]| -> Result<Vec<f64>, Option<FitError>> {
+        let fcn = |vars: &[f64]| {
             params.set_var_internal(vars);
-            apply_params(params, datasets, compiled, defs, bkg_names).map_err(|e| match e {
-                FitError::Param(ParamError::Number { .. }) => None,
-                e => Some(e),
-            })?;
-            let mut out = Vec::new();
-            for fds in datasets.iter_mut() {
-                out.extend(fds.dataset.residual(false).map_err(|_| None)?);
-            }
-            Ok(out)
+            start.residual(params, datasets, defs)
         };
         bounded_leastsq(fcn, &x0, &bounds, &cfg, || None)
             .map_err(|e| e.unwrap_or_else(|| nonfinite(params, bkg_names)))?
@@ -846,20 +930,14 @@ fn fit_with(
         Some((found, _)) => found,
         // no variable, or fewer points than variables
         None if result.info == 0 => &x0,
-        None => return Err(nonfinite(params, &bkg_names)),
+        None => return Err(nonfinite(params, bkg_names)),
     };
     params.set_var_internal(at);
-    apply_params(params, datasets, &compiled, defs, &bkg_names)?;
+    apply_params(params, datasets, compiled, defs, bkg_names)?;
 
     // ---- statistics (larch feffit(): rescaled to n_idp) ----
     let ndata = result.fvec.len();
-    // MINPACK refuses `m < n` (`info = 0`) and leaves `x` at the start point;
-    // scipy's leastsq raises for it, so do not dress that up as a result.
-    if ndata < nvarys {
-        return Err(FitError::Shape(format!(
-            "the fit has {ndata} residual points for {nvarys} variables; widen the k-range or fix some variables"
-        )));
-    }
+    enough_points(ndata, nvarys)?;
     let nfree = ndata.saturating_sub(nvarys);
     let chisqr = result.fnorm * result.fnorm; // sum(residual^2)
     let n_idp: f64 = datasets.iter().map(|d| d.dataset.n_idp()).sum();
@@ -872,7 +950,7 @@ fn fit_with(
     let mut dat_ss = 0.0;
     for fds in datasets.iter_mut() {
         let data = fds.dataset.residual(true);
-        for v in data.map_err(|_| nonfinite(params, &bkg_names))? {
+        for v in data.map_err(|_| nonfinite(params, bkg_names))? {
             dat_ss += v * v;
         }
     }
@@ -945,7 +1023,7 @@ fn fit_with(
 
     let base = params.symbols();
     let mut path_params = Vec::new();
-    for (di, (fds, cds)) in datasets.iter().zip(&compiled).enumerate() {
+    for (di, (fds, cds)) in datasets.iter().zip(compiled).enumerate() {
         for (pi, (path, cspec)) in fds.dataset.paths.iter().zip(cds).enumerate() {
             let vgs = cspec.eval_dual(&base, &grads, defs, nvarys, path.feffdat())?;
             for (k, (value, g)) in vgs.iter().enumerate() {

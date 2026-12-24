@@ -443,6 +443,7 @@ fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, FitError> 
             .map_err(|e| FitError::Path {
                 dataset: 0,
                 path,
+                expr: None,
                 reason: e.to_string(),
             })?;
         for (sum, c) in chi.iter_mut().zip(&p.chi[lead..]) {

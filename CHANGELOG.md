@@ -154,6 +154,9 @@ versioned independently.
   read or made (points removed, smoothing, energy shifts), and
   `file_number` is the number an import gives the names of the files of
   a group.
+- Library: `feffit_check` refuses, without the search, what `feffit`
+  refuses before its first step, and `FitError::Path` says with
+  `PathExpr` which expression of the path it is about.
 
 ### Changed
 
