@@ -24,7 +24,7 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::statistic;
 use feffit::xasdata::process::derivative_gaps;
-use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
+use feffit::xasdata::{average_curves, peak_in_range, resample_matrix, x_at_y};
 use feffit::xasproc::mathutils::finite_span;
 use rsplot::{Colormap, ColormapName};
 
@@ -327,10 +327,6 @@ pub struct PlotDataWindow {
     file_type: FileType,
     /// The *Graph item* under `file_type` (its file-name suffix + plot recipe).
     graph_item: GraphItem,
-    /// Raw-scan intensity ratios only: floor non-positive monitor counts at 1 so
-    /// a dropped point does not take the whole scan out of the autoscale. Off by
-    /// default — it edits the recorded data.
-    clamp_monitors: bool,
     /// The loaded files, the session groups overlaid via "Add loaded groups"
     /// (no file round-trip), and the peaks last caught on them.
     loaded: Loaded,
@@ -411,7 +407,6 @@ impl PlotDataWindow {
             highlighted: None,
             file_type: FileType::Chi,
             graph_item: FileType::Chi.default_item(),
-            clamp_monitors: false,
             loaded: Loaded::default(),
             picker_open: false,
             browser: FileBrowser::new("pd"),
@@ -836,8 +831,9 @@ impl PlotDataWindow {
         // toggle would do nothing, so it is not offered.
         let raw = self.file_type == FileType::Raw;
         when_some(ui, raw.then_some(()), |ui, ()| {
+            let mut clamp = self.loaded.clamp();
             if ui
-                .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
+                .checkbox(&mut clamp, "Clamp non-positive counts to 1")
                 .on_hover_text(
                     "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
                      of the autoscale. Flooring those counts at 1 keeps the rest visible — it \
@@ -845,7 +841,7 @@ impl PlotDataWindow {
                 )
                 .changed()
             {
-                self.read_clamped();
+                self.loaded.set_clamp(clamp);
                 self.dirty = true;
             }
         });
@@ -1304,14 +1300,13 @@ impl PlotDataWindow {
     /// `log` and `pick_status` name the files that failed to load, and `log`
     /// what was not read of the others, which the file list shows.
     fn load_staged(&mut self, log: &mut StatusLog) {
-        let mon = self.monitor_policy();
         let staged = self.browser.take_staged();
         let mut items = Vec::new();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
             let (traces, failed) = if item == GraphItem::Result {
                 load_result(path)
             } else {
-                match load_trace(path, item, mon) {
+                match load_trace(path, item) {
                     Ok(trace) => (vec![trace], Vec::new()),
                     Err(e) => (Vec::new(), vec![e]),
                 }
@@ -1347,34 +1342,6 @@ impl PlotDataWindow {
         items.extend(failed);
         let _ = log.report(outcome, items);
         self.refresh_available();
-    }
-
-    /// The monitor-reading policy the raw-scan ratios are built under.
-    fn monitor_policy(&self) -> MonitorPolicy {
-        if self.clamp_monitors {
-            MonitorPolicy::ClampNonPositive
-        } else {
-            MonitorPolicy::AsRecorded
-        }
-    }
-
-    /// Re-read the raw scans whose ratio "Clamp non-positive counts to 1"
-    /// changes. One that can no longer be read is dropped, as its curve would
-    /// show the old setting, and the status line names it.
-    fn read_clamped(&mut self) {
-        let mon = self.monitor_policy();
-        let failures = self.loaded.reload_files(|t| {
-            (t.item.applies_monitor_policy()).then(|| load_trace(&t.path, t.item, mon))
-        });
-        if failures.is_empty() {
-            return;
-        }
-        self.traces_changed();
-        self.pick_status = format!(
-            "{} file(s) could not be read again and were removed: {}",
-            failures.len(),
-            failures.join("; ")
-        );
     }
 
     /// The current x/y axis labels — the first loaded file's, else those of the
@@ -2027,6 +1994,9 @@ mod loaded {
         groups: Vec<GroupTrace>,
         /// G_kweight, which [`curves`](Self::curves) weights χ(k) with.
         kweight: i32,
+        /// "Clamp non-positive counts to 1", for the intensity ratios of the
+        /// raw scans. Off at first: it edits the recorded data.
+        clamp: bool,
         /// "Average (5 points)": display-smooth each curve (5-point moving average).
         smooth5: bool,
         peaks: Vec<(String, f64, f64)>,
@@ -2038,6 +2008,7 @@ mod loaded {
                 files: Vec::new(),
                 groups: Vec::new(),
                 kweight: 2,
+                clamp: false,
                 smooth5: false,
                 peaks: Vec::new(),
             }
@@ -2048,14 +2019,15 @@ mod loaded {
         /// Every curve as `(label, x, y)`, the files then the groups: what is
         /// drawn, before Same height and stacking, and what peaks are caught on.
         pub(super) fn curves(&self) -> impl Iterator<Item = (&str, &[f64], Vec<f64>)> {
-            let files = (self.files.iter()).map(|t| (&t.label, t.item, &t.x, &t.y));
-            let groups = (self.groups.iter()).map(|t| (&t.label, t.item, &t.x, &t.y));
+            let files =
+                (self.files.iter()).map(|t| (&t.label, t.item, &t.x, t.y_clamped(self.clamp)));
+            let groups = (self.groups.iter()).map(|t| (&t.label, t.item, &t.x, &*t.y));
             files.chain(groups).map(|(label, item, x, y)| {
                 let y = if item.applies_kweight() {
                     let weighted = |(&k, &c): (&f64, &f64)| c * k.powi(self.kweight);
                     x.iter().zip(y).map(weighted).collect()
                 } else {
-                    y.clone()
+                    y.to_vec()
                 };
                 let y = if self.smooth5 { smooth5(&y) } else { y };
                 (label.as_str(), x.as_slice(), y)
@@ -2071,6 +2043,17 @@ mod loaded {
             let files = self.files.iter().map(|t| t.item);
             let mut items = files.chain(self.groups.iter().map(|t| t.item));
             if items.any(GraphItem::applies_kweight) {
+                self.peaks.clear();
+            }
+        }
+
+        pub(super) fn clamp(&self) -> bool {
+            self.clamp
+        }
+
+        pub(super) fn set_clamp(&mut self, on: bool) {
+            self.clamp = on;
+            if self.files.iter().any(|t| t.clamped.is_some()) {
                 self.peaks.clear();
             }
         }
@@ -2166,35 +2149,6 @@ mod loaded {
             removed
         }
 
-        /// Replace each file by the trace `read` returns for it, keeping its
-        /// label, and drop one whose read fails; `None` leaves the file as it
-        /// is. Returns the failures.
-        pub(super) fn reload_files(
-            &mut self,
-            mut read: impl FnMut(&LoadedTrace) -> Option<Result<LoadedTrace, String>>,
-        ) -> Vec<String> {
-            let mut failures = Vec::new();
-            let peaks = &mut self.peaks;
-            self.files.retain_mut(|t| {
-                let Some(fresh) = read(t) else {
-                    return true;
-                };
-                peaks.clear();
-                match fresh {
-                    Ok(mut fresh) => {
-                        fresh.label = std::mem::take(&mut t.label);
-                        *t = fresh;
-                        true
-                    }
-                    Err(e) => {
-                        failures.push(e);
-                        false
-                    }
-                }
-            });
-            failures
-        }
-
         /// One `(label, x, y)` row per curve from the last catch.
         pub(super) fn peaks(&self) -> &[(String, f64, f64)] {
             &self.peaks
@@ -2254,6 +2208,7 @@ mod tests {
             y_label: "y".to_owned(),
             x: vec![0.0],
             y: vec![0.0],
+            clamped: None,
             left_out: None,
         }
     }
@@ -2284,17 +2239,8 @@ mod tests {
             trace("a_k.chi", "a_k.chi"),
             trace("r.result", "a_k.chi"),
         ]);
-        let labels = |l: &Loaded| {
-            l.files()
-                .iter()
-                .map(|t| t.label.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
-        let failures =
-            loaded.reload_files(|t| Some(Ok(trace(t.path.to_str().unwrap(), "a_k.chi"))));
-        assert!(failures.is_empty());
-        assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
+        let labels: Vec<&str> = loaded.files().iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["a_k.chi [2]", "a_k.chi [3]"]);
     }
 
     #[test]
@@ -2787,6 +2733,7 @@ mod tests {
             y_label: GraphItem::XmuNorm.y_label(),
             x,
             y,
+            clamped: None,
             left_out: None,
         }
     }

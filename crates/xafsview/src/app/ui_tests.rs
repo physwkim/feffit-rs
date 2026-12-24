@@ -4733,7 +4733,6 @@ fn a_difference_area_is_about_the_e0_found() {
 #[test]
 fn a_plotted_scan_has_the_points_of_its_group() {
     use crate::plot_files::{GraphItem, Monitor, RawChannel, load_trace};
-    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
     let first = CU_XMU.lines().position(|l| !l.starts_with('#')).unwrap();
     let thrice = |text: &str, line: usize| {
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
@@ -4756,7 +4755,7 @@ fn a_plotted_scan_has_the_points_of_its_group() {
             ("raw_dwelt.dat", &raw_dwelt),
         ],
     );
-    let plotted = |name: &str, item| load_trace(&dir.join(name), item, policy).unwrap();
+    let plotted = |name: &str, item| load_trace(&dir.join(name), item).unwrap();
 
     let mut h = harness();
     load(&mut h, &[dir.join("dwelt.dat")]);
@@ -4971,8 +4970,7 @@ fn a_loaded_groups_derivative_has_gaps_in_plot_data_and_names_them() {
         let about = (0..=end).map(|i| (i.saturating_sub(1), (i + 1).min(end)));
         about.map(|(a, b)| (y[b] - y[a]) / (x[b] - x[a])).collect()
     };
-    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-    let read = |item| load_trace(&dir.join("cu.dat"), item, policy).unwrap();
+    let read = |item| load_trace(&dir.join("cu.dat"), item).unwrap();
     let mu = read(GraphItem::XmuF);
     let d1 = slopes(&mu.x, &mu.y);
     let d2 = slopes(&mu.x, &d1);
@@ -6809,8 +6807,7 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     );
     let start = |name: &str| {
         let item = crate::plot_files::GraphItem::XmuF;
-        let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-        crate::plot_files::load_trace(&dir.join(name), item, policy)
+        crate::plot_files::load_trace(&dir.join(name), item)
             .unwrap()
             .x[0]
     };
@@ -10782,7 +10779,6 @@ fn a_plotted_file_read_in_part_is_told() {
 #[test]
 fn a_file_in_kev_is_plotted_as_the_same_file_in_ev() {
     use crate::plot_files::{GraphItem, Monitor, RawChannel, load_trace};
-    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
     let note = "energies guessed to be in keV, converted to eV";
     let scan = foil_scan(0.0, 0.0);
     let rows = scan.lines().skip(1).map(|l| {
@@ -10819,7 +10815,7 @@ fn a_file_in_kev_is_plotted_as_the_same_file_in_ev() {
             let dir = folder("kevcurves", &files);
             let falls = ev != scan && ev != mu;
             for &item in items {
-                let read = |name: &str| load_trace(&dir.join(name), item, policy);
+                let read = |name: &str| load_trace(&dir.join(name), item);
                 let of = |name: &str| {
                     let t = read(name).unwrap();
                     ((t.x, t.y), t.left_out)
@@ -15484,8 +15480,7 @@ mod held_results {
             settle(h);
             let groups = energies(h, &file);
             let item = crate::plot_files::GraphItem::XmuF;
-            let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-            let trace = crate::plot_files::load_trace(&file, item, policy);
+            let trace = crate::plot_files::load_trace(&file, item);
             (groups, trace.map(|t| (t.x, t.y, t.left_out)))
         };
         let plain = read("edge", "plain.peak");
@@ -22330,14 +22325,13 @@ fn the_watch_stops_after_the_scans_it_imported() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// G_kweight weights the curve of a file that is gone as any other. The clamp
-/// has to read its scans again, and removes and names one that is gone.
+/// What is set in the window is applied to a file as it was read, there or not.
 #[test]
-fn a_plotted_file_that_is_gone_is_removed_only_to_be_read_again() {
+fn a_plotted_file_that_is_gone_follows_the_controls() {
     use crate::mcp::{McpRequest, PlotDataArgs};
     use egui::accesskit::Role;
     const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
-    const SCAN: &str = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t0\t50\n8902\t100\t50\n";
+    const SCAN: &str = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t100\t0\n8902\t100\t50\n";
     let files = [("ak.chi", CHI), ("scan.000", SCAN)];
     let dir = folder("plotgone", &files);
     let mut h = harness();
@@ -22362,7 +22356,7 @@ fn a_plotted_file_that_is_gone_is_removed_only_to_be_read_again() {
         click(&mut h, name);
     }
     h.get_all_by_label("Showing 2 file(s).").next().unwrap();
-    peaks_up_to(&mut h, "10");
+    peaks_up_to(&mut h, "9000");
 
     gone("ak.chi");
     gone("scan.000");
@@ -22382,9 +22376,12 @@ fn a_plotted_file_that_is_gone_is_removed_only_to_be_read_again() {
     h.run();
     peak(&mut h, "ak.chi:  x = 3.0000, y = 0.90000");
 
+    peak(&mut h, "scan.000:  x = 8900.0000, y = 0.69315");
     click(&mut h, "Clamp non-positive counts to 1");
-    h.get_by_label_contains("were removed: scan.000: ");
-    h.get_by_label("1 file(s) loaded:");
+    h.get_by_label("no peaks caught");
+    peak(&mut h, "scan.000:  x = 8901.0000, y = 4.60517");
+    click(&mut h, "Clamp non-positive counts to 1");
+    peak(&mut h, "scan.000:  x = 8900.0000, y = 0.69315");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
