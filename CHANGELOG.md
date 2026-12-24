@@ -213,7 +213,7 @@ versioned independently.
   Items, are written together or not at all: where one of them cannot be
   written the earlier files stay as they were, and the message names the
   one in the way. The others were replaced before, which left files of
-  two runs under one name.
+  two runs under one name. A full disk leaves no cut or empty file.
 - The messages of AUTOBK, a fit, Batch μ(E) and a save count files as
   files and groups as groups, and name both ("saved 8 χ file(s) of 2
   group(s)"); one number stood for groups in one place and for files in
@@ -836,7 +836,8 @@ versioned independently.
   its line, and the tab stays as it was; any other line that is not read
   (`epsdat`, `bkg = yes`, a number that is none, lines after `end`) is
   named in the Log. A path with parameters but no file line is named as
-  that.
+  that. A line at which the fit would stop (a name defined twice, a
+  function it does not know) is named too, before a fit is run.
 - Plot Data applies G_kweight and the monitor clamp to a plotted file as
   it was read; one that could no longer be read kept its curve at the
   old setting, without saying so.

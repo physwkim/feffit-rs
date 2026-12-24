@@ -15,7 +15,7 @@ use std::sync::Arc;
 use eframe::egui;
 use feffit::digits::{found, given, statistic, value_and_error};
 use feffit::feffdat::{FeffDatFile, FeffPath, KGrid};
-use feffit::params::Parameters;
+use feffit::params::{ParamError, Parameters};
 use feffit::xasdata::{Window, XasGroup};
 use feffit::{
     DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform, XafsOutput,
@@ -32,6 +32,7 @@ use crate::widgets::{Numbered, keyed_row, when_some};
 
 mod path_number;
 mod saved;
+mod stops;
 
 pub use path_number::PathNumber;
 
@@ -113,6 +114,18 @@ impl ParamRow {
             expr: String::new(),
             bounds: Bounds::NONE,
         }
+    }
+
+    fn define(&self, params: &mut Parameters) -> Result<(), ParamError> {
+        match self.kind {
+            ParamKind::Vary => {
+                let Bounds { min, max } = self.bounds;
+                params.add_var_bounded(&self.name, self.value, min, max)?;
+            }
+            ParamKind::Fixed => params.add_fixed(&self.name, self.value),
+            ParamKind::Expr => params.add_expr(&self.name, self.expr.trim()),
+        }
+        Ok(())
     }
 }
 
@@ -601,8 +614,9 @@ enum Word {
     Variable { guess: bool },
     /// The number of a path and its file follow.
     File,
-    /// The number of a path and its value of this parameter follow.
-    Param(fn(&mut InpPath) -> &mut Option<String>),
+    /// The number of a path and its value of this one of
+    /// [`feffit::PATH_PNAMES`] follow.
+    Param(&'static str, fn(&mut InpPath) -> &mut Option<String>),
     /// A number follows, for the tab's field with these limits.
     Number(Limit<f64>, fn(&mut FeffitInp) -> &mut Option<f64>),
     /// A value follows.
@@ -628,14 +642,17 @@ const WORDS: &[(&str, Word)] = &[
     ("guess", Word::Variable { guess: true }),
     ("set", Word::Variable { guess: false }),
     ("path file feff", Word::File),
-    ("degen", Word::Param(|p| &mut p.degen)),
-    ("s02 so2 amp", Word::Param(|p| &mut p.s02)),
-    ("e0 esh ee e0s", Word::Param(|p| &mut p.e0)),
-    ("ei", Word::Param(|p| &mut p.ei)),
-    ("delr deltar", Word::Param(|p| &mut p.deltar)),
-    ("sigma2 ss2", Word::Param(|p| &mut p.sigma2)),
-    ("third 3rd cubic", Word::Param(|p| &mut p.third)),
-    ("fourth 4th quartic", Word::Param(|p| &mut p.fourth)),
+    ("degen", Word::Param("degen", |p| &mut p.degen)),
+    ("s02 so2 amp", Word::Param("s02", |p| &mut p.s02)),
+    ("e0 esh ee e0s", Word::Param("e0", |p| &mut p.e0)),
+    ("ei", Word::Param("ei", |p| &mut p.ei)),
+    ("delr deltar", Word::Param("deltar", |p| &mut p.deltar)),
+    ("sigma2 ss2", Word::Param("sigma2", |p| &mut p.sigma2)),
+    ("third 3rd cubic", Word::Param("third", |p| &mut p.third)),
+    (
+        "fourth 4th quartic",
+        Word::Param("fourth", |p| &mut p.fourth),
+    ),
     ("kmin qmin", Word::Number(KMIN, |i| &mut i.kmin)),
     ("kmax qmax", Word::Number(KMAX, |i| &mut i.kmax)),
     ("dk dk1 dk2 dq dq1 dq2", Word::Number(DK, |i| &mut i.dk)),
@@ -790,6 +807,26 @@ fn respell(expr: &str, defined: &[String]) -> String {
     out
 }
 
+/// The `%set` line `line` with its definition in the spelling of [`respell`].
+fn respell_function(line: &str, defined: &[String]) -> String {
+    let Some(body) = set_directive_body(line).filter(|_| !parse_user_funcs(line).is_empty()) else {
+        return line.to_owned();
+    };
+    let definition = before_comment(body).trim();
+    line.replacen(definition, &respell(definition, defined), 1)
+}
+
+/// What a line of a `feffit.inp` gives a value to.
+#[derive(Debug, Clone, PartialEq)]
+enum Given {
+    /// The variable of a `guess` or `set` line.
+    Variable(String),
+    /// The user function of a `%set` line.
+    Function(String),
+    /// This one of [`feffit::PATH_PNAMES`], of a path.
+    Param(PathNumber, &'static str),
+}
+
 /// A parsed UWXAFS `feffit.inp` (the subset XAFSView writes): FT-window
 /// parameters, the fit/no-fit flag, user functions, variables, and path
 /// entries. `None` is what no line says.
@@ -810,6 +847,8 @@ pub struct FeffitInp {
     pub user_funcs: String,
     pub vars: Vec<InpVar>,
     pub paths: Vec<InpPath>,
+    /// The lines of all these, as the file has them.
+    lines: Vec<(Given, String)>,
     /// Why [`FeffitUi::apply_inp`] refuses it: the first line without which the
     /// tab would hold another model.
     pub refused: Option<String>,
@@ -817,10 +856,31 @@ pub struct FeffitInp {
     pub told: Vec<String>,
 }
 
+fn of_line(line: &str, problem: &str) -> String {
+    format!("The line \"{}\": {problem}.", one_line(line))
+}
+
 impl FeffitInp {
     fn tell(&mut self, line: &str, problem: &str) {
-        let line = one_line(line);
-        self.told.push(format!("The line \"{line}\": {problem}."));
+        self.told.push(of_line(line, problem));
+    }
+
+    /// The lines that define `name`, in the order a fit takes them.
+    fn definitions(&self, name: &str) -> impl Iterator<Item = &str> {
+        let of = move |given: Given| {
+            let lines = self.lines.iter().filter(move |(g, _)| *g == given);
+            lines.map(|(_, line)| line.as_str())
+        };
+        of(Given::Variable(name.to_owned())).chain(of(Given::Function(name.to_owned())))
+    }
+
+    /// The line that gives `path` its `param`: its own, else path 0's.
+    fn param_line(&self, path: PathNumber, param: &'static str) -> Option<&str> {
+        [path, PathNumber::default()].into_iter().find_map(|path| {
+            let given = Given::Param(path, param);
+            let line = self.lines.iter().rev().find(|(g, _)| *g == given);
+            line.map(|(_, line)| line.as_str())
+        })
     }
 
     fn fit_in(&mut self, space: FitSpace, on: bool) -> Option<String> {
@@ -944,8 +1004,9 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
         if directive {
             inp.user_funcs.push_str(line);
             inp.user_funcs.push('\n');
-            if parse_user_funcs(line).is_empty() {
-                inp.tell(line, "it defines nothing");
+            match parse_user_funcs(line).pop() {
+                Some((name, _)) => inp.lines.push((Given::Function(name), line.to_owned())),
+                None => inp.tell(line, "it defines nothing"),
             }
             continue;
         }
@@ -963,11 +1024,15 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             ));
         };
         match (word_of(word), PathNumber::parse(name)) {
-            (Some(&Word::Variable { guess }), _) if !value.is_empty() => inp.vars.push(InpVar {
-                name: name.to_owned(),
-                guess,
-                value: value.to_owned(),
-            }),
+            (Some(&Word::Variable { guess }), _) if !value.is_empty() => {
+                let given = Given::Variable(name.to_owned());
+                inp.lines.push((given, active.to_owned()));
+                inp.vars.push(InpVar {
+                    name: name.to_owned(),
+                    guess,
+                    value: value.to_owned(),
+                });
+            }
             (Some(Word::Refused(problem)), _) => refuse(true, problem),
             // XAFSView writes one before the variables and paths.
             (Some(Word::End), _) if !(inp.vars.is_empty() && paths.is_empty()) => {
@@ -976,13 +1041,17 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             (Some(Word::File), Some(Ok(number))) if number == every => {
                 refuse(true, "path 0 stands for every path");
             }
-            (Some(Word::Param(_)), Some(Ok(_))) if value.is_empty() => {
+            (Some(Word::Param(..)), Some(Ok(_))) if value.is_empty() => {
                 inp.tell(active, &format!("{word} has no value"));
             }
-            (Some(of @ (Word::File | Word::Param(_))), Some(Ok(number))) => {
+            (Some(of @ (Word::File | Word::Param(..))), Some(Ok(number))) => {
                 let path = paths.entry(number).or_default();
                 let place = match of {
-                    Word::Param(param) => param(path),
+                    Word::Param(name, param) => {
+                        let given = Given::Param(number, name);
+                        inp.lines.push((given, active.to_owned()));
+                        param(path)
+                    }
                     _ => &mut path.file,
                 };
                 if !value.is_empty()
@@ -991,8 +1060,8 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                     inp.tell(active, &format!("{word} {problem}"));
                 }
             }
-            (Some(Word::File | Word::Param(_)), Some(Err(problem))) => refuse(true, &problem),
-            (Some(Word::File | Word::Param(_)), None) => {
+            (Some(Word::File | Word::Param(..)), Some(Err(problem))) => refuse(true, &problem),
+            (Some(Word::File | Word::Param(..)), None) => {
                 refuse(false, "a path is numbered by a whole number");
             }
             (None, Some(_)) if !equals && !value.is_empty() && can_be_value(value) => {
@@ -1024,10 +1093,14 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     for var in &mut inp.vars {
         var.value = respell(&var.value, &defined);
     }
+    let functions = inp.user_funcs.lines();
+    inp.user_funcs = functions
+        .map(|line| respell_function(line, &defined) + "\n")
+        .collect();
     for (number, mut path) in paths {
         path.number = number;
         for (_, word) in WORDS {
-            if let Word::Param(param) = word {
+            if let Word::Param(_, param) = word {
                 let value = param(&mut path)
                     .take()
                     .or_else(|| param(&mut every).clone());
@@ -1562,51 +1635,84 @@ impl ModelInputs {
         }
     }
 
-    /// Every fit variable, each name defined once: the global rows, the user
-    /// functions, and the per-path variables of the enabled paths. A second
-    /// definition of a name is an error naming both, never a silent replace.
+    /// Every fit variable, each name defined once. A second definition of a
+    /// name is an error naming both, never a silent replace.
     fn fit_params(&self) -> Result<Parameters, String> {
+        let (params, refused) = self.define();
+        refused
+            .into_iter()
+            .next()
+            .map_or(Ok(params), |(_, why)| Err(why))
+    }
+
+    /// The fit variables, and why each definition that is none was refused,
+    /// with its name.
+    fn define(&self) -> (Parameters, Vec<(String, String)>) {
         let mut params = Parameters::new();
+        let mut refused = Vec::new();
         let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
-            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
-            None => Ok(()),
-        };
-        for row in &self.params {
-            claim(&row.name, "a global variable".to_owned())?;
-            match row.kind {
-                ParamKind::Vary => params
-                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
-                    .map_err(|e| e.to_string())?,
-                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
-                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
+        for (row, by) in self.definitions() {
+            let defined = match owner.get(&row.name) {
+                Some(prev) => Err(format!("`{}` is defined twice: {prev} and {by}.", row.name)),
+                None => row.define(&mut params).map_err(|e| e.to_string()),
+            };
+            match defined {
+                Ok(()) => _ = owner.insert(row.name, by),
+                Err(why) => refused.push((row.name, why)),
             }
         }
+        (params, refused)
+    }
+
+    /// The definitions of fit variables in the order a fit takes them, each
+    /// with whose it is: the global rows, the user functions, and the per-path
+    /// variables of the enabled paths.
+    fn definitions(&self) -> Vec<(ParamRow, String)> {
+        let global = self.params.iter().cloned();
+        let global = global.map(|row| (row, "a global variable".to_owned()));
         // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
         // Order-independent — the dependency resolve happens at fit time.
-        for (name, expr) in parse_user_funcs(&self.user_funcs) {
-            claim(&name, "a user function".to_owned())?;
-            match expr.parse::<f64>() {
-                Ok(v) => params.add_fixed(&name, v),
-                Err(_) => params.add_expr(&name, &expr),
+        let functions = parse_user_funcs(&self.user_funcs).into_iter();
+        let functions = functions.map(|(name, expr)| {
+            let mut row = ParamRow::var(&name, 0.0);
+            match expr.parse() {
+                Ok(value) => (row.kind, row.value) = (ParamKind::Fixed, value),
+                Err(_) => (row.kind, row.expr) = (ParamKind::Expr, expr),
             }
-        }
-        for row in self.paths.iter().filter(|r| r.enabled) {
-            for (li, loc) in row.locals.iter().enumerate() {
-                if !loc.registers() {
-                    continue;
-                }
-                let name = row.local_name(li);
-                claim(&name, format!("path {}'s per-path parameter", row.number))?;
-                match loc.kind {
-                    ParamKind::Vary => params
-                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
-                        .map_err(|e| e.to_string())?,
-                    _ => params.add_fixed(&name, loc.value),
-                }
-            }
-        }
-        Ok(params)
+            (row, "a user function".to_owned())
+        });
+        let locals = self.fitted().into_iter().flat_map(|path| {
+            let registered = path
+                .locals
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.registers());
+            registered.map(|(li, loc)| {
+                let row = ParamRow {
+                    name: path.local_name(li),
+                    kind: loc.kind,
+                    value: loc.value,
+                    expr: String::new(),
+                    bounds: loc.bounds,
+                };
+                (row, format!("path {}'s per-path parameter", path.number))
+            })
+        });
+        global.chain(functions).chain(locals).collect()
+    }
+
+    /// The specs of the paths of [`data_set`](Self::data_set).
+    fn specs(&self) -> Vec<PathSpec> {
+        (self.fitted().into_iter())
+            .map(PathRow::to_pathspec)
+            .collect()
+    }
+
+    /// `chi` on the grid `k` with the paths of the fit.
+    fn data_set(&self, k: Vec<f64>, chi: Vec<f64>, transform: Transform) -> DataSet {
+        let paths = self.fitted().into_iter();
+        let paths = paths.map(|row| FeffPath::clone(&row.feff.0)).collect();
+        DataSet::new(k, chi, paths, transform)
     }
 
     fn free_var(&self, name: &str) -> FreeVar {
@@ -1719,23 +1825,14 @@ impl FitInputs {
             });
         };
 
-        let rows = model.fitted();
-        if rows.is_empty() {
+        if model.fitted().is_empty() {
             return Err("No enabled Feff paths to fit.".to_owned());
         }
 
         let mut params = model.fit_params()?;
-        let mut feff_paths = Vec::new();
-        let mut specs = Vec::new();
-        for row in rows {
-            feff_paths.push(FeffPath::clone(&row.feff.0));
-            specs.push(row.to_pathspec());
-        }
-
-        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
         let mut fds = vec![FitDataSet {
-            dataset,
-            specs,
+            dataset: model.data_set(grid_k, grid_chi, transform),
+            specs: model.specs(),
             epsilon_k: None,
         }];
 

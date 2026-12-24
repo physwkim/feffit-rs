@@ -5108,11 +5108,16 @@ impl XafsViewApp {
                 applied.unresolved.join(", ")
             )
         };
+        let stops = self.feffit.stops_of(&inp);
         let mut log = inp.told;
         let mut told = String::new();
         if !log.is_empty() {
             told.push_str(" Not every line is read as it stands (see the log).");
         }
+        if !stops.is_empty() {
+            told.push_str(" A fit would stop (see the log).");
+        }
+        log.extend(stops);
         if !applied.kept.is_empty() {
             told.push_str(" Settings with no value read stay as they were (see the log).");
             log.push(format!(

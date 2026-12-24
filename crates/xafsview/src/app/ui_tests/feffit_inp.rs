@@ -726,3 +726,188 @@ fn a_setting_a_feffit_inp_does_not_give_is_named_with_the_value_that_stays() {
     );
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
+
+/// What a load says where the log tells of a fit that would stop.
+const STOPS: &str = " A fit would stop (see the log).";
+
+/// The sentences of a load's log on what stops a fit.
+fn stops_in(said: &str) -> Vec<&str> {
+    let mut stops: Vec<_> = said
+        .lines()
+        .filter(|l| l.contains(": a fit stops at it: ") || l.starts_with("A fit stops: "))
+        .collect();
+    stops.sort_unstable();
+    stops
+}
+
+/// What stops the fit is told as the file is loaded, each with its line, and
+/// nothing is told of a file whose fit runs. The file loads whole either way.
+#[test]
+fn what_of_a_feffit_inp_stops_a_fit_is_told_as_it_is_loaded() {
+    const UNUSED: &str =
+        "fix or remove them (an unused variable makes every uncertainty undefined)";
+    let of = |line: &str, why: &str| format!("The line \"{line}\": a fit stops at it: {why}.");
+    let unknown = |line: &str, name: &str, of_none: &str| {
+        of(line, &format!("parameter '{name}': unknown {of_none}"))
+    };
+    let in_path = |line: &str, path: &str, of_none: &str| {
+        let why = format!("{path}: path parameter expression: unknown {of_none}");
+        of(line, &why)
+    };
+    let unused = |line: &str, name: &str| {
+        let why = format!("varied parameter(s) not used by any path: {name} — {UNUSED}");
+        of(line, &why)
+    };
+    let twice = |line: &str, name: &str, prev: &str, by: &str| {
+        of(line, &format!("`{name}` is defined twice: {prev} and {by}"))
+    };
+    let (global, function) = ("a global variable", "a user function");
+    let first = "path 1, feff0001.dat";
+    let second = "path 2, feff0002.dat";
+
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        // What a fit takes.
+        ("%set ss9 = debye(300, 315)", vec![]),
+        ("%set b9 = 2 * AMP", vec![]),
+        ("%set spare = 1", vec![]),
+        ("set b9 = log(0)", vec![]),
+        // A definition.
+        (
+            "%set b9 = 0.5 % half",
+            vec![unknown("%set b9 = 0.5 % half", "b9", "variable 'half'")],
+        ),
+        (
+            "%set b9 = 0.5 % half ! note",
+            vec![unknown(
+                "%set b9 = 0.5 % half ! note",
+                "b9",
+                "variable 'half'",
+            )],
+        ),
+        (
+            "set b9 = nowhere",
+            vec![unknown("set b9 = nowhere", "b9", "variable 'nowhere'")],
+        ),
+        (
+            "set b9 = etok(3)\n%set b8 = coth(2)\nset b7 = 2 3",
+            vec![
+                unknown("set b9 = etok(3)", "b9", "function 'etok'"),
+                unknown("%set b8 = coth(2)", "b8", "function 'coth'"),
+                of(
+                    "set b7 = 2 3",
+                    "parameter 'b7': parse error: trailing tokens after expression: [Num(3.0)]",
+                ),
+            ],
+        ),
+        // An expression of a path.
+        (
+            "sigma2 1 ss + gone",
+            vec![in_path("sigma2 1 ss + gone", first, "variable 'gone'")],
+        ),
+        (
+            "path 2 feff0002.dat\ndelr 2 foo(1)",
+            vec![in_path("delr 2 foo(1)", second, "function 'foo'")],
+        ),
+        // A line of path 0 is one line, however many paths it is of.
+        (
+            "path 2 feff0002.dat\npath 3 feff0001.dat\ne0 0 gone\ndelr 0 gone + 1",
+            vec![
+                in_path("e0 0 gone", second, "variable 'gone'"),
+                in_path("delr 0 gone + 1", second, "variable 'gone'"),
+            ],
+        ),
+        // A name that is not free.
+        (
+            "guess amp = 1\n%set amp = 2\nset amp = 4",
+            vec![
+                twice("guess amp = 1", "amp", global, global),
+                twice("set amp = 4", "amp", global, global),
+                twice("%set amp = 2", "amp", global, function),
+            ],
+        ),
+        (
+            "set c = a\nset a = b\n%set b = a * enot",
+            vec![of("set a = b", "constraint cycle among: c, a, b")],
+        ),
+        // A guess no path reads, but not one that a wrong line reads.
+        ("guess spare = 1", vec![unused("guess spare = 1", "spare")]),
+        (
+            "guess t = 300\nguess u = 1\nset x = gone * t\nsigma2 1 x + u + nowhere",
+            vec![
+                unknown("set x = gone * t", "x", "variable 'gone'"),
+                in_path("sigma2 1 x + u + nowhere", first, "variable 'nowhere'"),
+            ],
+        ),
+        // The ranges, beside what else there is.
+        (
+            "kmin = 8 kmax = 6\nset b9 = nowhere",
+            vec![
+                "A fit stops: kmax must be 0 or more, and a kstep or more above kmin.".to_owned(),
+                unknown("set b9 = nowhere", "b9", "variable 'nowhere'"),
+            ],
+        ),
+        // A value.
+        (
+            "sigma2 1 1e200",
+            vec![format!(
+                "A fit stops: {first}: sigma2 must be a number between -1e12 and 1e12."
+            )],
+        ),
+        (
+            "sigma2 1 1/0",
+            vec![
+                "A fit stops: the model turned NaN or infinite at the values amp = 0.9000, \
+                 enot = 1.5000; start nearer, or set a min or max on a variable that ran off."
+                    .to_owned(),
+            ],
+        ),
+    ];
+    let mut tab = Inp::new("inpstops");
+    for (lines, mut told) in cases {
+        let said = tab.load(&format!("{PLAIN}{lines}\n")).unwrap();
+        told.sort_unstable();
+        assert_eq!(stops_in(&said), told, "{lines}\n{said}");
+        let status = said.lines().next().unwrap();
+        assert_eq!(
+            status.contains(STOPS),
+            !told.is_empty(),
+            "{lines}: {status}"
+        );
+        let ran = tab.0.call("run_fit", &json!({}));
+        assert_eq!(ran.is_ok(), told.is_empty(), "{lines}: {ran:?}");
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// The guess of a path whose file is not there is not told as one no path
+/// reads: the missing file is what is told.
+#[test]
+fn a_guess_of_a_path_that_is_not_loaded_is_not_told_as_unused() {
+    let mut tab = Inp::new("inpstopsnofile");
+    let lines = "guess far = 0.01\npath 2 gone.dat\ndelr 2 far\nset b9 = nowhere\n";
+    let why = tab.load(&format!("{PLAIN}{lines}")).unwrap_err();
+    assert!(why.contains("path 2, gone.dat"), "{why}");
+    let told = "The line \"set b9 = nowhere\": a fit stops at it: \
+                parameter 'b9': unknown variable 'nowhere'.";
+    assert_eq!(stops_in(&why), [told], "{why}");
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A file that asks for the model alone loads as it is, and what would stop
+/// its fit is a note.
+#[test]
+fn a_feffit_inp_without_a_fit_is_told_what_would_stop_one() {
+    let mut tab = Inp::new("inpstopsnofit");
+    let text = PLAIN.replace("nofit = false", "nofit = true") + "guess spare = 1\n";
+    let said = tab.load(&text).unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "Loaded inp: 4 variable(s), 1/1 path(s).{STOPS}\n\
+             The line \"guess spare = 1\": a fit stops at it: varied parameter(s) not used by any \
+             path: spare — fix or remove them (an unused variable makes every uncertainty undefined)."
+        )
+    );
+    tab.0.call("run_fit", &json!({})).unwrap();
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
