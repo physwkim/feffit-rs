@@ -12,7 +12,10 @@ use std::collections::BTreeSet;
 use std::collections::hash_map::{Entry, HashMap};
 use std::fmt::Display;
 use std::io::Read;
-use std::path::Path;
+use std::num::NonZero;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
@@ -67,6 +70,20 @@ const MOST_PACKED_TEXTS: usize = 4096;
 
 /// The deepest group. A hard link can make a group its own member.
 const DEEPEST: usize = 32;
+
+/// The most threads that read a project at a time.
+const MOST_THREADS: usize = 4;
+
+/// The length of a file for which one more thread reads it. Each keeps a list
+/// of its own of what the file has, so that a small one is left to one.
+const FOR_A_THREAD: u64 = 4 << 20;
+
+/// As many threads as the machine has for them, up to `most`.
+fn threads(most: usize) -> usize {
+    thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(most)
+}
 
 /// How long a lock can still be there that was only just given back.
 pub(super) const SOON: Duration = Duration::from_millis(100);
@@ -514,9 +531,10 @@ fn locked(patience: Duration, lock: impl Fn() -> Result<(), fs::TryLockError>) -
 
 /// A file open for reading.
 pub(super) struct Project {
+    path: PathBuf,
     file: H5File,
     length: u64,
-    _held: fs::File,
+    held: fs::File,
 }
 
 impl Project {
@@ -533,9 +551,10 @@ impl Project {
             }
             let unreadable = |e| format!("it cannot be read as HDF5: {e}");
             return Ok(Project {
+                path: path.to_path_buf(),
                 file: opened.map_err(|e| ProjectError::NotAProject(unreadable(e)))?,
                 length: held.metadata()?.len(),
-                _held: held,
+                held,
             });
         }
         let kind = io::ErrorKind::WouldBlock;
@@ -545,7 +564,12 @@ impl Project {
     /// Those of the root's attributes `names` that can be read.
     pub(super) fn head(&self, names: &[&str]) -> Attributes {
         let root = self.file.root_group();
-        let mut reader = self.reader();
+        let room = Room::of(self.length);
+        let reader = Reader {
+            file: &self.file,
+            length: self.length,
+            room: &room,
+        };
         let read = |name: &&str| {
             let attribute = reader.attribute(name, root.attr(name), name).ok()?;
             Some((name.to_string(), attribute))
@@ -554,18 +578,78 @@ impl Project {
     }
 
     pub(super) fn read(&self) -> Done<Group> {
-        self.reader().group(&self.file.root_group(), "/", 0)
-    }
-
-    fn reader(&self) -> Reader<'_> {
-        Reader {
-            file: &self.file,
-            length: self.length,
-            room: Room {
-                plain: self.length,
-                values: self.length.saturating_mul(MOST_FROM_ONE),
+        let most = (1 + self.length / FOR_A_THREAD).min(MOST_THREADS as u64);
+        match threads(most as usize) {
+            1 => self.read_with(1),
+            // Which of several threads meets something first is chance. Alone,
+            // one always ends at the same place.
+            threads => match catch_unwind(AssertUnwindSafe(|| self.read_with(threads))) {
+                Ok(Ok(root)) => Ok(root),
+                _ => self.read_with(1),
             },
         }
+    }
+
+    /// Reads the groups of each depth with up to `threads` threads.
+    fn read_with(&self, threads: usize) -> Done<Group> {
+        let room = Room::of(self.length);
+        let mut root = Group::default();
+        let mut found = vec![("/".to_owned(), &mut root)];
+        let mut depth = 0;
+        while let Some((place, _)) = found.first() {
+            if depth > DEEPEST {
+                return Err(ProjectError::at(place, "is too deep in the project"));
+            }
+            self.fill(&mut found, &room, threads)?;
+            let mut below = Vec::new();
+            for (place, group) in found {
+                for (name, found) in &mut group.members {
+                    if let Member::Group(group) = found {
+                        below.push((member(&place, name)?, group));
+                    }
+                }
+            }
+            found = below;
+            depth += 1;
+        }
+        Ok(root)
+    }
+
+    /// Reads each of `groups` up to the groups within it.
+    fn fill(&self, groups: &mut [(String, &mut Group)], room: &Room, threads: usize) -> Done<()> {
+        let threads = threads.min(groups.len());
+        let (path, held, length) = (&*self.path, &self.held, self.length);
+        let left = Mutex::new(groups.iter_mut());
+        let read = |file: &H5File| {
+            let reader = Reader { file, length, room };
+            loop {
+                let Some((place, group)) = left.lock().unwrap().next() else {
+                    return Ok(());
+                };
+                match reader.group(place) {
+                    Ok(read) => **group = read,
+                    Err(e) => {
+                        left.lock().unwrap().by_ref().for_each(drop);
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        // HDF5 keeps a file to the thread that opened it. One that cannot open
+        // it leaves its part to the others.
+        let help = || match H5File::options().no_locking().open(path) {
+            Ok(file) if is_at(held, path).unwrap_or(false) => read(&file),
+            _ => Ok(()),
+        };
+        thread::scope(|scope| {
+            let helpers: Vec<_> = (1..threads)
+                .map_while(|_| thread::Builder::new().spawn_scoped(scope, help).ok())
+                .collect();
+            let own = read(&self.file);
+            helpers.into_iter().fold(own, |all, helper| {
+                all.and(helper.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            })
+        })
     }
 }
 
@@ -573,21 +657,29 @@ impl Project {
 /// here first.
 struct Room {
     /// Of links, names and attributes, which HDF5 does not pack.
-    plain: u64,
+    plain: Mutex<u64>,
     /// Of values, as they are in memory.
-    values: u64,
+    values: Mutex<u64>,
 }
 
 impl Room {
-    fn plain(&mut self, bytes: usize, place: &str) -> Done<()> {
-        Room::take(&mut self.plain, bytes, place)
+    fn of(length: u64) -> Room {
+        Room {
+            plain: length.into(),
+            values: length.saturating_mul(MOST_FROM_ONE).into(),
+        }
     }
 
-    fn values(&mut self, bytes: usize, place: &str) -> Done<()> {
-        Room::take(&mut self.values, bytes, place)
+    fn plain(&self, bytes: usize, place: &str) -> Done<()> {
+        Room::take(&self.plain, bytes, place)
     }
 
-    fn take(left: &mut u64, bytes: usize, place: &str) -> Done<()> {
+    fn values(&self, bytes: usize, place: &str) -> Done<()> {
+        Room::take(&self.values, bytes, place)
+    }
+
+    fn take(left: &Mutex<u64>, bytes: usize, place: &str) -> Done<()> {
+        let mut left = left.lock().unwrap();
         *left = left
             .checked_sub(bytes as u64)
             .ok_or_else(|| ProjectError::at(place, "is more than the file can hold"))?;
@@ -600,14 +692,13 @@ impl Room {
 struct Reader<'a> {
     file: &'a H5File,
     length: u64,
-    room: Room,
+    room: &'a Room,
 }
 
 impl Reader<'_> {
-    fn group(&mut self, from: &H5Group, place: &str, depth: usize) -> Done<Group> {
-        if depth > DEEPEST {
-            return Err(ProjectError::at(place, "is too deep in the project"));
-        }
+    /// The group at `place`, in which each group is still an empty one.
+    fn group(&self, place: &str) -> Done<Group> {
+        let from = self.file.root_group().group(place).at(place, "read")?;
         let mut group = Group::default();
         for name in from.attr_names().at(place, "read")? {
             let attribute = self.attribute(&name, from.attr(&name), &format!("{place}@{name}"))?;
@@ -629,10 +720,7 @@ impl Reader<'_> {
                     self.room.plain(path.len(), &place)?;
                     Member::Link(Link::new(&place, &path))
                 }
-                LinkClass::Hard if groups.contains(&name) => {
-                    let member = from.group(&name).at(&place, "read")?;
-                    Member::Group(self.group(&member, &place, depth + 1)?)
-                }
+                LinkClass::Hard if groups.contains(&name) => Member::Group(Group::default()),
                 LinkClass::Hard if datasets.contains(&name) => {
                     let member = self.file.dataset(&place).at(&place, "read")?;
                     Member::Data(self.data(&member, &place)?)
@@ -655,7 +743,7 @@ impl Reader<'_> {
         Ok(group)
     }
 
-    fn data(&mut self, from: &H5Dataset, place: &str) -> Done<Data> {
+    fn data(&self, from: &H5Dataset, place: &str) -> Done<Data> {
         let mut attributes = Attributes::new();
         for name in from.attr_names().at(place, "read")? {
             let attribute = self.attribute(&name, from.attr(&name), &format!("{place}@{name}"))?;
@@ -687,7 +775,7 @@ impl Reader<'_> {
         Ok(Data { value, attributes })
     }
 
-    fn value(&mut self, from: &H5Dataset, place: &str) -> Done<Value> {
+    fn value(&self, from: &H5Dataset, place: &str) -> Done<Value> {
         let kind = from.datatype().at(place, "read")?;
         let shape = from.shape().at(place, "read")?;
         if from.is_null() {
@@ -728,7 +816,7 @@ impl Reader<'_> {
 
     /// The number of elements of a dataset of `shape`, once the file holds
     /// enough for them.
-    fn count(&mut self, from: &H5Dataset, shape: &[u64], place: &str) -> Done<usize> {
+    fn count(&self, from: &H5Dataset, shape: &[u64], place: &str) -> Done<usize> {
         let size = from.element_size() as u64;
         let product = |dims: &[u64]| dims.iter().try_fold(1u64, |n, &dim| n.checked_mul(dim));
         let too_much = || {
@@ -785,12 +873,12 @@ impl Reader<'_> {
     }
 
     /// Makes room for a list of `count` texts, besides their letters.
-    fn list(&mut self, count: usize, place: &str) -> Done<()> {
+    fn list(&self, count: usize, place: &str) -> Done<()> {
         let bytes = count.saturating_mul(size_of::<String>());
         self.room.values(bytes, place)
     }
 
-    fn decoded(&mut self, text: &str, place: &str) -> Done<Value> {
+    fn decoded(&self, text: &str, place: &str) -> Done<Value> {
         if !text.starts_with('[') {
             return serde_json::from_str(text)
                 .map(Value::Text)
@@ -812,7 +900,7 @@ impl Reader<'_> {
     }
 
     fn attribute(
-        &mut self,
+        &self,
         name: &str,
         from: rust_hdf5::Result<H5Attribute>,
         place: &str,

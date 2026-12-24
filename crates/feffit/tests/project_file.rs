@@ -1026,6 +1026,56 @@ fn a_wrong_byte_is_refused_or_changes_no_value() {
     }
 }
 
+/// A project of more than 8 MB, which several threads read. Its numbers leave
+/// deflate little to do.
+fn large(seed: u64) -> Group {
+    let mut rng = Rng(seed);
+    let mut root = Group::default();
+    for n in 0..240 {
+        let numbers = (0..5_000).map(|_| rng.next() as f64).collect();
+        let curve = group([("mu", Value::Reals(numbers).into())]);
+        let of = group([
+            ("curve", curve.into()),
+            ("label", text(&format!("scan {n}")).into()),
+        ]);
+        root.members.insert(format!("g{n:03}"), of.into());
+    }
+    root
+}
+
+#[test]
+fn a_large_project_comes_back_as_it_was() {
+    let folder = Folder::new("large");
+    let path = folder.join("a.h5");
+    let root = large(1);
+    write(&path, &root).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > 8 << 20);
+    assert!(open(&path).unwrap() == root);
+}
+
+#[test]
+fn the_first_of_many_wrong_values_in_a_large_file_is_named() {
+    let folder = Folder::new("large foreign");
+    let path = folder.join("a.h5");
+    foreign(&path, 0, |file| {
+        for n in 0..100 {
+            let group = file.root_group().create_group(&format!("g{n:02}")).unwrap();
+            if n < 50 {
+                let made = group.new_dataset::<f64>().shape([15_000]).create("x");
+                made.unwrap().write_raw(&[1f64; 15_000]).unwrap();
+            } else {
+                let made = group.new_dataset::<f32>().shape([30_000]).create("x");
+                made.unwrap().write_raw(&[1f32; 30_000]).unwrap();
+            }
+        }
+    });
+    assert!(fs::metadata(&path).unwrap().len() > 8 << 20);
+    for _ in 0..20 {
+        let error = open(&path).unwrap_err().to_string();
+        assert!(error.starts_with("/g50/x: is "), "{error}");
+    }
+}
+
 /// The names in the folder of `path`.
 fn beside(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(path.parent().unwrap())
@@ -1341,6 +1391,34 @@ mod unix {
         let mut tries = std::iter::repeat_with(opened).take(20);
         let opened = tries.find(|opened| !given_up(opened)).unwrap();
         assert_eq!(contents(&opened.unwrap()), contents(&new));
+    }
+
+    #[test]
+    fn a_large_file_replaced_while_it_is_read_is_not_mixed_with_the_new_one() {
+        let folder = Folder::new("large overtaken");
+        let [path, next] = ["a.h5", "next.h5"].map(|name| folder.join(name));
+        let [one, other] = [1, 2].map(|seed| {
+            let (root, path) = (large(seed), folder.join(format!("{seed}.h5")));
+            write(&path, &root).unwrap();
+            (root, path)
+        });
+        fs::copy(&one.1, &path).unwrap();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                for _ in 0..8 {
+                    let read = open(&path).unwrap();
+                    assert!(read == one.0 || read == other.0);
+                }
+            });
+            for from in [&other.1, &one.1].into_iter().cycle() {
+                if reader.is_finished() {
+                    break;
+                }
+                fs::copy(from, &next).unwrap();
+                fs::rename(&next, &path).unwrap();
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
     }
 
     #[test]
