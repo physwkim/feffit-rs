@@ -181,7 +181,7 @@ fn readers() -> Vec<Reader> {
             AthenaProject::parse(&g.text()).outcome()
         }),
         reader("mod.rs open", &[Kind::Saved], |g| {
-            project::open(&g.path).outcome()
+            project::open(&g.path).map(|(root, _)| root).outcome()
         }),
     ]
 }
@@ -218,7 +218,7 @@ fn saved() -> Vec<u8> {
     let mut root = Group::default();
     root.members
         .insert("energy".to_owned(), Value::Reals(vec![1.0, 2.0]).into());
-    project::save(&path, &root, "feffit", "0").unwrap();
+    project::save(&path, &root, "feffit", "0", None).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     bytes

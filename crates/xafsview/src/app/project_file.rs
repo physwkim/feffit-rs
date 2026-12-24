@@ -81,8 +81,8 @@ impl Saving {
             wait(held);
             let version = env!("CARGO_PKG_VERSION");
             let saved = check_named(&path).and_then(|()| {
-                let saved = feffit::project::save(path, &root, "XAFSView", version);
-                saved.map_err(|e| e.to_string())
+                let saved = feffit::project::save(path, &root, "XAFSView", version, None);
+                saved.map(|(_, note)| note).map_err(|e| e.to_string())
             });
             let _ = tx.send(saved);
         });
@@ -277,7 +277,7 @@ impl XafsViewApp {
         self.jobs.start(&format!("Opening {file}"), 0, move |_| {
             #[cfg(test)]
             wait(held);
-            let read = feffit::project::open(from).and_then(Project::take);
+            let read = feffit::project::open(from).and_then(|(root, _)| Project::take(root));
             let read = read.map_err(|e| e.to_string());
             Box::new(move |app: &mut Self| app.end_opening(read, &ctx))
         });

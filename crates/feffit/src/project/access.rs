@@ -214,7 +214,8 @@ mod tests {
     }
 
     fn saved(path: &Path) -> Option<String> {
-        save(path, &Group::default(), "a test", "1").unwrap()
+        let (_, note) = save(path, &Group::default(), "a test", "1", None).unwrap();
+        note
     }
 
     #[test]

@@ -36,6 +36,7 @@ mod access {
 }
 
 pub use crate::record;
+pub use file::FileState;
 pub use groups::{put_groups, take_groups};
 pub use record::{Field, Number, PlaceInList, Record, Stored, put, take};
 pub use tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
@@ -79,6 +80,8 @@ pub enum ProjectError {
     Io(io::Error),
     /// The file is something else, for the reason given.
     NotAProject(String),
+    /// The file to replace is no longer as the program knew it.
+    Changed,
     /// A later version of the program wrote the file.
     Newer { version: i64, creator: String },
     /// The file is of a version from before the layout was complete.
@@ -102,6 +105,9 @@ impl fmt::Display for ProjectError {
         match self {
             ProjectError::Io(e) => write!(f, "{e}"),
             ProjectError::NotAProject(why) => write!(f, "not an XAFSView project: {why}"),
+            ProjectError::Changed => {
+                f.write_str("another program has changed the file since it was last read or saved")
+            }
             ProjectError::Newer { version, creator } => write!(
                 f,
                 "the project has format version {version}, written by {creator}; \
@@ -139,6 +145,11 @@ impl From<io::Error> for ProjectError {
 /// is no project, unless it is empty. A project that [`open`] refuses, of a later
 /// version or damaged, is replaced as long as its root says what it is.
 ///
+/// `expected` is the state in which the last [`open`] or save here left the file
+/// at `path`. One that holds anything else by now is not replaced, which is
+/// [`ProjectError::Changed`]; one that is gone is no hindrance. Without it,
+/// whatever project is there is replaced.
+///
 /// The new file is a hidden one in the same folder until it is complete. A
 /// program that is stopped while it writes leaves that one, and the next save
 /// removes it. Of two saves to one place at a time the later one is refused,
@@ -148,13 +159,15 @@ impl From<io::Error> for ProjectError {
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
 ///
 /// The new file is open to those the old one was open to. Where the system does
-/// not let it be, it is open to fewer, and the text returned says so.
+/// not let it be, it is open to fewer, and the text returned beside its state
+/// says so.
 pub fn save(
     path: impl AsRef<Path>,
     root: &Group,
     creator: &str,
     creator_version: &str,
-) -> Result<Option<String>, ProjectError> {
+    expected: Option<FileState>,
+) -> Result<(FileState, Option<String>), ProjectError> {
     if let Some(name) = HEAD
         .iter()
         .find(|name| root.attributes.contains_key(**name))
@@ -181,7 +194,7 @@ pub fn save(
         ])
         .collect();
     let target = followed(path.as_ref())?;
-    let before = replaceable(&target)?;
+    let before = replaceable(&target, expected)?;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     if before.is_some() {
@@ -194,8 +207,9 @@ pub fn save(
         return written.and(Err(lost.into()));
     }
     let arrived = written.and_then(|()| {
-        // Programs that know no locks can have put something else there.
-        let old = replaceable(&target)?;
+        let state = FileState::of(&new.file)?;
+        // Another save can have been first, and not every program knows locks.
+        let old = replaceable(&target, expected)?;
         let note = match old {
             Some(_) => access::share(&new.path, &target),
             None => None,
@@ -203,7 +217,7 @@ pub fn save(
         // Not every system replaces a file that is open.
         drop((before, old));
         fs::rename(&new.path, &target)?;
-        Ok(note)
+        Ok((state, note))
     });
     if arrived.is_err() {
         let _ = fs::remove_file(&new.path);
@@ -211,10 +225,13 @@ pub fn save(
     arrived
 }
 
-/// The file at `target`, if there is one, once a project may take its place. No
-/// other program writes it for as long as it is open, if the file system has
-/// locks.
-fn replaceable(target: &Path) -> Result<Option<fs::File>, ProjectError> {
+/// The file at `target`, if there is one, once a project may take its place: one
+/// as `expected` or, without that, any project. No other program writes it for as
+/// long as it is open, if the file system has locks.
+fn replaceable(
+    target: &Path,
+    expected: Option<FileState>,
+) -> Result<Option<fs::File>, ProjectError> {
     // Only the folder has to allow a rename: ask the file as well.
     let open = |()| fs::File::options().read(true).write(true).open(target);
     let old = match file::is_regular(target).and_then(open) {
@@ -223,8 +240,14 @@ fn replaceable(target: &Path) -> Result<Option<fs::File>, ProjectError> {
         Err(e) => return Err(e.into()),
     };
     file::hold(&old)?;
-    if old.metadata()?.len() > 0 {
-        is_project(&file::Project::open(target)?.head(&HEAD))?;
+    let is_known = expected.map_or(Ok(false), |state| state.is_of(&old))?;
+    if !is_known {
+        if old.metadata()?.len() > 0 {
+            is_project(&file::Project::open(target)?.head(&HEAD))?;
+        }
+        if expected.is_some() {
+            return Err(ProjectError::Changed);
+        }
     }
     match file::is_at(&old, target)? {
         true => Ok(Some(old)),
@@ -232,15 +255,17 @@ fn replaceable(target: &Path) -> Result<Option<fs::File>, ProjectError> {
     }
 }
 
-/// Reads the project at `path` whole and closes the file.
-pub fn open(path: impl AsRef<Path>) -> Result<Group, ProjectError> {
-    let file = file::Project::open(path.as_ref())?;
+/// Reads the project at `path` whole and closes the file. The state is the one
+/// [`save`] asks for.
+pub fn open(path: impl AsRef<Path>) -> Result<(Group, FileState), ProjectError> {
+    let mut file = file::Project::open(path.as_ref())?;
     let version = version(&file.head(&HEAD), FORMAT_VERSION)?;
+    let state = file.state()?;
     let mut root = file.read()?;
     root.attributes
         .retain(|name, _| !HEAD.contains(&name.as_str()));
     upgrade(&mut root, version, STEPS)?;
-    Ok(root)
+    Ok((root, state))
 }
 
 /// Brings `root` from the layout of `version` to that after the last of `steps`.

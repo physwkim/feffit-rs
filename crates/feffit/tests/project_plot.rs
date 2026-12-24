@@ -88,8 +88,8 @@ fn a_program_says_what_to_draw_of_its_own_records() {
     let folder = Folder::new("plot_said");
     let path = folder.join("a.h5");
     let whole = mixture();
-    save(&path, &tree_of(&whole).unwrap(), "test", "1").unwrap();
-    let root = open(&path).unwrap();
+    save(&path, &tree_of(&whole).unwrap(), "test", "1", None).unwrap();
+    let root = open(&path).unwrap().0;
 
     let fitted = Some(Attribute::Texts(vec!["fitted".into()]));
     let plot = |signal, beside| [text("NXdata"), text(signal), text("energy"), beside];
@@ -116,8 +116,8 @@ fn a_programs_records_come_back_from_the_file() {
     let path = folder.join("a.h5");
     for seed in 1..=20 {
         let tree = tree_of(&by_chance(&mut Rng(seed))).unwrap();
-        save(&path, &tree, "test", "1").unwrap();
-        let mut root = open(&path).unwrap();
+        save(&path, &tree, "test", "1", None).unwrap();
+        let mut root = open(&path).unwrap().0;
         assert_eq!(contents(&root), contents(&tree), "seed {seed}");
         let back: Mixture = take(&mut root, "mixture").unwrap();
         let again = tree_of(&back).unwrap();
@@ -180,9 +180,9 @@ fn a_curve_finds_its_axis_wherever_its_record_is() {
     put(&mut part, "everywhere", &everywhere).unwrap();
     let mut tree = tree_of(&of(0.0)).unwrap();
     tree.members.insert("part".into(), part.into());
-    save(&path, &tree, "test", "1").unwrap();
+    save(&path, &tree, "test", "1", None).unwrap();
 
-    let root = open(&path).unwrap();
+    let root = open(&path).unwrap().0;
     let file = rust_hdf5::H5File::open(&path).unwrap();
     let places = [
         "/mixture",
@@ -296,8 +296,8 @@ fn a_table_is_drawn_as_a_map_against_its_axis() {
     let path = folder.join("a.h5");
     let mut tree = Group::default();
     put(&mut tree, "stack", &stack()).unwrap();
-    save(&path, &tree, "test", "1").unwrap();
-    let mut root = open(&path).unwrap();
+    save(&path, &tree, "test", "1", None).unwrap();
+    let mut root = open(&path).unwrap().0;
 
     let drawn = root.section("stack").unwrap().section("map").unwrap();
     let axes = Attribute::Texts(vec![".".into(), "energy".into()]);

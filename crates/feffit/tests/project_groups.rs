@@ -549,8 +549,8 @@ fn assert_same(found: &[XasGroup], wanted: &[XasGroup], what: impl std::fmt::Dis
 /// `groups` saved to a file at `path` and opened again.
 #[track_caller]
 fn through(path: &Path, groups: &[XasGroup]) -> Vec<XasGroup> {
-    save(path, &tree_of(groups), "a test", "1.2.3").unwrap();
-    let mut root = open(path).unwrap();
+    save(path, &tree_of(groups), "a test", "1.2.3", None).unwrap();
+    let mut root = open(path).unwrap().0;
     let back = take_groups(&mut root).unwrap();
     assert_eq!(root, Group::default());
     back
@@ -924,7 +924,7 @@ fn other_programs_find_the_errors_of_the_curve() {
     groups.extend(without);
     let folder = Folder::new("errors");
     let path = folder.join("a.h5");
-    save(&path, &tree_of(&groups), "a test", "1.2.3").unwrap();
+    save(&path, &tree_of(&groups), "a test", "1.2.3", None).unwrap();
 
     let file = rust_hdf5::H5File::open(&path).unwrap();
     let errors = |place: &str| file.dataset(place).ok()?.read_raw::<f64>().ok();
@@ -966,7 +966,7 @@ fn an_athena_project_is_exported_as_it_was_after_a_project_file() {
     assert_eq!(export(&first), export(&groups));
 
     // Two copies of one project are two readings, each with its own keys.
-    let mut second = take_groups(&mut open(&path).unwrap()).unwrap();
+    let mut second = take_groups(&mut open(&path).unwrap().0).unwrap();
     let readings = |groups: &mut [XasGroup]| -> BTreeSet<u64> {
         records(groups).map(|record| record.project).collect()
     };
@@ -989,7 +989,7 @@ const KEPT: &str = "project_v0.h5";
 /// step from its version to the next, and one of the new version is added.
 #[test]
 fn the_kept_project_opens() {
-    let mut root = open(data(KEPT)).unwrap();
+    let mut root = open(data(KEPT)).unwrap().0;
     assert_eq!(contents(&root), contents(&tree_of(&kept())));
     assert_same(&take_groups(&mut root).unwrap(), &kept(), "");
 }
@@ -998,7 +998,7 @@ fn the_kept_project_opens() {
 #[ignore = "writes the file the test above reads"]
 fn write_the_kept_project() {
     let name = format!("project_v{FORMAT_VERSION}.h5");
-    save(data(&name), &tree_of(&kept()), "feffit", "0").unwrap();
+    save(data(&name), &tree_of(&kept()), "feffit", "0", None).unwrap();
 }
 
 #[test]
@@ -1010,7 +1010,7 @@ fn a_wrong_byte_is_an_error_or_a_value() {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << (at % 8);
         std::fs::write(&path, &bytes).unwrap();
-        let Ok(mut root) = open(&path) else {
+        let Ok((mut root, _)) = open(&path) else {
             continue;
         };
         if let Ok(groups) = take_groups(&mut root) {

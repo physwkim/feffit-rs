@@ -463,8 +463,8 @@ fn a_fit_comes_back_as_it_was() {
     let folder = Folder::new("fits");
     let path = folder.join("a.h5");
     let through = |fits: &[Fit]| {
-        save(&path, &tree_of(fits), "a test", "1.2.3").unwrap();
-        fits_of(open(&path).unwrap()).unwrap()
+        save(&path, &tree_of(fits), "a test", "1.2.3", None).unwrap();
+        fits_of(open(&path).unwrap().0).unwrap()
     };
     let mut all = vec![full()];
     all.extend(bare());
@@ -756,8 +756,8 @@ fn a_feff_file_is_the_same_path_from_a_project() {
     let path = folder.join("a.h5");
     let mut root = Group::default();
     put(&mut root, "feff", &from_file).unwrap();
-    save(&path, &root, "a test", "1.2.3").unwrap();
-    let mut root = open(&path).unwrap();
+    save(&path, &root, "a test", "1.2.3", None).unwrap();
+    let mut root = open(&path).unwrap().0;
     let mut from_project: FeffPath = take(&mut root, "feff").unwrap();
     assert_eq!(format!("{from_project:?}"), format!("{from_file:?}"));
     assert_eq!(from_project.file_bytes().map(|b| &b[..]), Some(&bytes[..]));
@@ -836,8 +836,8 @@ fn a_feff_file_of_many_paths_is_in_the_project_once() {
             ..model.paths[0].clone()
         };
         model.paths = files.map(row).into();
-        save(&path, &tree_of(&[fit.clone()]), "a test", "1.2.3").unwrap();
-        assert_same(&fits_of(open(&path).unwrap()).unwrap(), &[fit], "");
+        save(&path, &tree_of(&[fit.clone()]), "a test", "1.2.3", None).unwrap();
+        assert_same(&fits_of(open(&path).unwrap().0).unwrap(), &[fit], "");
         std::fs::metadata(&path).unwrap().len()
     };
     let file = std::fs::read(data("feff0001.dat")).unwrap();
@@ -860,7 +860,7 @@ const KEPT: &str = "project_v0_fit.h5";
 /// As the kept file of spectra is; see there.
 #[test]
 fn the_kept_project_opens() {
-    let root = open(data(KEPT)).unwrap();
+    let root = open(data(KEPT)).unwrap().0;
     assert_eq!(contents(&root), contents(&tree_of(&kept())));
     assert_same(&fits_of(root).unwrap(), &kept(), "");
 }
@@ -869,7 +869,7 @@ fn the_kept_project_opens() {
 #[ignore = "writes the file the test above reads"]
 fn write_the_kept_project() {
     let name = format!("project_v{FORMAT_VERSION}_fit.h5");
-    save(data(&name), &tree_of(&kept()), "feffit", "0").unwrap();
+    save(data(&name), &tree_of(&kept()), "feffit", "0", None).unwrap();
 }
 
 #[test]
@@ -881,7 +881,7 @@ fn a_wrong_byte_is_an_error_or_a_value() {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << (at % 8);
         std::fs::write(&path, &bytes).unwrap();
-        if let Ok(fits) = open(&path).and_then(fits_of) {
+        if let Ok(fits) = open(&path).and_then(|(root, _)| fits_of(root)) {
             tree_of(&fits);
         }
     }
@@ -926,8 +926,8 @@ fn a_fit_made_again_from_a_project_gives_what_the_project_holds() {
     let model = fit.inputs.model.as_mut().unwrap();
     model.paths.truncate(1);
 
-    save(&path, &tree_of(&[fit.clone()]), "a test", "1.2.3").unwrap();
-    let back = fits_of(open(&path).unwrap()).unwrap();
+    save(&path, &tree_of(&[fit.clone()]), "a test", "1.2.3", None).unwrap();
+    let back = fits_of(open(&path).unwrap().0).unwrap();
     assert_same(&back, &[fit], "");
     let model = back[0].inputs.model.as_ref().unwrap();
     let again = fitted(&model.paths[0].feff.0);

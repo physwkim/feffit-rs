@@ -204,8 +204,8 @@ fn an_analysis_comes_back_as_it_was() {
     let same = |wanted: &Analyses, in_file: bool| {
         let mut root = root_of(wanted).unwrap();
         if in_file {
-            save(&path, &root, "a test", "1.2.3").unwrap();
-            root = open(&path).unwrap();
+            save(&path, &root, "a test", "1.2.3", None).unwrap();
+            root = open(&path).unwrap().0;
         }
         let back = all_of(root).unwrap();
         assert_eq!(format!("{back:?}"), format!("{wanted:?}"));

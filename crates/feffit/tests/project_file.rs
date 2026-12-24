@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime};
 use std::{env, thread};
 
 use feffit::project::{
-    Attribute, Attributes, Data, Grid, Group, Link, Member, ProjectError, Value, open, save,
+    self, Attribute, Attributes, Data, FileState, Grid, Group, Link, Member, ProjectError, Value,
+    save,
 };
 use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
@@ -77,8 +78,21 @@ fn open_held(path: &Path) -> (Result<Group, ProjectError>, usize) {
     (opened, MOST_HELD.load(Ordering::Relaxed) - before)
 }
 
+/// Replaces whatever project is at `path`.
 fn write(path: &Path, root: &Group) -> Result<Option<String>, ProjectError> {
-    save(path, root, "a test", "1.2.3")
+    write_over(path, root, None).map(|(_, note)| note)
+}
+
+fn write_over(
+    path: &Path,
+    root: &Group,
+    expected: Option<FileState>,
+) -> Result<(FileState, Option<String>), ProjectError> {
+    save(path, root, "a test", "1.2.3", expected)
+}
+
+fn open(path: impl AsRef<Path>) -> Result<Group, ProjectError> {
+    project::open(path).map(|(root, _)| root)
 }
 
 fn group<const N: usize>(members: [(&str, Member); N]) -> Group {
@@ -1196,9 +1210,14 @@ fn a_project_that_cannot_be_opened_is_replaced_if_it_says_what_it_is() {
 }
 
 /// Runs `then` while `root` is written to `path`, before it takes its place.
-fn write_while(path: &Path, root: &Group, then: impl FnOnce()) -> Result<(), ProjectError> {
+fn write_while(
+    path: &Path,
+    root: &Group,
+    expected: Option<FileState>,
+    then: impl FnOnce(),
+) -> Result<(), ProjectError> {
     thread::scope(|scope| {
-        let saver = scope.spawn(|| write(path, root));
+        let saver = scope.spawn(|| write_over(path, root, expected));
         while !beside(path).iter().any(|name| name.starts_with('.')) {
             assert!(!saver.is_finished());
         }
@@ -1218,7 +1237,7 @@ fn a_file_that_came_during_the_writing_is_not_replaced_unless_it_is_a_project() 
         if let Some(before) = before {
             write(&path, &before).unwrap();
         }
-        let error = write_while(&path, &root, || {
+        let error = write_while(&path, &root, None, || {
             fs::copy(&scan, &other).unwrap();
             fs::rename(&other, &path).unwrap();
         });
@@ -1230,8 +1249,135 @@ fn a_file_that_came_during_the_writing_is_not_replaced_unless_it_is_a_project() 
 
     fs::remove_file(&path).unwrap();
     write(&other, &small()).unwrap();
-    write_while(&path, &root, || fs::rename(&other, &path).unwrap()).unwrap();
+    let come = || fs::rename(&other, &path).unwrap();
+    write_while(&path, &root, None, come).unwrap();
     assert_eq!(open(&path).unwrap().members.len(), root.members.len());
+}
+
+/// Changes what the file at `path` holds and leaves its time.
+fn change(path: &Path, change: impl Fn(&mut Vec<u8>)) {
+    let time = fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    change(&mut bytes);
+    fs::write(path, bytes).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+fn change_a_byte(path: &Path) {
+    change(path, |bytes| *bytes.last_mut().unwrap() ^= 1);
+}
+
+#[test]
+fn a_file_is_replaced_only_as_it_was_last_seen() {
+    let folder = Folder::new("seen");
+    let [path, beside_it] = ["a.h5", "b.h5"].map(|name| folder.join(name));
+    let new = group([("a", Value::Whole(1).into())]);
+    let copy = || {
+        fs::copy(&path, &beside_it).unwrap();
+        fs::rename(&beside_it, &path).unwrap();
+    };
+    let another = || {
+        write(&beside_it, &everything()).unwrap();
+        fs::rename(&beside_it, &path).unwrap();
+    };
+    let touch = || {
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    };
+    type Change<'a> = (&'a str, &'a dyn Fn(), bool);
+    let changes: [Change; 8] = [
+        ("nothing", &|| {}, false),
+        ("touched", &touch, false),
+        ("copied back", &copy, false),
+        ("deleted", &|| fs::remove_file(&path).unwrap(), false),
+        ("a byte", &|| change_a_byte(&path), true),
+        ("another project", &another, true),
+        ("emptied", &|| change(&path, Vec::clear), true),
+        ("longer", &|| change(&path, |bytes| bytes.push(0)), true),
+    ];
+    for (what, happens, is_conflict) in changes {
+        for is_read in [false, true] {
+            let (mut state, _) = write_over(&path, &small(), None).unwrap();
+            if is_read {
+                state = project::open(&path).unwrap().1;
+            }
+            happens();
+            let changed = fs::read(&path).ok();
+            let saved = write_over(&path, &new, Some(state));
+            if !is_conflict {
+                let (state, _) = saved.unwrap();
+                assert_eq!(contents(&open(&path).unwrap()), contents(&new), "{what}");
+                write_over(&path, &small(), Some(state)).unwrap();
+                continue;
+            }
+            let error = saved.unwrap_err();
+            assert!(matches!(error, ProjectError::Changed), "{what}: {error}");
+            assert!(fs::read(&path).ok() == changed, "{what}");
+            assert_eq!(beside(&path), ["a.h5"], "{what}");
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    let (state, _) = write_over(&path, &small(), None).unwrap();
+    fs::write(&path, "# energy mu").unwrap();
+    let error = write_over(&path, &new, Some(state)).unwrap_err();
+    assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
+}
+
+#[test]
+fn a_file_changed_during_the_writing_is_not_replaced() {
+    let folder = Folder::new("changed");
+    let [path, other] = ["a.h5", "b.h5"].map(|name| folder.join(name));
+    let root = large(1);
+    let replace = || {
+        fs::remove_file(&path).unwrap();
+        fs::rename(&other, &path).unwrap();
+    };
+    let changes: [&dyn Fn(); 2] = [&replace, &|| change_a_byte(&path)];
+    for happens in changes {
+        write(&other, &everything()).unwrap();
+        let (state, _) = write_over(&path, &small(), None).unwrap();
+        let error = write_while(&path, &root, Some(state), happens).unwrap_err();
+        assert!(matches!(error, ProjectError::Changed), "{error}");
+        assert!(fs::metadata(&path).unwrap().len() < 1 << 20);
+        assert!(!beside(&path).iter().any(|name| name.starts_with('.')));
+    }
+}
+
+#[test]
+fn of_two_programs_that_count_in_a_file_none_loses_what_the_other_counted() {
+    let folder = Folder::new("count");
+    let path = folder.join("a.h5");
+    let count = |n: i64| group([("n", Value::Whole(n).into())]);
+    write(&path, &count(0)).unwrap();
+    let one_more = || {
+        let (root, state) = project::open(&path)?;
+        let Member::Data(Data {
+            value: Value::Whole(n),
+            ..
+        }) = root.members["n"]
+        else {
+            panic!("{root:?}")
+        };
+        write_over(&path, &count(n + 1), Some(state))
+    };
+    let is_other = |e: &ProjectError| match e {
+        ProjectError::Io(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+        e => matches!(e, ProjectError::Changed),
+    };
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..20 {
+                    while let Err(e) = one_more() {
+                        assert!(is_other(&e), "{e}");
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(contents(&open(&path).unwrap()), contents(&count(60)));
 }
 
 #[test]

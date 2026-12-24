@@ -11,7 +11,8 @@
 use std::collections::BTreeSet;
 use std::collections::hash_map::{Entry, HashMap};
 use std::fmt::Display;
-use std::io::Read;
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{Read, Seek};
 use std::num::NonZero;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -596,6 +597,36 @@ fn which(file: &fs::Metadata) -> (u64, Option<std::time::SystemTime>) {
     (file.len(), file.modified().ok())
 }
 
+/// What a file holds, for a program to tell whether another one has changed it
+/// since. Neither its time nor its number tells that: a file can change twice in
+/// one tick of the clock, and the same one can be copied back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileState {
+    length: u64,
+    sum: u64,
+}
+
+impl FileState {
+    pub(super) fn of(mut file: &fs::File) -> io::Result<FileState> {
+        file.rewind()?;
+        let (mut length, mut sum) = (0, DefaultHasher::new());
+        let mut bytes = Vec::new();
+        while file.take(1 << 16).read_to_end(&mut bytes)? > 0 {
+            length += bytes.len() as u64;
+            sum.write(&bytes);
+            bytes.clear();
+        }
+        Ok(FileState {
+            length,
+            sum: sum.finish(),
+        })
+    }
+
+    pub(super) fn is_of(self, file: &fs::File) -> io::Result<bool> {
+        Ok(file.metadata()?.len() == self.length && FileState::of(file)? == self)
+    }
+}
+
 /// Whether `file` can be one that a save left when it was stopped. HDF5 writes
 /// the start of a file last.
 pub(super) fn is_left(file: &fs::File) -> io::Result<bool> {
@@ -665,6 +696,17 @@ impl Project {
         }
         let kind = io::ErrorKind::WouldBlock;
         Err(io::Error::new(kind, "other programs keep replacing the file").into())
+    }
+
+    /// What the file holds. Nothing read after this is older, so a change in
+    /// between shows as one.
+    pub(super) fn state(&mut self) -> Done<FileState> {
+        let state = FileState::of(&self.held)?;
+        // HDF5 has kept the start of the file since it opened it.
+        if let Some(file) = opened_again(&self.path, &self.held) {
+            self.file = file;
+        }
+        Ok(state)
     }
 
     /// Those of the root's attributes `names` that can be read.
@@ -743,10 +785,7 @@ impl Project {
         };
         // HDF5 keeps a file to the thread that opened it. One that cannot open
         // it leaves its part to the others.
-        let help = || match H5File::options().no_locking().open(path) {
-            Ok(file) if is_at(held, path).unwrap_or(false) => read(&file),
-            _ => Ok(()),
-        };
+        let help = || opened_again(path, held).map_or(Ok(()), |file| read(&file));
         thread::scope(|scope| {
             let helpers: Vec<_> = (1..threads)
                 .map_while(|_| thread::Builder::new().spawn_scoped(scope, help).ok())
@@ -757,6 +796,12 @@ impl Project {
             })
         })
     }
+}
+
+/// The file `held` as HDF5 opens it, by `path`, unless another one is there now.
+fn opened_again(path: &Path, held: &fs::File) -> Option<H5File> {
+    let file = H5File::options().no_locking().open(path).ok()?;
+    is_at(held, path).ok()?.then_some(file)
 }
 
 /// How many more bytes a file can hold. Whatever the reader keeps is counted

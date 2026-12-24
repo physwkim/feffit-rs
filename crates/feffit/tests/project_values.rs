@@ -153,8 +153,8 @@ fn every_value_comes_back_as_it_was() {
     let path = folder.join("a.h5");
     for all in edges() {
         let written = root(&all);
-        save(&path, &written, "a test", "1.2.3").unwrap();
-        let mut opened = open(&path).unwrap();
+        save(&path, &written, "a test", "1.2.3", None).unwrap();
+        let mut opened = open(&path).unwrap().0;
         assert_eq!(contents(&opened), contents(&written), "{}", text(&all));
         let back: All = take(&mut opened, "all").unwrap();
         assert_eq!(text(&back), text(&all));

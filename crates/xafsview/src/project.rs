@@ -115,10 +115,10 @@ pub(crate) fn reopened(root: &Group) -> Group {
         std::process::id(),
         crate::session::fresh()
     ));
-    feffit::project::save(&file, root, "xafsview", "test").unwrap();
+    feffit::project::save(&file, root, "xafsview", "test", None).unwrap();
     let root = feffit::project::open(&file);
     std::fs::remove_file(&file).unwrap();
-    root.unwrap()
+    root.unwrap().0
 }
 
 /// `part` saved to a file and `into` made of it, after which it must save the

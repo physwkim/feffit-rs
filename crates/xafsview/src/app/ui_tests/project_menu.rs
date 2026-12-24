@@ -125,7 +125,7 @@ impl User {
 
     /// How many groups the file has.
     fn groups_in(&self, name: &str) -> usize {
-        let root = feffit::project::open(self.dir.join(name)).unwrap();
+        let root = feffit::project::open(self.dir.join(name)).unwrap().0;
         root.members.len() - 1
     }
 
@@ -257,20 +257,20 @@ fn a_refused_file_leaves_the_session_as_it_was() {
     let mut user = User::new("menurefused");
     user.save_as("a.h5");
     user.wait();
-    let mut later = feffit::project::open(user.dir.join("a.h5")).unwrap();
+    let mut later = feffit::project::open(user.dir.join("a.h5")).unwrap().0;
     let Some(Member::Group(project)) = later.members.get_mut("project") else {
         panic!("no parts");
     };
     let member: Member = 1.store().unwrap();
     project.members.insert("later".to_owned(), member);
     let save = |name: &str, root: &Group| {
-        feffit::project::save(user.dir.join(name), root, "other", "1").unwrap();
+        feffit::project::save(user.dir.join(name), root, "other", "1", None).unwrap();
     };
     save("later.h5", &later);
     std::fs::create_dir(user.dir.join("folder.h5")).unwrap();
     save(
         "written.h5",
-        &feffit::project::open(user.dir.join("a.h5")).unwrap(),
+        &feffit::project::open(user.dir.join("a.h5")).unwrap().0,
     );
     let written = std::fs::File::open(user.dir.join("written.h5")).unwrap();
     written.lock().unwrap();
