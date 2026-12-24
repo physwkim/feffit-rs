@@ -573,6 +573,10 @@ pub struct InpPath {
     pub fourth: Option<String>,
 }
 
+/// What is to be told of a setting that was read, if anything, or why it was
+/// not.
+type Read = Result<Option<String>, String>;
+
 /// What a word of a `feffit.inp` says.
 enum Word {
     /// A variable: its name and its value follow.
@@ -583,10 +587,10 @@ enum Word {
     Param(fn(&mut InpPath) -> &mut Option<String>),
     /// A number follows, for the tab's field with these limits.
     Number(Limit<f64>, fn(&mut FeffitInp) -> &mut Option<f64>),
-    /// A value follows; what is to be told of it, if anything.
-    Setting(fn(&mut FeffitInp, &str) -> Result<(), String>),
-    /// Yes, where no yes or no follows.
-    Flag(fn(&mut FeffitInp, bool) -> Result<(), String>),
+    /// A value follows.
+    Setting(fn(&mut FeffitInp, &str) -> Read),
+    /// Yes, where no yes or no follows; what is to be told of it, if anything.
+    Flag(fn(&mut FeffitInp, bool) -> Option<String>),
     /// The name of a file follows, blanks and all, which the tab does not use.
     Name,
     /// A value follows that no fit depends on.
@@ -686,12 +690,11 @@ fn or_kept<T: Copy, S: std::fmt::Display>(
     })
 }
 
-/// Puts `value` in the one place the tab has for it.
-fn put<T: PartialEq + std::fmt::Display>(place: &mut Option<T>, value: T) -> Result<(), String> {
-    let told = match place {
-        Some(before) if *before != value => Err(format!("= {value} takes the place of {before}")),
-        _ => Ok(()),
-    };
+/// Puts `value` in the one place the tab has for it; what is to be told of it,
+/// if anything.
+fn put<T: PartialEq + std::fmt::Display>(place: &mut Option<T>, value: T) -> Option<String> {
+    let before = place.as_ref().filter(|before| **before != value);
+    let told = before.map(|before| format!("= {value} takes the place of {before}"));
     *place = Some(value);
     told
 }
@@ -802,46 +805,40 @@ impl FeffitInp {
         self.told.push(format!("The line \"{line}\": {problem}."));
     }
 
-    fn fit_in(&mut self, space: FitSpace, on: bool) -> Result<(), String> {
+    fn fit_in(&mut self, space: FitSpace, on: bool) -> Option<String> {
         if on {
             self.fitspace = Some(space);
         }
-        Ok(())
+        None
     }
 
-    fn set_fit_space(&mut self, text: &str) -> Result<(), String> {
+    fn set_fit_space(&mut self, text: &str) -> Read {
         self.fitspace = Some(match text.to_ascii_lowercase().as_str() {
             "k" => FitSpace::K,
             "r" => FitSpace::R,
             "q" => FitSpace::Q,
             _ => return Err("is not read, as it is none of k, r and q".to_owned()),
         });
-        Ok(())
+        Ok(None)
     }
 
-    fn set_iwindo(&mut self, text: &str) -> Result<(), String> {
+    fn set_iwindo(&mut self, text: &str) -> Read {
         if number::<i32>(text)? != 1 {
             return Err("is not read, as the tab knows only 1, the Hanning window".to_owned());
         }
         self.iwindo = Some(1);
-        Ok(())
+        Ok(None)
     }
 
-    fn refine_background(on: bool) -> Result<(), String> {
-        if on {
-            return Err("is not read: the fit is without a refined background".to_owned());
-        }
-        Ok(())
+    fn refine_background(on: bool) -> Option<String> {
+        on.then(|| "is not read: the fit is without a refined background".to_owned())
     }
 
-    fn set_kweight(&mut self, text: &str) -> Result<(), String> {
+    fn set_kweight(&mut self, text: &str) -> Read {
         let (&lo, &hi) = (KWEIGHT.range.start(), KWEIGHT.range.end());
         let w = number_in(&(lo.into()..=hi.into()), text)?;
-        put(&mut self.kweight, w as i32)?;
-        if w.fract() != 0.0 {
-            return Err(format!("is read as {}, a whole number", w.trunc()));
-        }
-        Ok(())
+        let cut = (w.fract() != 0.0).then(|| format!("is read as {}, a whole number", w.trunc()));
+        Ok(put(&mut self.kweight, w as i32).or(cut))
     }
 
     /// Reads a line of words that each have a value or say yes; what is to be
@@ -859,16 +856,16 @@ impl FeffitInp {
             rest = if has_value { beyond } else { after };
             let read = match word {
                 Some(Word::Number(limit, place)) => {
-                    number_in(&limit.range, value).and_then(|n| put(place(self), n))
+                    number_in(&limit.range, value).map(|n| put(place(self), n))
                 }
                 Some(Word::Setting(set)) => set(self, value),
                 Some(Word::Flag(set)) => match value.to_ascii_lowercase().as_str() {
-                    "true" | "t" | "yes" | "y" | "1" => set(self, true),
-                    "false" | "f" | "no" | "n" | "0" => set(self, false),
+                    "true" | "t" | "yes" | "y" | "1" => Ok(set(self, true)),
+                    "false" | "f" | "no" | "n" | "0" => Ok(set(self, false)),
                     _ if equals => Err("is not read, as it is neither yes nor no".to_owned()),
                     _ => {
                         rest = after;
-                        set(self, true)
+                        Ok(set(self, true))
                     }
                 },
                 Some(Word::Name) => {
@@ -880,10 +877,18 @@ impl FeffitInp {
                 _ if in_name => continue,
                 _ => Err("is not read".to_owned()),
             };
-            match read {
-                Err(_) if in_name && value.parse::<f64>().is_err() => rest = after,
-                Err(problem) => told.push(format!("{name} {problem}")),
-                Ok(()) => in_name = false,
+            if in_name && read.is_err() && value.parse::<f64>().is_err() {
+                rest = after;
+                continue;
+            }
+            let goes_on = !rest.is_empty() && word_of(next_key(rest).0).is_none();
+            if in_name && goes_on && read.is_ok() {
+                let what = "is taken as a setting, not as part of a file's name";
+                told.push(format!("{name} {what}"));
+            }
+            in_name = false;
+            if let Ok(Some(problem)) | Err(problem) = read {
+                told.push(format!("{name} {problem}"));
             }
         }
         told
@@ -963,7 +968,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                     _ => &mut path.file,
                 };
                 if !value.is_empty()
-                    && let Err(problem) = put(place, value.to_owned())
+                    && let Some(problem) = put(place, value.to_owned())
                 {
                     inp.tell(active, &format!("{word} {problem}"));
                 }

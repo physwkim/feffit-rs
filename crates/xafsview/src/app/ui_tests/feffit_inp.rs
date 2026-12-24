@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::feffit_ui::{DK, DR, FtSettings, KMAX, KMIN, KWEIGHT, RMAX, RMIN};
+use feffit::transform::FitSpace;
 use feffit::xasdata::Window;
 
 /// A program that loads the text of a `feffit.inp` beside two path files.
@@ -558,6 +559,79 @@ fn a_line_of_a_feffit_inp_that_is_not_read_is_told() {
         let said = tab.load(&format!("{PLAIN}{silent}\n")).unwrap();
         assert_eq!(said, "Loaded inp: 3 variable(s), 1/1 path(s).", "{silent}");
         assert_eq!(tab.0.h.state_mut().feffit.ft_mut().kmin, 3.5, "{silent}");
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// The name of a file may have blanks, and FEFFIT reads a setting after any.
+#[test]
+fn a_setting_found_in_a_files_name_is_told() {
+    let mut tab = Inp::new("inpinname");
+    let fit = PLAIN.replace("nofit = false\n", "");
+    let what = "is taken as a setting, not as part of a file's name";
+    for (line, set, name, runs) in [
+        (
+            "data = Cu nofit 2.chi",
+            "nofit",
+            "2.chi",
+            (false, FitSpace::Q),
+        ),
+        (
+            "out = Cu nofit x.fit",
+            "nofit",
+            "x.fit",
+            (false, FitSpace::Q),
+        ),
+        (
+            "data = Cu, NoFit, no.chi",
+            "NoFit",
+            "no.chi",
+            (false, FitSpace::Q),
+        ),
+        (
+            "data = Cu kspfit 2.chi",
+            "kspfit",
+            "2.chi",
+            (true, FitSpace::K),
+        ),
+        (
+            "data = Cu fit_space k b.chi",
+            "fit_space",
+            "b.chi",
+            (true, FitSpace::K),
+        ),
+        (
+            "data = Cu kmin 3.5 b.chi",
+            "kmin",
+            "b.chi",
+            (true, FitSpace::Q),
+        ),
+    ] {
+        let said = tab.load(&format!("{fit}{line}\n")).unwrap();
+        let told = format!("The line \"{line}\": {set} {what}; {name} is not read.");
+        assert_eq!(said.lines().nth(1), Some(&*told), "{said}");
+        let ran = tab.0.call("run_fit", &json!({})).unwrap();
+        let space = tab.0.h.state_mut().feffit.ft_mut().fitspace;
+        assert!(
+            (!ran.contains(": No fit: "), space) == runs,
+            "{line}: {ran}"
+        );
+    }
+    // One that takes the place of another is told in a name like elsewhere.
+    for line in ["nofit", "data = cu.chi nofit", "data = Cu nofit"] {
+        let said = tab.load(&format!("{PLAIN}{line}\n")).unwrap();
+        let told = format!("The line \"{line}\": nofit = true takes the place of false.");
+        assert_eq!(said.lines().nth(1), Some(&*told), "{said}");
+    }
+    // Without a value it can be read with, a word is one of the name.
+    for line in [
+        "data = cu.chi nofit",
+        "data = cu.chi nofit no kmin 3.5",
+        "data = Cu kmin 2.chi",
+        "data = Cu fit_space q.chi",
+    ] {
+        let said = tab.load(&format!("{fit}{line}\n")).unwrap();
+        assert_eq!(said, "Loaded inp: 3 variable(s), 1/1 path(s).", "{line}");
     }
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
