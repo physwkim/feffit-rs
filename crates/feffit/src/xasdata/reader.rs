@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::label::{LabelRole, Said, Shows, Surely, energy_unit, said};
+use super::xdi;
 
 /// Characters that begin a header/comment line (matches larch `COMMENTCHARS`).
 pub const COMMENT_CHARS: &str = "#;%*!$";
@@ -519,7 +520,7 @@ fn at_share(values: &[f64], share: f64) -> Option<f64> {
 
 /// Strip a single leading comment character (and following space) from a header
 /// line, returning the remainder trimmed.
-fn strip_comment(line: &str) -> &str {
+pub(super) fn strip_comment(line: &str) -> &str {
     let t = line.trim_start();
     let t = t.strip_prefix(|c| COMMENT_CHARS.contains(c)).unwrap_or(t);
     t.trim()
@@ -528,11 +529,12 @@ fn strip_comment(line: &str) -> &str {
 /// The column an XDI header line `Column.N: <name> <unit> || <PV>` is about,
 /// counted from 1, and its name and unit.
 fn xdi_column(line: &str) -> Option<(usize, &str)> {
-    let (num, after) = strip_comment(line)
-        .strip_prefix("Column.")?
-        .split_once(':')?;
-    let text = after.split("||").next().unwrap_or("").trim();
-    Some((num.trim().parse().ok()?, text))
+    let (name, text) = xdi::field(line)?;
+    let (family, number) = name.split_once('.')?;
+    let number = number.parse().ok()?;
+    family
+        .eq_ignore_ascii_case("Column")
+        .then_some((number, text))
 }
 
 /// The names of the `ncols` columns from their XDI tags, the first word of

@@ -13,6 +13,7 @@
 //! GUI's *Multiple_data* menu and *Plot Data* window without depending on any GUI
 //! toolkit, so they stay unit-testable.
 
+mod absorber;
 pub mod athena;
 pub mod batch;
 pub mod clean;
@@ -21,8 +22,10 @@ mod label;
 pub mod process;
 pub mod reader;
 pub mod reduce;
+pub mod xdi;
 pub mod xmu;
 
+pub use absorber::Absorber;
 pub use athena::{
     AthenaArgs, AthenaError, AthenaProject, AthenaRecord, AthenaStatement, Exported, Imported,
     ImportedGroup, PerlValue, Reduced, Stages,

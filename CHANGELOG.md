@@ -158,6 +158,9 @@ versioned independently.
 - Library: `feffit_check` refuses, without the search, what `feffit`
   refuses before its first step, and `FitError::Path` says with
   `PathExpr` which expression of the path it is about.
+- Library: `xasdata::xdi::XdiFields` reads what the header of an XDI file
+  says of a scan (absorber and edge, reference, sample, ring, crystal,
+  times), each only where the field has a value that can be one.
 
 ### Changed
 
