@@ -4020,13 +4020,22 @@ impl XafsViewApp {
     /// Remove the group at `idx`.
     fn remove_group(&mut self, idx: usize) {
         self.session.remove_group(idx);
-        self.drop_fit_of_no_group();
+        self.after_removal();
     }
 
     /// Remove every group (the Data window's "Clear all").
     fn clear_groups(&mut self) {
         self.session.clear_groups();
+        self.after_removal();
+    }
+
+    /// Whoever removes the last group starts anew: what they load next must not
+    /// go over the project that had those.
+    fn after_removal(&mut self) {
         self.drop_fit_of_no_group();
+        if self.session.groups.is_empty() {
+            self.project_file.let_go();
+        }
     }
 
     /// Swap the group at `idx` with its neighbour (`up` = towards index 0);

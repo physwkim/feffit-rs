@@ -221,6 +221,8 @@ struct Save {
     /// Whether that is the file of the session, to be replaced only as it is
     /// known.
     own: bool,
+    /// Whether that session has [let go](ProjectFile::let_go) of its file since.
+    ended: bool,
     groups: usize,
     left_out: Vec<(&'static str, ProjectError)>,
     /// Those who asked for it over MCP, not answered yet.
@@ -283,10 +285,10 @@ impl Saving {
         }
     }
 
-    /// The file of the save asked for last.
-    fn last(&self) -> &Path {
+    /// The save asked for last.
+    fn last(&self) -> &Save {
         let waiting = self.waiting.last().map(|(save, _)| save);
-        &waiting.unwrap_or(&self.writing).path
+        waiting.unwrap_or(&self.writing)
     }
 }
 
@@ -294,8 +296,20 @@ impl ProjectFile {
     /// Where "Save project" saves to.
     pub(super) fn target(&self) -> Option<&Path> {
         match &self.doing {
-            Doing::Saving(saving) => Some(saving.last()),
+            Doing::Saving(saving) if !saving.last().ended => Some(&saving.last().path),
             _ => self.known().map(|known| known.path.as_path()),
+        }
+    }
+
+    /// Have no file from now on. Each save under way is written, and its file
+    /// does not become that of the session.
+    pub(super) fn let_go(&mut self) {
+        self.at = None;
+        if let Doing::Saving(saving) = &mut self.doing {
+            let waiting = saving.waiting.iter_mut().map(|(save, _)| save);
+            for save in waiting.chain([&mut saving.writing]) {
+                save.ended = true;
+            }
         }
     }
 
@@ -531,6 +545,7 @@ impl XafsViewApp {
             asked: recovery::now(),
             path,
             own,
+            ended: false,
             groups: self.session.groups.len(),
             left_out,
             calls,
@@ -605,7 +620,7 @@ impl XafsViewApp {
             None => {}
         }
         if let Doing::Saving(saving) = &self.project_file.doing {
-            let last = file_name_of(saving.last());
+            let last = file_name_of(&saving.last().path);
             let waits = format!("{file}: will be opened once {last} is saved.");
             self.status.info(waits);
             self.project_file.next = Some(Then::Open(opening).into());
@@ -920,7 +935,7 @@ impl XafsViewApp {
             Doing::Closing => return,
             _ if known => {}
             Doing::Saving(saving) => {
-                let last = file_name_of(saving.last());
+                let last = file_name_of(&saving.last().path);
                 let before = self.project_file.next.replace(closing.into());
                 if let Some(Then::Open(opening)) = before.map(|next| next.then) {
                     self.drop_opening(opening, "the window closes");
@@ -964,6 +979,7 @@ impl XafsViewApp {
         let Save {
             asked,
             path,
+            ended,
             groups,
             left_out,
             mut calls,
@@ -974,8 +990,10 @@ impl XafsViewApp {
         let outcome = match written {
             Some(Ok((known, note))) => {
                 self.recovery.saved(asked);
-                let clean = known.kept;
-                self.project_file.at = Some((known, clean));
+                if !ended {
+                    let clean = known.kept;
+                    self.project_file.at = Some((known, clean));
+                }
                 self.project_file.notes.remove(&path);
                 let note = note.map_or_else(String::new, |note| {
                     let told = LogEntry::info(format!("{file}: {note}."));

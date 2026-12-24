@@ -444,6 +444,41 @@ fn a_save_asked_for_while_one_is_written_comes_after_it() {
     user.gone();
 }
 
+/// The next sample does not go over the project of the one before.
+#[test]
+fn a_session_whose_last_group_is_removed_has_no_file() {
+    let ends: [fn(&mut XafsViewApp); 2] = [|app| app.clear_groups(), |app| app.remove_group(0)];
+    for (n, end) in ends.into_iter().enumerate() {
+        for under_way in [false, true] {
+            let mut user = User::new(&format!("menuanew{n}{under_way}"));
+            let word = under_way.then(User::hold);
+            user.save_as("a.h5");
+            if !under_way {
+                user.wait();
+            }
+            let app = user.h.state_mut();
+            let next = app.session.groups[0].clone();
+            end(app);
+            app.session.add_group(next);
+            user.add();
+            if let Some(word) = word {
+                word.send(()).unwrap();
+                assert_eq!(user.told(), "Saved 1 group(s) to a.h5.");
+            }
+            let refused = user.call(json!({"action": "save"})).text().unwrap_err();
+            assert!(refused.ends_with("the session has none yet"), "{refused}");
+            crate::desktop::SAVE_TO.set(Some(user.dir.join("b.h5")));
+            user.save();
+            assert_eq!(user.told(), "Saved 2 group(s) to b.h5.");
+            assert_eq!([user.groups_in("a.h5"), user.groups_in("b.h5")], [1, 2]);
+            user.add();
+            user.save();
+            assert_eq!(user.told(), "Saved 3 group(s) to b.h5.");
+            user.gone();
+        }
+    }
+}
+
 #[test]
 fn a_writer_that_dies_has_not_saved() {
     let mut user = User::new("menudies");
