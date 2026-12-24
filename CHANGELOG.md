@@ -210,6 +210,10 @@ versioned independently.
   written the earlier files stay as they were, and the message names the
   one in the way. The others were replaced before, which left files of
   two runs under one name.
+- The messages of AUTOBK, a fit, Batch μ(E) and a save count files as
+  files and groups as groups, and name both ("saved 8 χ file(s) of 2
+  group(s)"); one number stood for groups in one place and for files in
+  another.
 
 ### Fixed
 

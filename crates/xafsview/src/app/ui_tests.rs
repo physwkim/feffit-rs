@@ -170,13 +170,13 @@ fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
     let to = dir.display();
     h.get_by_label_contains(&format!(
-        "AUTOBK reduced 1, saved 1 χ pair(s) to {to} (0 not written); 1 failed (first: short5:"
+        "AUTOBK reduced 1, saved 4 χ file(s) of 1 group(s) to {to} (0 group(s) not written); 1 failed (first: short5:"
     ));
     click(&mut h, "Autobk");
     h.get_by_label("Multiple AUTOBK").click();
     settle(&mut h);
     h.get_by_label_contains(&format!(
-        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s) to {to}; 1 failed (first: short5:"
+        "Multiple AUTOBK: reduced 1 group(s); saved 4 χ file(s) of 1 group(s) to {to}; 1 failed (first: short5:"
     ));
     let groups = &h.state().session.groups;
     assert!(groups[0].k.is_some() && groups[1].k.is_none());
@@ -1032,7 +1032,7 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     transformed(&h, 8.0, 2.5);
     let line = h.state().status.line();
     let told = format!(
-        "Multiple AUTOBK: reduced 4 group(s); saved 3 χ pair(s){to}, \
+        "Multiple AUTOBK: reduced 4 group(s); saved 10 χ file(s) of 3 group(s){to}, \
          1 XANES normalized only, 1 χ(k) transformed only."
     );
     assert_eq!(line, told);
@@ -1789,7 +1789,7 @@ fn a_job_result_follows_its_group_moved_while_the_job_runs() {
     settle(&mut h);
     assert_eq!(labels(&h), ["short5", "cu"]);
     h.get_by_label_contains(&format!(
-        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s) to {}; 1 failed (first: short5:",
+        "Multiple AUTOBK: reduced 1 group(s); saved 4 χ file(s) of 1 group(s) to {}; 1 failed (first: short5:",
         dir.display()
     ));
     std::fs::remove_dir_all(dir).unwrap();
@@ -1830,7 +1830,9 @@ fn a_change_made_while_the_job_runs_stands() {
     app.apply_group_changes(vec![GroupChange::Replace(0, renamed)]);
     settle(&mut h);
     assert_eq!(labels(&h), ["cu, by a tool", "short5"]);
-    h.get_by_label_contains("saved 0 χ pair(s), 1 dropped (group changed or removed); 1 failed");
+    h.get_by_label_contains(
+        "saved 0 χ file(s) of 0 group(s), 1 dropped (group changed or removed); 1 failed",
+    );
     assert_eq!(chi(), loaded, "no χ of a dropped result");
 
     // An edit of μ(E) on the current group, not through a tool.
@@ -1879,8 +1881,10 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("dead.dat")]);
-    let saved = format!("saved 1 χ pair(s) to {}", dir.display());
-    h.get_by_label_contains(&format!("AUTOBK reduced 1, {saved} (0 not written);"));
+    let saved = format!("saved 4 χ file(s) of 1 group(s) to {}", dir.display());
+    h.get_by_label_contains(&format!(
+        "AUTOBK reduced 1, {saved} (0 group(s) not written);"
+    ));
     h.get_by_label_contains(refused);
     h.get_by_label_contains("remove the point, or clamp the counts when the file is read");
     alone(&h, 1);
@@ -8571,7 +8575,7 @@ mod output_files {
             let said = ask(&mut h, |reply| Ask::OpenData { args, reply }).unwrap();
             for part in [
                 format!(" wrote 2 .xmu{to} (0 not written),"),
-                format!(", saved 2 χ pair(s){one} (0 not written)"),
+                format!(", saved 8 χ file(s) of 2 group(s){one} (0 group(s) not written)"),
             ] {
                 assert!(said.contains(&part), "{part}: {said}");
             }
@@ -8589,14 +8593,17 @@ mod output_files {
             };
             h.state_mut().session.selected = [0, 1].into();
             let said = ask(&mut h, |reply| Ask::RunMultiAutobk { reply }).unwrap();
-            assert!(said.contains(&format!("; saved 2 χ pair(s){to}")), "{said}");
+            assert!(
+                said.contains(&format!("; saved 8 χ file(s) of 2 group(s){to}")),
+                "{said}"
+            );
             let said = run_fit(&mut h);
-            let sets = format!("; saved 2 .dat/.fit set(s){to}");
+            let sets = format!("; saved 12 .dat/.fit file(s) of 2 group(s){to}");
             assert!(said.lines().next().unwrap().ends_with(&sets), "{said}");
             h.state_mut().session.selected = [0].into();
             let said = ask(&mut h, |reply| Ask::RunAutobk { reply }).unwrap();
             assert!(
-                said.contains(&format!("; saved 1 χ pair(s){one}")),
+                said.contains(&format!("; saved 4 χ file(s) of 1 group(s){one}")),
                 "{said}"
             );
             let said = run_fit(&mut h);
@@ -8679,7 +8686,7 @@ mod output_files {
         h.state_mut().write_text_files().unwrap_err();
         assert_eq!(
             kinds(&h),
-            "Saved 0 .xmu, 0 χ, 0 .dat/.fit file(s) (16 failed)."
+            "Saved 0 .xmu, 0 χ, 0 .dat/.fit file(s) (2 group(s) failed)."
         );
         assert!(files_under(&dir) == left);
         h.state_mut().session.folders = folders;
@@ -10148,7 +10155,8 @@ mod output_files {
         on_disk.insert(format!("{low}_2"), of(&data, "9.00"));
         assert_eq!(sets(), on_disk, "both groups");
         let told = format!(
-            "saved 2 .dat/.fit set(s) to {} (2 under the next number, beside an earlier fit)",
+            "saved 6 .dat/.fit file(s) of 2 group(s) to {} \
+             (2 group(s) under the next number, beside an earlier fit)",
             out.display()
         );
         assert!(said.contains(&told), "{said}");
@@ -10183,7 +10191,7 @@ mod output_files {
         on_disk.insert("cu_3".to_owned(), of(&data, "8.00"));
         on_disk.insert(format!("{low}_2"), of(&data, "8.00"));
         assert_eq!(sets(), on_disk, "the batch window");
-        let told = " (2 under the next number, beside an earlier fit).";
+        let told = " (2 group(s) under the next number, beside an earlier fit).";
         assert!(said.contains(told), "{said}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -26169,13 +26177,12 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
                 json!({"action": "run_all"}),
                 vec!["short5: error: no chi(k) — run AUTOBK on this group first"],
             ),
-            // Six files of each of the four groups with a fit.
             (
                 json!({"action": "save_chi"}),
                 vec![
-                    "cu_000k.dat: ",
-                    "cu_002q.fit: ",
-                    "… and 4 more, each in the log (the log tool)",
+                    "(4 group(s) failed)",
+                    "cu_000: .dat/.fit not written: cu_000k.dat: ",
+                    "cu_002: .dat/.fit not written: cu_002k.dat: ",
                 ],
             ),
             (

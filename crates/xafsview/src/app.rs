@@ -3310,11 +3310,7 @@ impl XafsViewApp {
         let files = self.run_writes(|app| app.save_chi_outputs(reduced.iter().copied(), typed));
         let saved_note = saved_note(&files);
         let (saved, write_failed) = files.unwrap_or_default();
-        let fail = if write_failed.is_empty() {
-            String::new()
-        } else {
-            format!(", {} write error(s)", write_failed.len())
-        };
+        let fail = no_chi_files_note(&write_failed);
         let drop_note = if dropped.is_empty() {
             String::new()
         } else {
@@ -3346,7 +3342,7 @@ impl XafsViewApp {
                 ),
             }
         };
-        let wrong = [dropped, failed, write_failed].concat();
+        let wrong = [dropped, failed, reasons(write_failed)].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
         // Show the whole batch at once when several were reduced.
@@ -3371,7 +3367,7 @@ impl XafsViewApp {
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
         typed: Result<Option<Stem>, String>,
-    ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
+    ) -> (Vec<Vec<std::path::PathBuf>>, NotWritten) {
         let idxs: Vec<usize> = idxs.into_iter().collect();
         let mut places = self.chi_places(if typed == Ok(None) { &idxs } else { &[] });
         let mut saved = Vec::new();
@@ -3387,7 +3383,7 @@ impl XafsViewApp {
             let (typed, files) = match of {
                 Ok(of) => of,
                 Err(e) => {
-                    failed.push(format!("{}: χ not written: {e}", g.label));
+                    failed.push((i, format!("{}: χ not written: {e}", g.label)));
                     continue;
                 }
             };
@@ -3401,7 +3397,7 @@ impl XafsViewApp {
             };
             match written.whole() {
                 Ok(written) => saved.push(written.paths),
-                Err(e) => failed.push(format!("{}: χ write failed: {e}", g.label)),
+                Err(e) => failed.push((i, format!("{}: χ write failed: {e}", g.label))),
             }
         }
         self.own_chi_stems.1.clear();
@@ -3506,26 +3502,29 @@ impl XafsViewApp {
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
     fn write_feffit_output_files(&mut self) -> Result<String, String> {
-        let written = self.write_fits(self.feffit_batch.feffit_output_files(&self.session.groups));
+        let fits = self.feffit_batch.feffit_output_files(&self.session.groups);
+        let (mut written, failed) = self.write_fits(fits);
         let what = format!("{} χ data+fit", written.paths.len());
-        self.report_written(written, &what, Vec::new())
+        let groups = format!("{} group(s)", failed.len());
+        written.failed = reasons(failed);
+        self.report_written(written, &what, &groups, Vec::new())
     }
 
     /// Write the files of each fit, given with the index of its group.
-    fn write_fits(&self, files: Vec<(usize, OutputFiles)>) -> Written {
+    fn write_fits(&self, files: Vec<(usize, OutputFiles)>) -> (Written, NotWritten) {
         let fitted: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
         let mut places = self.feffit_places(&fitted);
-        let mut written = Written::default();
+        let (mut written, mut failed) = (Written::default(), Vec::new());
         for (idx, files) in files {
-            match files {
-                Ok(files) => written.add(places.write(idx, files)),
+            match files.and_then(|files| places.write(idx, files).whole()) {
+                Ok(files) => written.add(files),
                 Err(e) => {
                     let label = &self.session.groups[idx].label;
-                    written.failed.push(format!("{label}: not written: {e}"));
+                    failed.push((idx, format!("{label}: .dat/.fit not written: {e}")));
                 }
             }
         }
-        written
+        (written, failed)
     }
 
     /// The File menu's "Write text files": the files a run writes, of every group
@@ -3533,7 +3532,7 @@ impl XafsViewApp {
     /// files of each with a χ(R), and those of the Feffit tab's last fits.
     fn write_text_files(&mut self) -> Result<String, String> {
         let all = 0..self.session.groups.len();
-        let mut xmu = Written::default();
+        let (mut xmu, mut failed) = (Vec::new(), Vec::new());
         let mut places = ScanPlaces::of(&self.session.groups);
         for i in all.clone() {
             let g = &self.session.groups[i];
@@ -3541,11 +3540,12 @@ impl XafsViewApp {
                 continue;
             }
             match self.write_xmu_output(&mut places, i) {
-                Ok(path) => xmu.paths.push(path),
-                Err(e) => (xmu.failed).push(format!("{}: .xmu not written: {e}", g.label)),
+                Ok(path) => xmu.push(path),
+                Err(e) => failed.push((i, format!("{}: .xmu not written: {e}", g.label))),
             }
         }
-        let mut chi = Written::default();
+        let xmu = (xmu, failed);
+        let mut chi = (Vec::new(), Vec::new());
         // First, as it goes over a file of its name, which the others go beside.
         let current = Pick::of(&self.session.groups, self.session.current);
         let typed = self.reduction.typed_stem(current);
@@ -3553,8 +3553,8 @@ impl XafsViewApp {
         let others: Vec<usize> = all.filter(|&i| Some(i) != named).collect();
         for (idxs, typed) in [(Vec::from_iter(named), typed), (others, Ok(None))] {
             let (paths, failed) = self.save_chi_outputs(idxs, typed);
-            chi.paths.extend(paths.into_iter().flatten());
-            chi.failed.extend(failed);
+            chi.0.extend(paths.into_iter().flatten());
+            chi.1.extend(failed);
         }
         let groups = &self.session.groups;
         let focused = self.feffit_tab_run.focused_place(groups);
@@ -3564,14 +3564,16 @@ impl XafsViewApp {
             .chain(others.map(|(i, _, plot)| (i, plot)))
             .map(|(i, plot)| (i, plot.output_files(&groups[i])))
             .collect();
-        let fits = self.write_fits(fits);
+        let (mut written, failed) = self.write_fits(fits);
+        let fits = (std::mem::take(&mut written.paths), failed);
 
-        let (mut written, mut what) = (Written::default(), Vec::new());
-        for (kind, of) in [(".xmu", xmu), ("χ", chi), (".dat/.fit", fits)] {
-            if !of.paths.is_empty() || !of.failed.is_empty() {
-                what.push(format!("{} {kind}", of.paths.len()));
+        let (mut failed, mut what) = (Vec::new(), Vec::new());
+        for (kind, (paths, not)) in [(".xmu", xmu), ("χ", chi), (".dat/.fit", fits)] {
+            if !paths.is_empty() || !not.is_empty() {
+                what.push(format!("{} {kind}", paths.len()));
             }
-            written.add(of);
+            written.paths.extend(paths);
+            failed.extend(not);
         }
         if what.is_empty() {
             let e = "No text file to write: no group was built from a scan or has a χ(R), \
@@ -3579,20 +3581,26 @@ impl XafsViewApp {
             self.status.error(e);
             return Err(e.to_owned());
         }
-        self.report_written(written, &what.join(", "), Vec::new())
+        let groups: std::collections::HashSet<usize> = failed.iter().map(|(i, _)| *i).collect();
+        written.failed = reasons(failed);
+        let groups = format!("{} group(s)", groups.len());
+        self.report_written(written, &what.join(", "), &groups, Vec::new())
     }
 
     /// Report the files `what` that a save put where, why each of the others is
-    /// not there, and the fitted paths they do not have.
+    /// not there, which are those of `failed`, and the fitted paths they do not
+    /// have.
     fn report_written(
         &mut self,
         written: Written,
         what: &str,
+        failed: &str,
         left_out: Vec<String>,
     ) -> Result<String, String> {
-        let extra = match written.failed.len() {
-            0 => String::new(),
-            n => format!(" ({n} failed)"),
+        let extra = if written.failed.is_empty() {
+            String::new()
+        } else {
+            format!(" ({failed} failed)")
         };
         let without = left_out.first().map_or_else(String::new, |first| {
             format!(
@@ -3688,11 +3696,7 @@ impl XafsViewApp {
         let n = reduced.len();
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let failed_note = failed_note(&failed);
-        let fail = if write_failed.is_empty() {
-            String::new()
-        } else {
-            format!(", {} write error(s)", write_failed.len())
-        };
+        let fail = no_chi_files_note(&write_failed);
         let drop_note = if dropped.is_empty() {
             String::new()
         } else {
@@ -3701,7 +3705,7 @@ impl XafsViewApp {
         let msg = format!(
             "Multiple AUTOBK: reduced {n} group(s){saved_note}{part_note}{fail}{drop_note}{failed_note}."
         );
-        let wrong = [dropped, failed, write_failed].concat();
+        let wrong = [dropped, failed, reasons(write_failed)].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
         // Show the whole batch at once, not just the current group.
@@ -3872,12 +3876,12 @@ impl XafsViewApp {
             let to = to_folders(xmu_saved);
             xmu_note = format!(" wrote {saved} .xmu{to} ({not} not written),");
             if !reduced.is_empty() {
-                let (saved, not) = (chi_saved.len(), chi_failed.len());
-                let to = to_folders(chi_saved.iter().flatten());
-                chi_note = format!(", saved {saved} χ pair(s){to} ({not} not written)");
+                let (saved, not) = (saved_chi(chi_saved), chi_failed.len());
+                chi_note = format!(", saved {saved} ({not} group(s) not written)");
             }
         }
         let ((_, xmu_failed), (_, chi_failed)) = files.unwrap_or_default();
+        let chi_failed = reasons(chi_failed);
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let failed_note = failed_note(&failed);
         let msg = format!(
@@ -4534,7 +4538,8 @@ impl XafsViewApp {
             .place(&Sources::of(groups), "", Some(dir), Owner::Table(rows))
             .write(files);
         let what = format!("{} item", written.paths.len());
-        self.report_written(written, &what, left_out)
+        let failed = format!("{} file(s)", written.failed.len());
+        self.report_written(written, &what, &failed, left_out)
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
@@ -4746,8 +4751,10 @@ impl XafsViewApp {
         } else {
             let mut m = format!("Feffit: fit {fit_ok}/{targets_len} group(s)");
             if places.is_some() {
-                let (to, beside) = (to_folders(&paths), beside_fits_note(beside));
-                m.push_str(&format!("; saved {saved} .dat/.fit set(s){to}{beside}"));
+                let (n, to, beside) = (paths.len(), to_folders(&paths), beside_fits_note(beside));
+                m.push_str(&format!(
+                    "; saved {n} .dat/.fit file(s) of {saved} group(s){to}{beside}"
+                ));
             }
             if !no_chi.is_empty() {
                 m.push_str(&format!("; {} without χ(k)", no_chi.len()));
@@ -6729,9 +6736,30 @@ fn to_folders<'a>(paths: impl IntoIterator<Item = &'a std::path::PathBuf>) -> St
 /// wrote, or nothing when it writes none.
 fn saved_note<E>(files: &Option<(Vec<Vec<std::path::PathBuf>>, E)>) -> String {
     (files.as_ref()).map_or_else(String::new, |(saved, _)| {
-        let to = to_folders(saved.iter().flatten());
-        format!("; saved {} χ pair(s){to}", saved.len())
+        format!("; saved {}", saved_chi(saved))
     })
+}
+
+/// The χ files a run saved, of how many groups, and where.
+fn saved_chi(saved: &[Vec<std::path::PathBuf>]) -> String {
+    let files = saved.iter().flatten();
+    let (n, to) = (files.clone().count(), to_folders(files));
+    format!("{n} χ file(s) of {} group(s){to}", saved.len())
+}
+
+/// Each group whose files of a kind were not written, by its index, and why.
+type NotWritten = Vec<(usize, String)>;
+
+fn reasons(failed: NotWritten) -> Vec<String> {
+    failed.into_iter().map(|(_, why)| why).collect()
+}
+
+/// The status-line part counting the groups whose χ files a run did not write.
+fn no_chi_files_note(failed: &NotWritten) -> String {
+    match failed.len() {
+        0 => String::new(),
+        n => format!(", χ files of {n} group(s) not written"),
+    }
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the
@@ -6756,7 +6784,7 @@ fn notes_note(notes: usize, what: &str) -> String {
 fn beside_fits_note(sets: usize) -> String {
     match sets {
         0 => String::new(),
-        n => format!(" ({n} under the next number, beside an earlier fit)"),
+        n => format!(" ({n} group(s) under the next number, beside an earlier fit)"),
     }
 }
 
