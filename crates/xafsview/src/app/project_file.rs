@@ -199,6 +199,8 @@ impl Source {
 pub(super) struct Read {
     project: Project,
     digest: u64,
+    /// Whether it is work that no project file has: that of a recovery file.
+    recovered: bool,
     /// The file of the session from then on, or why it has none.
     at: Result<Option<Known>, String>,
 }
@@ -362,7 +364,10 @@ impl XafsViewApp {
         let file = file_name_of(&path);
         let busy = format!("{file}: not opened: {JOB_BUSY}");
         let started = self.jobs.start(&format!("Reading {file}"), 0, move |_| {
-            let read = feffit::project::open(path).and_then(|(root, _)| Project::take(root));
+            let read = feffit::project::open(path).and_then(|(mut root, _)| {
+                Notes::take(&mut root.attributes);
+                Project::take(root)
+            });
             Box::new(move |app: &mut Self| {
                 let (outcome, notes) = match read {
                     Ok(project) => {
@@ -769,20 +774,19 @@ impl XafsViewApp {
         self.jobs.start(&format!("Opening {file}"), 0, move |_| {
             #[cfg(test)]
             wait(held);
-            let read = Known::read(path).and_then(|(known, mut root)| match find_project {
-                None => Ok(Read {
+            let read = Known::read(path).and_then(|(known, mut root)| {
+                let noted = Notes::take(&mut root.attributes).is_some();
+                let recovered = noted || find_project.is_some();
+                Ok(Read {
                     digest: digest(&root),
                     project: Project::take(root)?,
-                    at: Ok(Some(known)),
-                }),
-                Some(find_project) => {
-                    Notes::take(&mut root.attributes);
-                    Ok(Read {
-                        digest: digest(&root),
-                        project: Project::take(root)?,
-                        at: find_project(),
-                    })
-                }
+                    recovered,
+                    at: match find_project {
+                        Some(find_project) => find_project(),
+                        None if recovered => Err("it is recovered work".to_owned()),
+                        None => Ok(Some(known)),
+                    },
+                })
             });
             let read = read.map_err(|e| e.to_string());
             Box::new(move |app: &mut Self| app.end_opening(read, &ctx))
@@ -836,6 +840,7 @@ impl XafsViewApp {
         let Read {
             project,
             digest,
+            recovered,
             at,
         } = read;
         let of_saves = std::mem::take(&mut self.project_file.notes);
@@ -846,9 +851,8 @@ impl XafsViewApp {
         let (mut opened, of_groups) = self.told_of(&from.name(), "opened", groups);
         let notes = of_saves.into_values().chain(of_groups).collect();
         let at = at.unwrap_or_else(|why| {
-            opened += &format!(
-                " The session has no file any more, and \"Save project\" asks for one: {why}."
-            );
+            opened +=
+                &format!(" The session has no file, and \"Save project\" asks for one: {why}.");
             None
         });
         self.project_file.at = at.map(|known| {
@@ -856,10 +860,11 @@ impl XafsViewApp {
             let clean = if is_that { self.state().0 } else { known.kept };
             (known, clean)
         });
-        self.recovery.begin(match from {
+        let left = match from {
             Source::Left(left) => Some((left, digest)),
             Source::File(_) => None,
-        });
+        };
+        self.recovery.begin(left, recovered);
         self.tell_outcome(calls, Ok(opened), notes);
     }
 

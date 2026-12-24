@@ -182,9 +182,13 @@ impl Notes {
         }
     }
 
-    pub(super) fn take(attributes: &mut Attributes) -> Notes {
+    /// Those of a recovery file, which a project file has none of.
+    pub(super) fn take(attributes: &mut Attributes) -> Option<Notes> {
         let [of, kept, groups, without] = NOTES.map(|name| attributes.remove(name));
-        Notes {
+        let Some(Attribute::Whole(groups)) = groups else {
+            return None;
+        };
+        Some(Notes {
             project: match of {
                 Some(Attribute::Text(path)) => Some(path.into()),
                 _ => None,
@@ -193,15 +197,12 @@ impl Notes {
                 Some(Attribute::Whole(kept)) => Some(kept.cast_unsigned()),
                 _ => None,
             },
-            groups: match groups {
-                Some(Attribute::Whole(groups)) => groups,
-                _ => 0,
-            },
+            groups,
             without: match without {
                 Some(Attribute::Texts(names)) => names,
                 _ => Vec::new(),
             },
-        }
+        })
     }
 
     /// Read, while the work is, the project that came from. It is the file of the
@@ -250,7 +251,8 @@ impl Left {
         Self {
             place,
             written,
-            notes: (notes.map(|mut notes| Notes::take(&mut notes))).map_err(|e| e.to_string()),
+            notes: (notes.map(|mut notes| Notes::take(&mut notes).unwrap_or_default()))
+                .map_err(|e| e.to_string()),
             deleting: false,
         }
     }
@@ -493,15 +495,19 @@ impl Recovery {
     }
 
     /// Another session took the place of the one there was: that of `left`, which
-    /// has the [`digest`], or one with nothing to keep.
-    pub(super) fn begin(&mut self, left: Option<(Left, u64)>) {
+    /// has the [`digest`], or of another file. That may be `recovered` too.
+    pub(super) fn begin(&mut self, left: Option<(Left, u64)>, recovered: bool) {
         self.leave();
         self.gathered = now();
         self.touched = None;
-        if let Some((left, has)) = left {
-            self.own = Some(left.place);
-            self.has = Some(has);
-            self.taken_up = true;
+        self.taken_up = recovered;
+        match left {
+            Some((left, has)) => {
+                self.own = Some(left.place);
+                self.has = Some(has);
+            }
+            None if recovered => self.touch(),
+            None => {}
         }
     }
 

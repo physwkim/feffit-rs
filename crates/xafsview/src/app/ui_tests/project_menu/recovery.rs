@@ -308,7 +308,7 @@ fn is_opened(mut user: User, why: &str) {
         user.save();
         assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
     } else {
-        let without = "The session has no file any more, and \"Save project\" asks for one";
+        let without = "The session has no file, and \"Save project\" asks for one";
         let without = format!("{opened} {without}: {path}: {why}");
         assert!(told.starts_with(&without), "{told}\n{without}");
         crate::desktop::SAVE_TO.set(Some(user.dir.join("b.h5")));
@@ -317,6 +317,48 @@ fn is_opened(mut user: User, why: &str) {
     }
     assert_eq!(files(), Vec::<String>::new());
     user.over();
+}
+
+#[test]
+fn a_recovery_file_opened_as_a_project_is_work_to_be_saved() {
+    with_room(|| {
+        for saving in [Saving::default(), Saving::Text] {
+            let mut user = User::at_work("reccopied");
+            user.save_as("a.h5");
+            user.wait();
+            user.work();
+            user.after(130);
+            let root = feffit::project::open(work().unwrap()).unwrap().0;
+            let copied = user.dir.join("copied.h5");
+            feffit::project::save(&copied, &root, "other", "1", None).unwrap();
+            user.call_open_dropping("a.h5");
+            user.wait();
+            assert_eq!(files(), Vec::<String>::new());
+
+            user.h.state_mut().saving = saving;
+            user.open("copied.h5");
+            let opened = "copied.h5: opened 2 group(s). The session has no file, and \"Save \
+                          project\" asks for one: it is recovered work.";
+            assert_eq!(user.told(), opened);
+            assert!(user.close());
+            let asked = "The session is in no project file. It holds:";
+            assert_eq!(user.question()[2..], [asked, "2 groups"]);
+            user.answer("Cancel");
+            user.after(130);
+            assert_eq!(kept(), Some(2));
+            crate::desktop::SAVE_TO.set(Some(user.dir.join("b.h5")));
+            user.save();
+            assert_eq!(user.told(), "Saved 2 group(s) to b.h5.");
+            assert_eq!(files(), Vec::<String>::new());
+
+            let added = user.call_text(json!({"action": "add", "path": copied}));
+            assert_eq!(
+                added.unwrap().lines().next(),
+                Some("copied.h5: added 2 group(s).")
+            );
+            user.over();
+        }
+    });
 }
 
 #[test]
