@@ -610,6 +610,51 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
     ));
 }
 
+#[test]
+fn the_attributes_of_the_root_are_read_without_the_rest() {
+    let folder = Folder::new("head");
+    let path = folder.join("a.h5");
+    let names = ["of", "at", "format", "none"];
+    let read = |path: &Path| feffit::project::head(path, &names);
+
+    let mut root = small();
+    let (of, at) = (Attribute::Text("b.h5".into()), Attribute::Whole(5));
+    let own = [("of".to_owned(), of), ("at".to_owned(), at)];
+    root.attributes.extend(own.clone());
+    root.attributes.insert("other".into(), Attribute::Whole(1));
+    write(&path, &root).unwrap();
+    let mut expected = Attributes::from(own);
+    let format = Attribute::Text("xafsview-project".into());
+    expected.insert("format".into(), format);
+    assert_eq!(read(&path).unwrap(), expected);
+
+    let unknown = |file: &H5File| {
+        file.new_dataset::<f32>().shape([3]).create("x").unwrap();
+        file.set_attr_numeric("at", &5i64).unwrap();
+        file.set_attr_numeric("of", &0.5f64).unwrap();
+    };
+    foreign(&path, 0, unknown);
+    assert!(open(&path).is_err());
+    expected.remove("of");
+    assert_eq!(read(&path).unwrap(), expected);
+
+    let same_refusal = |path: &Path| {
+        let refusal = read(path).unwrap_err().to_string();
+        assert_eq!(refusal, open(path).unwrap_err().to_string());
+    };
+    for version in [1, -1] {
+        foreign(&path, version, unknown);
+        same_refusal(&path);
+    }
+    let file = H5File::create(&path).unwrap();
+    unknown(&file);
+    file.close().unwrap();
+    same_refusal(&path);
+    fs::write(&path, "text").unwrap();
+    same_refusal(&path);
+    same_refusal(&folder.join("none.h5"));
+}
+
 /// What another program may put into a file.
 type Write<'a> = Box<dyn Fn(&H5File) + 'a>;
 

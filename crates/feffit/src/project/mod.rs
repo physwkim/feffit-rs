@@ -281,6 +281,15 @@ pub fn open(path: impl AsRef<Path>) -> Result<(Group, FileState), ProjectError> 
     Ok((root, state))
 }
 
+/// The attributes `names` at the root of the project at `path`, without a look
+/// at the rest of it: a file that [`open`] refuses only for its content is not
+/// refused here. A name that is not there or cannot be read is left out.
+pub fn head(path: impl AsRef<Path>, names: &[&str]) -> Result<Attributes, ProjectError> {
+    let file = file::Project::open(path.as_ref())?;
+    version(&file.head(&HEAD), FORMAT_VERSION)?;
+    Ok(file.head(names))
+}
+
 /// Brings `root` from the layout of `version` to that after the last of `steps`.
 fn upgrade(root: &mut Group, version: i64, steps: &[Step]) -> Result<(), ProjectError> {
     let done = usize::try_from(version - 1).unwrap_or(0);
