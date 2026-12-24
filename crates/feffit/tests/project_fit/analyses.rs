@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use feffit::feffinp::Edge;
-use feffit::project::{Group, Member, ProjectError, Stored, Value, open, put, save, take};
+use feffit::project::{
+    Attribute, Group, Member, ProjectError, Stored, Value, open, put, save, take,
+};
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
@@ -98,7 +100,10 @@ fn full() -> Analyses {
     let mut all = run();
     all.peaks.on_bound = vec![(0, 2), (1, 3)];
     all.peaks.without_effect = vec![(0, 1)];
-    all.peaks.errors = vec![[Some(0.01), Some(0.02), Some(0.03), Some(0.04)]; 2];
+    all.peaks.errors = vec![
+        [Some(0.01), Some(0.02), Some(0.03), None],
+        [Some(0.01), Some(0.02), Some(0.03), Some(0.04)],
+    ];
     all.peaks.gave_up = Some(400);
     all.fit.gave_up = Some(17);
     all
@@ -123,12 +128,18 @@ impl Rng {
     }
 
     fn lineshape(&mut self) -> Lineshape {
-        Lineshape {
+        let shape = self.of(&Shape::ALL);
+        let mut lineshape = Lineshape {
             name: self.name(),
-            shape: self.of(&Shape::ALL),
+            shape,
             values: [(); 4].map(|()| self.number()),
             fixed: [(); 4].map(|()| self.below(2) == 0),
+        };
+        if shape.nparams() < 4 {
+            lineshape.values[3] = 0.0;
+            lineshape.fixed[3] = false;
         }
+        lineshape
     }
 
     fn some_of(&mut self, lineshapes: &[Lineshape]) -> Vec<(usize, usize)> {
@@ -146,8 +157,11 @@ impl Rng {
             model: self.curve(n),
             residual: self.curve(n),
             components: self.table(shapes, n),
-            errors: (0..shapes)
-                .map(|_| [(); 4].map(|()| self.maybe(Rng::number)))
+            errors: (lineshapes.iter())
+                .map(|ls| {
+                    let errors = [0, 1, 2, 3].map(|i| (i, self.maybe(Rng::number)));
+                    errors.map(|(i, error)| error.filter(|_| i < ls.shape.nparams()))
+                })
                 .collect(),
             on_bound: self.some_of(&lineshapes),
             without_effect: self.some_of(&lineshapes),
@@ -234,28 +248,26 @@ fn a_shape_is_stored_by_its_name() {
 }
 
 #[test]
-fn a_value_of_a_lineshape_is_stored_by_the_name_it_is_shown_with() {
+fn a_value_of_a_lineshape_is_stored_by_its_name() {
     use Shape::*;
-    let of_steps = ["center", "height", "name", "shape", "unused", "width"];
-    let of_peaks = ["e0", "height", "name", "shape", "sigma", "unused"];
-    for (shape, names, last) in [
-        (Atan, of_steps, "unused"),
-        (Erf, of_steps, "unused"),
-        (Logistic, of_steps, "unused"),
-        (Gaussian, of_peaks, "unused"),
-        (Lorentzian, of_peaks, "unused"),
-        (StudentsT, of_peaks, "unused"),
-        (Voigt, of_peaks, "gamma"),
-        (PseudoVoigt, of_peaks, "fraction"),
-        (Pearson7, of_peaks, "exponent"),
+    let energy = Some("eV");
+    for (shape, sigma, fourth) in [
+        (Atan, energy, None),
+        (Erf, energy, None),
+        (Logistic, energy, None),
+        (Gaussian, energy, None),
+        (Lorentzian, energy, None),
+        (StudentsT, None, None),
+        (Voigt, energy, Some(("gamma", energy))),
+        (PseudoVoigt, energy, Some(("fraction", None))),
+        (Pearson7, energy, Some(("exponent", None))),
     ] {
-        let mut names = names.map(|name| if name == "unused" { last } else { name });
-        names.sort();
+        let there = fourth.is_some();
         let mut all = full();
         let peaks = &mut all.peaks;
         peaks.lineshapes[1].shape = shape;
-        peaks.lineshapes[1].values = [0.1, 0.2, 0.3, 0.4];
-        peaks.lineshapes[1].fixed = [false, false, false, true];
+        peaks.lineshapes[1].values = [0.1, 0.2, 0.3, if there { 0.4 } else { 0.0 }];
+        peaks.lineshapes[1].fixed = [false, false, false, there];
         peaks.errors[1] = [None, Some(0.02), None, None];
         peaks.on_bound = vec![(1, 2)];
         peaks.without_effect = vec![(1, 0)];
@@ -264,28 +276,50 @@ fn a_value_of_a_lineshape_is_stored_by_the_name_it_is_shown_with() {
         let Member::Group(lineshape) = member_at(&mut root, "/all/peaks/lineshapes/00002") else {
             panic!("{shape:?}");
         };
-        assert!(lineshape.members.keys().eq(&names), "{lineshape:?}");
+        let names = ["center", "height", "name", "shape", "sigma"].into_iter();
+        let names: BTreeSet<&str> = names.chain(fourth.map(|(name, _)| name)).collect();
+        assert!(lineshape.members.keys().eq(names), "{lineshape:?}");
         let of = |name: &str| {
             let of = lineshape.section(name).unwrap();
             let is = |what: &str| of.members[what] == Value::Flag(true).into();
+            let units = |number: &str| match &of.members[number] {
+                Member::Data(data) => data.attributes.get("units").cloned(),
+                other => panic!("{other:?}"),
+            };
+            let stderr = of.members.get("stderr");
+            if stderr.is_some() {
+                assert_eq!(units("stderr"), units("value"), "{shape:?} {name}");
+            }
             (
                 f64::read(&of.members["value"]).unwrap(),
-                (of.members.get("stderr")).map(|stderr| f64::read(stderr).unwrap()),
+                units("value"),
+                stderr.map(|stderr| f64::read(stderr).unwrap()),
                 ["fixed", "on_bound", "without_effect"].map(is),
             )
         };
-        let (at, wide) = match shape.is_step() {
-            true => ("center", "width"),
-            false => ("e0", "sigma"),
-        };
-        assert_eq!(of("height"), (0.1, None, [false, false, true]));
-        assert_eq!(of(at), (0.2, Some(0.02), [false; 3]));
-        assert_eq!(of(wide), (0.3, None, [false, true, false]));
-        assert_eq!(of(last), (0.4, None, [true, false, false]));
+        let text = |units: Option<&str>| units.map(|units| Attribute::Text(units.to_owned()));
+        assert_eq!(of("height"), (0.1, None, None, [false, false, true]));
+        assert_eq!(of("center"), (0.2, text(energy), Some(0.02), [false; 3]));
+        assert_eq!(of("sigma"), (0.3, text(sigma), None, [false, true, false]));
+        if let Some((name, units)) = fourth {
+            assert_eq!(of(name), (0.4, text(units), None, [true, false, false]));
+        }
 
         let back = all_of(root).unwrap().peaks;
         assert_eq!(format!("{back:?}"), format!("{:?}", all.peaks));
     }
+}
+
+#[test]
+fn a_fourth_value_that_a_shape_does_not_have_is_not_stored() {
+    let mut all = full();
+    let peaks = &mut all.peaks;
+    (peaks.lineshapes[0].values[3], peaks.lineshapes[0].fixed[3]) = (0.5, true);
+    peaks.errors[0][3] = Some(0.1);
+    let back = all_of(root_of(&all).unwrap()).unwrap().peaks;
+    assert_eq!(back.lineshapes[0].values[3], 0.0);
+    assert!(!back.lineshapes[0].fixed[3]);
+    assert_eq!(back.errors[0][3], None);
 }
 
 #[test]
@@ -368,11 +402,11 @@ fn what_an_analysis_counts_is_there() {
         ),
         (
             |all| all.peaks.on_bound = vec![(0, 3)],
-            "/all/peaks/lineshapes/00001/unused: is not of its shape, and on_bound is said of it",
+            "/all/peaks/lineshapes/00001: has 3 values, and on_bound is said of another",
         ),
         (
             |all| all.peaks.without_effect = vec![(1, 3), (0, 3)],
-            "/all/peaks/lineshapes/00001/unused: is not of its shape, and without_effect is said of it",
+            "/all/peaks/lineshapes/00001: has 3 values, and without_effect is said of another",
         ),
         (
             |all| all.peaks.ndata = 3,

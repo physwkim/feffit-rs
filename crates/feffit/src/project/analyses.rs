@@ -62,19 +62,35 @@ record! {
     struct Fitted: "NXparameters" { value, fixed, stderr, on_bound, without_effect }
 }
 
-/// A lineshape with each of its four values under the name the program shows
-/// for it, or `unused` where its shape is without it.
+/// A lineshape with the values its shape has, each by its name.
 struct Named<T> {
     name: String,
     shape: Shape,
-    values: [T; 4],
+    values: Vec<T>,
 }
 
-fn names(shape: Shape) -> [&'static str; 4] {
-    [0, 1, 2, 3].map(|i| match shape.param_name(i) {
-        "" => "unused",
-        name => name,
-    })
+/// The names and units of the values that `shape` has, in the order of
+/// [`Lineshape::values`].
+fn values_of(shape: Shape) -> Vec<(&'static str, Option<&'static str>)> {
+    let energy = Some("eV");
+    let sigma = match shape {
+        // The degrees of freedom.
+        Shape::StudentsT => None,
+        _ => energy,
+    };
+    let fourth = match shape {
+        Shape::Voigt => Some(("gamma", energy)),
+        Shape::PseudoVoigt => Some(("fraction", None)),
+        Shape::Pearson7 => Some(("exponent", None)),
+        Shape::Atan
+        | Shape::Erf
+        | Shape::Logistic
+        | Shape::Gaussian
+        | Shape::Lorentzian
+        | Shape::StudentsT => None,
+    };
+    let three = [("height", None), ("center", energy), ("sigma", sigma)];
+    three.into_iter().chain(fourth).collect()
 }
 
 impl<T: Record> Stored for Named<T> {
@@ -82,8 +98,12 @@ impl<T: Record> Stored for Named<T> {
         let mut group = Group::of_class("NXparameters");
         self.name.put("name", None, &mut group)?;
         self.shape.put("shape", None, &mut group)?;
-        for (name, value) in names(self.shape).iter().zip(&self.values) {
+        for ((name, units), value) in values_of(self.shape).into_iter().zip(&self.values) {
             value.put(name, None, &mut group)?;
+            for number in units.iter().flat_map(|_| ["value", "stderr"]) {
+                let units = units.unwrap_or_default();
+                group.describe(&format!("{name}/{number}"), "units", units);
+            }
         }
         Ok(group.into())
     }
@@ -91,27 +111,35 @@ impl<T: Record> Stored for Named<T> {
     fn read(member: &Member) -> Done<Named<T>> {
         let group = member.as_group()?;
         let shape = Shape::take("shape", group)?;
-        let [a, b, c, d] = names(shape).map(|name| T::take(name, group));
+        let values = values_of(shape).into_iter();
         Ok(Named {
             name: Field::take("name", group)?,
             shape,
-            values: [a?, b?, c?, d?],
+            values: values
+                .map(|(name, _)| T::take(name, group))
+                .collect::<Done<_>>()?,
         })
     }
 }
 
 impl<T: Record> Record for Named<T> {}
 
+/// `values` in their places among four.
+fn four<T: Default, V>(values: &[V], of: impl Fn(&V) -> T) -> [T; 4] {
+    [0, 1, 2, 3].map(|i| values.get(i).map_or_else(T::default, &of))
+}
+
+/// A fourth value that its shape does not have is not stored, and is 0.
 impl Stored for Lineshape {
     fn store(&self) -> Done<Member> {
-        let value = |i| Set {
+        let values = (0..self.shape.nparams()).map(|i| Set {
             value: self.values[i],
             fixed: self.fixed[i],
-        };
+        });
         let named = Named {
             name: self.name.clone(),
             shape: self.shape,
-            values: [0, 1, 2, 3].map(value),
+            values: values.collect(),
         };
         named.store()
     }
@@ -125,8 +153,8 @@ impl Stored for Lineshape {
         Ok(Lineshape {
             name,
             shape,
-            values: values.each_ref().map(|of| of.value),
-            fixed: values.each_ref().map(|of| of.fixed),
+            values: four(&values, |of| of.value),
+            fixed: four(&values, |of| of.fixed),
         })
     }
 }
@@ -188,26 +216,33 @@ impl Stored for PeakFit {
         }
         for (what, places) in [("on_bound", &on_bound), ("without_effect", &without_effect)] {
             for &(l, i) in places {
-                let (place, problem) = match lineshapes.get(l) {
+                let lineshape = PlaceInList(l).member();
+                let problem = match lineshapes.get(l) {
                     Some(ls) if i < ls.shape.nparams() => continue,
-                    Some(_) => ("/unused", "is not of its shape"),
-                    None => ("", "is not there"),
+                    Some(ls) => format!(
+                        "has {} values, and {what} is said of another",
+                        ls.shape.nparams()
+                    ),
+                    None => format!("is not there, and {what} is said of it"),
                 };
-                let place = format!("/lineshapes/{}{place}", PlaceInList(l).member());
-                let problem = format!("{problem}, and {what} is said of it");
-                return Err(ProjectError::at(place, problem));
+                return Err(ProjectError::at(
+                    format!("/lineshapes/{lineshape}"),
+                    problem,
+                ));
             }
         }
         let fitted = |(l, ls): (usize, Lineshape)| Named {
             name: ls.name,
             shape: ls.shape,
-            values: [0, 1, 2, 3].map(|i| Fitted {
-                value: ls.values[i],
-                fixed: ls.fixed[i],
-                stderr: errors[l][i],
-                on_bound: on_bound.contains(&(l, i)),
-                without_effect: without_effect.contains(&(l, i)),
-            }),
+            values: (0..ls.shape.nparams())
+                .map(|i| Fitted {
+                    value: ls.values[i],
+                    fixed: ls.fixed[i],
+                    stderr: errors[l][i],
+                    on_bound: on_bound.contains(&(l, i)),
+                    without_effect: without_effect.contains(&(l, i)),
+                })
+                .collect(),
         };
         let fit = Fit {
             lineshapes: lineshapes.into_iter().enumerate().map(fitted).collect(),
@@ -244,7 +279,8 @@ impl Stored for PeakFit {
         let those = |said: fn(&Fitted) -> bool| {
             let mut places = Vec::new();
             for (l, ls) in lineshapes.iter().enumerate() {
-                places.extend((0..4).filter(|&i| said(&ls.values[i])).map(|i| (l, i)));
+                let values = ls.values.iter().enumerate();
+                places.extend(values.filter(|(_, of)| said(of)).map(|(i, _)| (l, i)));
             }
             places
         };
@@ -255,7 +291,7 @@ impl Stored for PeakFit {
             residual,
             components,
             errors: (lineshapes.iter())
-                .map(|ls| ls.values.each_ref().map(|value| value.stderr))
+                .map(|ls| four(&ls.values, |of| of.stderr))
                 .collect(),
             on_bound: those(|value| value.on_bound),
             without_effect: those(|value| value.without_effect),
@@ -263,8 +299,8 @@ impl Stored for PeakFit {
                 .map(|ls| Lineshape {
                     name: ls.name,
                     shape: ls.shape,
-                    values: ls.values.each_ref().map(|value| value.value),
-                    fixed: ls.values.each_ref().map(|value| value.fixed),
+                    values: four(&ls.values, |of| of.value),
+                    fixed: four(&ls.values, |of| of.fixed),
                 })
                 .collect(),
             rfactor,
