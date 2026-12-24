@@ -726,7 +726,7 @@ fn the_tool_project_says_why_nothing_was_written_or_read() {
         ),
         (
             json!({"action": "close", "path": user.dir.join("a.h5")}),
-            "unknown action \"close\"; one of open, save",
+            "unknown action \"close\"; one of open, add, save",
         ),
     ] {
         assert_eq!(user.call(args).text().unwrap_err(), why);
@@ -849,9 +849,21 @@ fn the_groups_of_a_project_are_added_to_those_there_are() {
         user.click("Add groups from project…");
         assert!(crate::desktop::PICKED.take().is_none());
     };
+    let call_add = |user: &mut User, name: &str| {
+        let path = user.dir.join(name);
+        user.call(json!({"action": "add", "path": path}))
+    };
     add(&mut user, "a.h5");
     assert_eq!(user.told(), "a.h5: added 1 group(s).");
     assert_eq!(user.groups(), 3);
+    let added = call_add(&mut user, "a.h5");
+    assert_eq!(user.told(), "a.h5: added 1 group(s).");
+    assert_eq!(added.text().unwrap(), user.line());
+    assert_eq!(user.groups(), 4);
+    let refused = call_add(&mut user, "cu.dat");
+    user.wait();
+    assert_eq!(refused.text(), Err(user.line().to_owned()));
+    assert!(user.line().starts_with("cu.dat: not opened: "));
     add(&mut user, "cu.dat");
     let told = user.told();
     let refused = "cu.dat: not opened: not an XAFSView project: ";
@@ -862,11 +874,13 @@ fn the_groups_of_a_project_are_added_to_those_there_are() {
         user.h.state().status.line(),
         format!("a.h5: not opened: {JOB_BUSY}")
     );
+    let refused = call_add(&mut user, "a.h5");
+    assert_eq!(refused.text(), Err(user.line().to_owned()));
     batch.send(()).unwrap();
     user.wait();
     // The file of the session is the one it had.
     user.save();
-    assert_eq!(user.told(), "Saved 4 group(s) to a.h5.");
+    assert_eq!(user.told(), "Saved 5 group(s) to a.h5.");
     user.gone();
 }
 

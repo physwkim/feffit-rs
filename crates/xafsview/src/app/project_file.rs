@@ -169,28 +169,34 @@ impl XafsViewApp {
 
     /// Add the groups of a project, and nothing else of it, to the session.
     pub(super) fn add_groups_dialog(&mut self) {
-        let Some(path) = self.project_dialog().pick_file() else {
-            return;
-        };
+        if let Some(path) = self.project_dialog().pick_file() {
+            self.add_groups_at(path, None);
+        }
+    }
+
+    fn add_groups_at(&mut self, path: PathBuf, call: Option<McpCall>) {
         let file = file_name_of(&path);
         let busy = format!("{file}: not opened: {JOB_BUSY}");
         let started = self.jobs.start(&format!("Reading {file}"), 0, move |_| {
             let read = feffit::project::open(path).and_then(|(root, _)| Project::take(root));
-            Box::new(move |app: &mut Self| match read {
-                Ok(project) => app.end_adding(&file, &project),
-                Err(e) => app.status.error(format!("{file}: not opened: {e}.")),
+            Box::new(move |app: &mut Self| {
+                let (outcome, notes) = match read {
+                    Ok(project) => {
+                        let added = app.add_groups_of(&project);
+                        let (added, notes) = app.told_of(&file, "added", added);
+                        (Ok(added), notes)
+                    }
+                    Err(e) => (Err(format!("{file}: not opened: {e}.")), Vec::new()),
+                };
+                let calls = app.mcp_job_reply.take().into_iter().collect();
+                app.tell_outcome(calls, outcome, notes);
             })
         });
-        if !started {
-            self.status.error(busy);
+        if started {
+            self.mcp_job_reply = call;
+        } else {
+            self.tell_outcome(Vec::from_iter(call), Err(busy), Vec::new());
         }
-    }
-
-    fn end_adding(&mut self, file: &str, project: &Project) {
-        let added = self.add_groups_of(project);
-        let (outcome, notes) = self.told_of(file, "added", added);
-        // The outcome is on the status line.
-        let _ = self.status.report(Ok(outcome), notes);
     }
 
     /// What to tell of the `groups` that came from `file`.
@@ -250,7 +256,8 @@ impl XafsViewApp {
                 };
                 return self.open_project_at(opening, ctx);
             }
-            ("open", None) => "path: the file to open is needed".to_owned(),
+            ("add", Some(path)) => return self.add_groups_at(path, Some(call)),
+            ("open" | "add", None) => "path: the file to open is needed".to_owned(),
             ("save", path) => {
                 match path.or_else(|| self.project_file.target().map(Path::to_owned)) {
                     Some(path) => return self.save_project_at(path, Some(call)),
@@ -258,7 +265,7 @@ impl XafsViewApp {
                         .to_owned(),
                 }
             }
-            (other, _) => format!("unknown action {other:?}; one of open, save"),
+            (other, _) => format!("unknown action {other:?}; one of open, add, save"),
         };
         self.answer(call, Err(refused));
     }
