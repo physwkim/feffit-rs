@@ -52,6 +52,8 @@ pub mod lm;
 #[cfg(feature = "hdf5")]
 pub mod newfile;
 mod number;
+#[cfg(feature = "hdf5")]
+pub mod nxxas;
 pub mod params;
 #[cfg(feature = "hdf5")]
 pub mod project;

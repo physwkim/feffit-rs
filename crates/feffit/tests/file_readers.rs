@@ -213,6 +213,7 @@ const NO_READERS: &[(&str, &str)] = &[
     ("newfile.rs beside", "writes"),
     ("newfile.rs followed", "the links alone"),
     ("newfile.rs is_at", "which file it is, not what it holds"),
+    ("nxxas.rs save", "writes"),
     ("plot.rs check_length", "the names of two lists"),
     ("plot.rs describe", "an attribute"),
     ("textio.rs read_to_string_lenient", "takes any text"),

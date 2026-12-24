@@ -458,6 +458,35 @@ const COMPUTED: Table = &[
     ),
 ];
 
+/// A program that writes NXxas leaves them out, also after an Athena project.
+#[test]
+fn a_difference_spectrum_is_known_as_one() {
+    let source = mu_group();
+    for how in hows() {
+        let is_difference = matches!(how, How::Difference(_));
+        let made = make(&source, how);
+        assert_eq!(made.is_difference(), is_difference, "{how:?}");
+        let project = AthenaProject::from_groups([&made], &settings(), "a test").project;
+        let read = AthenaProject::parse(&project.to_text()).unwrap();
+        let read = &read.to_groups(&settings()).groups[0].group;
+        assert_eq!(read.made_from, None);
+        assert_eq!(
+            read.is_difference(),
+            is_difference,
+            "{how:?} from a project"
+        );
+    }
+    let of_athena = |text: &str| {
+        let mut group = source.clone();
+        group.made_from = None;
+        let record = group.athena.as_mut().unwrap();
+        record.args.push(("source".to_owned(), text.into()));
+        group.is_difference()
+    };
+    assert!(of_athena("Computed difference spectrum"));
+    assert!(!of_athena("/data/difference spectrum.dat"));
+}
+
 #[test]
 fn a_made_group_is_computed_with_the_settings_the_table_says() {
     check(

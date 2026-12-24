@@ -12,6 +12,10 @@ use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
 use crate::xasproc::ReduceError;
 
+/// The `source` Athena gives the record of a difference spectrum it makes
+/// (Demeter's Diff.pm, `make_group`).
+const ATHENAS_DIFFERENCE: &str = "Computed difference spectrum";
+
 /// How a tool makes a group from its source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -46,6 +50,19 @@ impl How {
 }
 
 impl XasGroup {
+    /// Whether it is the difference of two spectra, made here or by Athena, and
+    /// so no absorption spectrum. One that came through an Athena project is
+    /// known by its record.
+    pub fn is_difference(&self) -> bool {
+        let record = || self.athena.as_ref()?.source();
+        let Some(made_from) = self.made_from.as_deref().or_else(record) else {
+            return false;
+        };
+        let tool = How::Difference(DiffForm::Mu).tool();
+        let ours = made_from.strip_prefix(tool);
+        made_from == ATHENAS_DIFFERENCE || ours.is_some_and(|rest| rest.starts_with(" of "))
+    }
+
     /// The group a tool makes of `source`, `with` the other scans of a merge or
     /// a difference's standard: `label` and the spectrum `(x, y)` it computed,
     /// a χ(k) for a merge or a correction of χ(k), else a μ(E), with what

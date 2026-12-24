@@ -183,6 +183,11 @@ impl AthenaArgs {
         Some((arg("bkg_z")?.to_owned(), arg("fft_edge")?.to_owned()))
     }
 
+    /// What the record says it was read from or made of, its `source`.
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.args.iter().find(|(k, _)| k == "source")?.1.as_str()
+    }
+
     /// The lines Athena shows of the record's file and writes above its
     /// outputs, its `titles`.
     pub(crate) fn titles(&self) -> Vec<String> {
