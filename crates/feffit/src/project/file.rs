@@ -145,7 +145,7 @@ impl<T, E: Display> Placed<T> for Result<T, E> {
 
 /// Writes the project to `made`, the new file at `path`. Where another save has
 /// put its own file there since, it is refused.
-pub(super) fn write(path: &Path, made: &fs::File, head: &Attributes, root: &Group) -> Done<()> {
+pub(crate) fn write(path: &Path, made: &fs::File, head: &Attributes, root: &Group) -> Done<()> {
     // HDF5 opens the file again and has to get the lock itself.
     let locking = if own(made, SOON)? {
         made.unlock()?;
@@ -605,7 +605,7 @@ impl FileState {
 
 /// Whether `file` can be one that a save left when it was stopped. HDF5 writes
 /// the start of a file last.
-pub(super) fn is_left(file: &fs::File) -> io::Result<bool> {
+pub(crate) fn is_left(file: &fs::File) -> io::Result<bool> {
     let mut start = Vec::new();
     file.take(HDF5_SIGNATURE.len() as u64)
         .read_to_end(&mut start)?;
@@ -613,7 +613,7 @@ pub(super) fn is_left(file: &fs::File) -> io::Result<bool> {
 }
 
 /// A file open for reading.
-pub(super) struct Project {
+pub(crate) struct Project {
     path: PathBuf,
     file: H5File,
     length: u64,
@@ -621,7 +621,7 @@ pub(super) struct Project {
 }
 
 impl Project {
-    pub(super) fn open(path: &Path) -> Done<Project> {
+    pub(crate) fn open(path: &Path) -> Done<Project> {
         // A file is opened as HDF5 by its name alone, under which a save can
         // have put another one since it was held.
         for _ in 0..10 {
@@ -656,7 +656,7 @@ impl Project {
     }
 
     /// Those of the root's attributes `names` that can be read.
-    pub(super) fn head(&self, names: &[&str]) -> Attributes {
+    pub(crate) fn head(&self, names: &[&str]) -> Attributes {
         let root = self.file.root_group();
         let room = Room::of(self.length);
         let reader = Reader {

@@ -7,7 +7,7 @@
 //! closed, so that nothing keeps it open.
 
 mod analyses;
-mod file;
+pub(crate) mod file;
 mod fits;
 mod groups;
 mod plot;
@@ -291,7 +291,7 @@ fn version(head: &Attributes, latest: i64) -> Result<i64, ProjectError> {
 }
 
 /// `seconds` since 1970 as ISO 8601 writes them, in UTC.
-fn utc(seconds: u64) -> String {
+pub(crate) fn utc(seconds: u64) -> String {
     let (days, second) = ((seconds / 86_400) as i64, seconds % 86_400);
     // Years counted from a 1 March, which puts the leap day at their end.
     let day = days + 719_468;
