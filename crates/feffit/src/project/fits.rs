@@ -188,7 +188,7 @@ impl Stored for Vec<Best> {
 }
 
 /// As the values are, with a column for the data set of each and one for the
-/// path.
+/// place of its path in the list, which is not the number a program gives it.
 impl Stored for Vec<PathParam> {
     fn store(&self) -> Done<Member> {
         let values = self.iter().map(|param| Best {
@@ -201,7 +201,7 @@ impl Stored for Vec<PathParam> {
             let datasets: Vec<usize> = self.iter().map(|param| param.dataset).collect();
             PlaceInList(datasets).put("dataset", None, group)?;
             let paths: Vec<usize> = self.iter().map(|param| param.path).collect();
-            PlaceInList(paths).put("path", None, group)?;
+            PlaceInList(paths).put("place_in_paths", None, group)?;
         }
         Ok(member)
     }
@@ -210,7 +210,7 @@ impl Stored for Vec<PathParam> {
         let values = Vec::<Best>::read(member)?;
         let group = member.as_group()?;
         let datasets = column_of_places("dataset", values.len(), group)?;
-        let paths = column_of_places("path", values.len(), group)?;
+        let paths = column_of_places("place_in_paths", values.len(), group)?;
         let rows = values.into_iter().zip(datasets).zip(paths);
         Ok(rows
             .map(|((best, dataset), path)| PathParam {

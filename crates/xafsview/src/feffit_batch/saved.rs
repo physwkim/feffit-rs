@@ -251,7 +251,7 @@ mod tests {
             }
         }
         let (.., batch) = batch();
-        let path = "last_run/runs/00003/run/result/path_parameters/path";
+        let path = "last_run/runs/00003/run/result/path_parameters/place_in_paths";
         let names = Value::Texts(vec!["e0".to_owned(), "E1".to_owned()]);
         for (place, to, problem) in [
             (

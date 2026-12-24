@@ -259,7 +259,7 @@ impl FitInputs {
             }
             of.path = to(of.path).ok_or_else(|| {
                 let problem = has(of.path, "that is no fitted path of the setup");
-                ProjectError::at("/result/path_parameters/path", problem)
+                ProjectError::at("/result/path_parameters/place_in_paths", problem)
             })?;
         }
         Ok(ran)
@@ -714,8 +714,16 @@ mod tests {
         };
         let paths = "last_run/run/result/path_parameters";
         for (place, to, problem) in [
-            ("path", 3, "has 3, and that is no fitted path of the setup"),
-            ("path", 0, "is 0, and a place in a list is counted from 1"),
+            (
+                "place_in_paths",
+                3,
+                "has 3, and that is no fitted path of the setup",
+            ),
+            (
+                "place_in_paths",
+                0,
+                "is 0, and a place in a list is counted from 1",
+            ),
             ("dataset", 2, "has 2, and the setup is of one data set"),
         ] {
             let place = format!("{paths}/{place}");
@@ -758,9 +766,11 @@ mod tests {
     }
 
     #[test]
-    fn a_fitted_value_is_stored_with_the_number_of_its_path_in_the_setup() {
+    fn a_fitted_value_is_stored_with_the_place_of_its_path_in_the_setup() {
         let mut ui = fitting();
         ui.paths[0].enabled = false;
+        // As after a path between the two was removed.
+        ui.paths[1].number = PathNumber::new(3).unwrap();
         ui.run_group(&copper()).unwrap();
         let of_paths = |ui: &FeffitUi| {
             let last = ui.last_run.as_ref().unwrap();
@@ -775,16 +785,18 @@ mod tests {
 
         let mut root = Group::default();
         put_part(&mut root, &ui).unwrap();
-        let place = "project/feffit/last_run/run/result/path_parameters/path";
+        let place = "project/feffit/last_run/run/result/path_parameters/place_in_paths";
         let Value::Wholes(paths) = value(&mut root, place) else {
             panic!("no places");
         };
         assert!(paths.iter().all(|&at| at == 2), "{paths:?}");
-        let label = "project/feffit/last_run/setup/model/paths/00002/label";
-        assert_eq!(
-            *value(&mut root, label),
-            Value::Text("feff0002.dat".to_owned())
-        );
+        let path = "project/feffit/last_run/setup/model/paths/00002";
+        for (field, is) in [
+            ("label", Value::Text("feff0002.dat".to_owned())),
+            ("number", Value::Whole(3)),
+        ] {
+            assert_eq!(*value(&mut root, &format!("{path}/{field}")), is);
+        }
 
         let mut opened = FeffitUi::default();
         restored(&ui, &mut opened);
