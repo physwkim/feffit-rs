@@ -6,8 +6,6 @@
 //! beside the old one and then takes its place, and it is read whole and
 //! closed, so that nothing keeps it open.
 
-#[cfg(unix)]
-mod access;
 mod analyses;
 mod file;
 mod fits;
@@ -16,25 +14,13 @@ mod plot;
 mod record;
 mod tree;
 
-use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Who may open a file is for its folder to say here.
-#[cfg(not(unix))]
-mod access {
-    use std::fs::OpenOptions;
-    use std::path::Path;
-
-    pub(super) fn private(_: &mut OpenOptions) {}
-
-    pub(super) fn share(_: &Path, _: &Path) -> Option<String> {
-        None
-    }
-}
+use crate::newfile::{self, NewFile};
 
 pub use crate::record;
 pub use file::FileState;
@@ -202,14 +188,14 @@ pub fn save(
             text(&utc(now)),
         ])
         .collect();
-    let target = followed(path.as_ref())?;
+    let target = newfile::followed(path.as_ref())?;
     let before = replaceable(&target, expected)?;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     if before.is_some() {
-        access::private(&mut options);
+        newfile::private(&mut options);
     }
-    let new = New::beside(&target, &options)?;
+    let new = NewFile::beside(&target, &options, file::is_left)?;
     let written = file::write(&new.path, &new.file, &head, root);
     // From here on no other save takes its place.
     if let Err(lost) = new.own() {
@@ -220,7 +206,7 @@ pub fn save(
         // Another save can have been first, and not every program knows locks.
         let old = replaceable(&target, expected)?;
         let note = match old {
-            Some(_) => access::share(&new.path, &target),
+            Some(_) => newfile::share(&new.path, &target),
             None => None,
         };
         // Not every system replaces a file that is open.
@@ -233,21 +219,10 @@ pub fn save(
     } else {
         // The disk can take its time: others may open the file by now.
         drop(new);
-        sync_names_beside(&target);
+        newfile::sync_names_beside(&target);
     }
     arrived
 }
-
-/// Has the new file at `target` still be the one there after a power cut. The
-/// save is done without that, and not every file system can do it.
-#[cfg(unix)]
-fn sync_names_beside(target: &Path) {
-    let folder = Path::new(".").join(target.parent().unwrap_or(Path::new("")));
-    let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
-}
-
-#[cfg(not(unix))]
-fn sync_names_beside(_: &Path) {}
 
 /// The file at `target`, if there is one, once a project may take its place: one
 /// as `expected` or, without that, any project. No other program writes it for as
@@ -263,7 +238,7 @@ fn replaceable(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    file::hold(&old)?;
+    newfile::hold(&old)?;
     let is_known = expected.map_or(Ok(false), |state| state.is_of(&old))?;
     if !is_known {
         if old.metadata()?.len() > 0 {
@@ -278,9 +253,9 @@ fn replaceable(
             return Err(ProjectError::Changed);
         }
     }
-    match file::is_at(&old, target)? {
+    match newfile::is_at(&old, target)? {
         true => Ok(Some(old)),
-        false => Err(file::busy().into()),
+        false => Err(newfile::busy().into()),
     }
 }
 
@@ -355,109 +330,6 @@ fn version(head: &Attributes, latest: i64) -> Result<i64, ProjectError> {
         return Err(ProjectError::Trial { version });
     }
     Ok(version)
-}
-
-/// `path`, or what it leads to where it is a symbolic link, whether or not
-/// there is a file yet.
-fn followed(path: &Path) -> io::Result<PathBuf> {
-    let mut path = path.to_path_buf();
-    // As many links as Linux follows.
-    for _ in 0..40 {
-        match fs::read_link(&path) {
-            Ok(to) => path = path.parent().unwrap_or(Path::new("")).join(to),
-            Err(_) => return Ok(path),
-        }
-    }
-    Err(io::Error::other("too many symbolic links"))
-}
-
-/// The new file of a save. Every save to one place gives it the same name, so
-/// that no more than one is ever left there, and no save to another place does.
-struct New {
-    path: PathBuf,
-    file: fs::File,
-}
-
-impl New {
-    /// An empty file made with `options` in the folder of `target`: only within
-    /// one folder does a rename replace a file in one step.
-    fn beside(target: &Path, options: &fs::OpenOptions) -> io::Result<New> {
-        let name = target.file_name().unwrap_or_default();
-        let folder = target.parent().unwrap_or(Path::new(""));
-        let mut whole = OsString::from(".");
-        whole.push(name);
-        whole.push(".saving");
-        match New::at(folder.join(whole), options) {
-            // `name` can be as long as the system allows without the rest.
-            Err(e) if e.kind() == io::ErrorKind::InvalidFilename => {
-                New::at(folder.join(New::short(name)), options)
-            }
-            made => made,
-        }
-    }
-
-    /// What stands for a `name` that is too long. Other versions of the program
-    /// have to come to the same, and the end is one no whole name gets.
-    fn short(name: &OsStr) -> String {
-        let mut sum = flate2::Crc::new();
-        sum.update(name.as_encoded_bytes());
-        let mut start = name.to_string_lossy().into_owned();
-        while start.len() > 100 {
-            start.pop();
-        }
-        format!(".{start}.saving-{:08x}", sum.sum())
-    }
-
-    fn at(path: PathBuf, options: &fs::OpenOptions) -> io::Result<New> {
-        for _ in 0..10 {
-            match options.open(&path) {
-                Ok(file) => return Ok(New { path, file }),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => New::clear(&path)?,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(file::busy())
-    }
-
-    /// Removes the file that a save left at `path` when it was stopped. What is
-    /// being written or is not of a save is refused.
-    fn clear(path: &Path) -> io::Result<()> {
-        let clear = || {
-            if !fs::symlink_metadata(path)?.is_file() {
-                return Err(io::Error::other("this is not a file"));
-            }
-            let left = fs::File::options().read(true).write(true).open(path)?;
-            file::own(&left, file::SOON)?;
-            if !file::is_left(&left)? {
-                return Err(io::Error::other("this file is not of a save"));
-            }
-            match file::is_at(&left, path)? {
-                true => fs::remove_file(path),
-                false => Ok(()),
-            }
-        };
-        clear().or_else(|e| match e.kind() {
-            // Another save was there first.
-            io::ErrorKind::NotFound => Ok(()),
-            io::ErrorKind::WouldBlock => Err(e),
-            kind => {
-                let place = path.display();
-                let problem = format!("{place}, where the new file is written first: {e}");
-                Err(io::Error::new(kind, problem))
-            }
-        })
-    }
-
-    /// Keeps the file, once it is written, from other saves for as long as it
-    /// is open. Where one has put its own in its place, this is refused.
-    fn own(&self) -> io::Result<()> {
-        // A program that is being started here shares the lock until it runs.
-        file::own(&self.file, Duration::from_secs(5))?;
-        match file::is_at(&self.file, &self.path)? {
-            true => Ok(()),
-            false => Err(file::busy()),
-        }
-    }
 }
 
 /// `seconds` since 1970 as ISO 8601 writes them, in UTC.

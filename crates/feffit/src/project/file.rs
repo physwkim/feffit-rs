@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::Builder;
-use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
 use rust_hdf5::format::FormatResult;
@@ -34,6 +33,7 @@ use rust_hdf5::{
 
 use super::ProjectError;
 use super::tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
+use crate::newfile::{SOON, busy, hold, is_at, own};
 
 type Done<T> = Result<T, ProjectError>;
 
@@ -99,9 +99,6 @@ fn threads(most: usize) -> usize {
         .map_or(1, NonZero::get)
         .min(most)
 }
-
-/// How long a lock can still be there that was only just given back.
-pub(super) const SOON: Duration = Duration::from_millis(100);
 
 /// Where `link`, which is at `place` of `root`, leads to.
 fn target(root: &Group, place: &str, link: &Link) -> Done<String> {
@@ -573,30 +570,6 @@ pub(super) fn is_regular(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `file` is the one at `path`, where another can have come since it
-/// was opened.
-pub(super) fn is_at(file: &fs::File, path: &Path) -> io::Result<bool> {
-    match fs::metadata(path) {
-        Ok(found) => Ok(which(&file.metadata()?) == which(&found)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// What a file that is open shares with no other.
-#[cfg(unix)]
-fn which(file: &fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    (file.dev(), file.ino())
-}
-
-/// What a new file does not share with the one it replaces. A number for each
-/// file is not to be had everywhere.
-#[cfg(not(unix))]
-fn which(file: &fs::Metadata) -> (u64, Option<std::time::SystemTime>) {
-    (file.len(), file.modified().ok())
-}
-
 /// What a file holds, for a program to tell whether another one has changed it
 /// since. Neither its time nor its number tells that: a file can change twice in
 /// one tick of the clock, and the same one can be copied back.
@@ -634,36 +607,6 @@ pub(super) fn is_left(file: &fs::File) -> io::Result<bool> {
     file.take(HDF5_SIGNATURE.len() as u64)
         .read_to_end(&mut start)?;
     Ok(start == HDF5_SIGNATURE || start.iter().all(|byte| *byte == 0))
-}
-
-pub(super) fn busy() -> io::Error {
-    let kind = io::ErrorKind::WouldBlock;
-    io::Error::new(kind, "another program is writing the file")
-}
-
-/// Has no other program write `file` for as long as it is open, if the file
-/// system has locks. Where one is writing it, it is refused.
-pub(super) fn hold(file: &fs::File) -> io::Result<()> {
-    locked(SOON, || file.try_lock_shared()).map(|_| ())
-}
-
-/// Has no other save touch `file` for as long as it is open, and returns
-/// whether the file system has locks for that. Where one is writing it for
-/// longer than `patience`, it is refused.
-pub(super) fn own(file: &fs::File, patience: Duration) -> io::Result<bool> {
-    locked(patience, || file.try_lock())
-}
-
-fn locked(patience: Duration, lock: impl Fn() -> Result<(), fs::TryLockError>) -> io::Result<bool> {
-    let begun = Instant::now();
-    loop {
-        match lock() {
-            Ok(()) => return Ok(true),
-            Err(fs::TryLockError::Error(_)) => return Ok(false),
-            Err(fs::TryLockError::WouldBlock) if begun.elapsed() > patience => return Err(busy()),
-            Err(fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
-        }
-    }
 }
 
 /// A file open for reading.

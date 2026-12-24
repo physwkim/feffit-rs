@@ -49,6 +49,8 @@ pub mod feffinp;
 pub mod feffrun;
 mod linear;
 pub mod lm;
+#[cfg(feature = "hdf5")]
+mod newfile;
 mod number;
 pub mod params;
 #[cfg(feature = "hdf5")]

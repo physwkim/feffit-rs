@@ -7,13 +7,13 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::Path;
 
 /// Has the file made with `options` open to its owner alone.
-pub(super) fn private(options: &mut OpenOptions) {
+pub(crate) fn private(options: &mut OpenOptions) {
     options.mode(0o600);
 }
 
 /// Opens the file at `new`, so far a [`private`] one, to those the one at
 /// `old` is open to. Returns what to say where the system does not let it.
-pub(super) fn share(new: &Path, old: &Path) -> Option<String> {
+pub(crate) fn share(new: &Path, old: &Path) -> Option<String> {
     let lacks = match give(new, old) {
         Ok(lacks) if lacks.is_empty() => return None,
         Ok(lacks) => lacks.join(" and the "),
