@@ -505,6 +505,27 @@ impl Group {
         let member = self.members.get(name).ok_or_else(|| not_there(name))?;
         member.as_group().map_err(|e| e.inside(name))
     }
+
+    /// Takes the field `name` out of it, which [`Field::put`] put there after
+    /// all others. It is refused if it is anything other than what was put.
+    pub fn take_field<T: Field>(&mut self, name: &str) -> Result<T, ProjectError> {
+        let value = T::take(name, self)?;
+        let mut found = Group::default();
+        found.members.extend(self.members.remove_entry(name));
+        if let Some(Attribute::Texts(names)) = self.attributes.get_mut(UNSET)
+            && names.last().is_some_and(|last| last == name)
+        {
+            let of_it = Attribute::Texts(names.split_off(names.len() - 1));
+            found.attributes.insert(UNSET.to_owned(), of_it);
+            if names.is_empty() {
+                self.attributes.remove(UNSET);
+            }
+        }
+        let mut written = Group::default();
+        value.put(name, &[], &mut written)?;
+        same(&found.into(), &written.into())?;
+        Ok(value)
+    }
 }
 
 impl Member {

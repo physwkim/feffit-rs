@@ -474,6 +474,12 @@ pub fn take_groups(root: &mut Group) -> Result<Vec<XasGroup>, ProjectError> {
     Ok(groups)
 }
 
+/// The place in a file of the group that is at `at` in the list
+/// [`put_groups`] is given, as in `/g00001`.
+pub fn place_of_group(at: usize) -> String {
+    format!("/g{}", PlaceInList(at).member())
+}
+
 /// The attribute of the root, or of an entry, that says which member of it
 /// another program shows.
 const DEFAULT: &str = "default";

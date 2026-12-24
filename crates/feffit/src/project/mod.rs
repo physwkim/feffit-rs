@@ -24,7 +24,7 @@ use crate::newfile::{self, NewFile, SOON};
 
 pub use crate::record;
 pub use file::FileState;
-pub use groups::{put_groups, take_groups};
+pub use groups::{place_of_group, put_groups, take_groups};
 pub use record::{Ends, Field, Flat, Number, PlaceInList, Record, Stored, Tag, put, take};
 pub use tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
 
