@@ -209,7 +209,6 @@ const NO_READERS: &[(&str, &str)] = &[
     ("mod.rs run", "writes the input FEFF reads"),
     ("mod.rs run_in", "FEFF reads the input"),
     ("mod.rs save", "writes"),
-    ("mod.rs write", "writes"),
     ("newfile.rs beside", "writes"),
     ("newfile.rs followed", "the links alone"),
     ("newfile.rs is_at", "which file it is, not what it holds"),

@@ -524,11 +524,13 @@ impl AthenaProject {
         out
     }
 
-    /// Write the project gzip-compressed, as Athena saves it.
-    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+    /// The project as a `.prj` file holds it: [`to_text`](Self::to_text)
+    /// gzip-compressed, as Athena saves it.
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(self.to_text().as_bytes())?;
-        std::fs::write(path, gz.finish()?)
+        gz.write_all(self.to_text().as_bytes())
+            .and_then(|()| gz.finish())
+            .expect("a Vec takes all that is written to it")
     }
 }
 
@@ -904,10 +906,7 @@ $xdi = "a;b"; # a comment
     #[test]
     fn reads_gzip_plain_and_euc_kr() {
         let p = AthenaProject::parse(DEMETER).unwrap();
-        let path = std::env::temp_dir().join(format!("feffit_prj_{}.prj", std::process::id()));
-        p.write(&path).unwrap();
-        let gz = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        let gz = p.to_bytes();
         assert_eq!(&gz[..2], &[0x1f, 0x8b]);
         assert_eq!(
             AthenaProject::from_bytes(&gz).unwrap(),

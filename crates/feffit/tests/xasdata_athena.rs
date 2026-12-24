@@ -1876,10 +1876,7 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
         .collect();
     let exported = AthenaProject::from_groups(&groups, &base(), "XAFSView test");
     assert!(exported.notes.is_empty(), "{:?}", exported.notes);
-    let path = std::env::temp_dir().join(format!("feffit_athena_{}.prj", std::process::id()));
-    exported.project.write(&path).unwrap();
-    let back = AthenaProject::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    let back = AthenaProject::from_bytes(&exported.project.to_bytes()).unwrap();
 
     for (old, new) in project.records.iter().zip(&back.records) {
         assert_eq!(new.key, old.key);

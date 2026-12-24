@@ -2928,9 +2928,7 @@ impl XafsViewApp {
             fallback,
             &format!("XAFSView {}", env!("CARGO_PKG_VERSION")),
         );
-        exported
-            .project
-            .write(path)
+        outputs::write_named(path, &exported.project.to_bytes())
             .map_err(|e| format!("{}: not saved: {e}", file_name_of(path)))?;
         let with = if foils > 0 {
             format!(" with {foils} reference foil(s)")

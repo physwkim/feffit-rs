@@ -1326,8 +1326,8 @@ impl Drop for Beside {
 
 /// Write to a path the user named, in a folder that exists: a Save dialog's or
 /// an MCP argument's.
-pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
-    let file = (path.to_owned(), content.as_bytes());
+pub(crate) fn write_named(path: &Path, content: &(impl AsRef<[u8]> + ?Sized)) -> io::Result<()> {
+    let file = (path.to_owned(), content.as_ref());
     put_typed(&[file], |_, _| true).map_err(|(_, e)| e)
 }
 

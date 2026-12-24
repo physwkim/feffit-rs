@@ -256,6 +256,57 @@ fn an_athena_project_opens_with_each_records_settings_and_saves_them_back() {
     assert_eq!(rbkg, [Some(1.0), Some(1.2)]);
 }
 
+/// An Athena project goes over an old one, which a link may lead to, once it is
+/// whole. Runs itself again to have no file grow past 4 kB, which looks like a
+/// full disk: from when the project is open, as drawing the window needs more.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_athena_project_is_saved_whole_or_not_at_all() {
+    const DIR: &str = "XAFSVIEW_FULL_DISK_PRJ_TEST";
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(ATHENA_PRJ.into()));
+    settle(&mut h);
+    let mut save = |path: &std::path::Path| h.state_mut().save_athena(path);
+    if let Some(dir) = std::env::var_os(DIR).map(std::path::PathBuf::from) {
+        let limited = std::process::Command::new("/usr/bin/prlimit")
+            .args(["--fsize=4096", "--pid", &std::process::id().to_string()])
+            .status();
+        assert!(limited.unwrap().success());
+        for name in ["old.prj", "link.prj"] {
+            let why = format!("{name}: not saved: File too large (os error 27)");
+            assert_eq!(save(&dir.join(name)), Err(why));
+        }
+        return;
+    }
+    let old = "an earlier project".repeat(1000);
+    let dir = folder("whole_prj", &[("old.prj", &old)]);
+    let (path, link) = (dir.join("old.prj"), dir.join("link.prj"));
+    std::os::unix::fs::symlink("old.prj", &link).unwrap();
+    let names = || std::fs::read_dir(&dir).unwrap().count();
+    let again = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; exec \"$0\" --exact \"$1\""])
+        .arg(std::env::current_exe().unwrap())
+        .arg("app::ui_tests::an_athena_project_is_saved_whole_or_not_at_all")
+        .env(DIR, &dir)
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&again.stdout);
+    let why = String::from_utf8_lossy(&again.stderr);
+    assert!(told.contains("1 passed"), "{}: {told}{why}", again.status);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    assert_eq!(names(), 2);
+
+    for to in [&path, &link] {
+        std::fs::write(&path, &old).unwrap();
+        save(to).unwrap();
+        let saved = feffit::xasdata::AthenaProject::read(&path).unwrap();
+        assert_eq!(saved.records.len(), 2);
+    }
+    assert!(link.is_symlink());
+    assert_eq!(names(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What an Athena project holds beside its groups and journal is saved with
 /// them, also when a second project is opened after it; Athena's linear
 /// combination fit is left out, with a note, once a group it names is.
@@ -268,12 +319,12 @@ fn a_projects_other_statements_are_saved_again() {
     let plot = "%plot_features = ('e_mu' => 'm')".to_owned();
     let fit = format!("%lcf_data = ('{}' => {{}})", project.records[0].key);
     project.extra = vec![plot.clone(), fit.clone()];
-    project.write(&one).unwrap();
+    std::fs::write(&one, project.to_bytes()).unwrap();
     let indicator = "@indicator = (0,['','E','8980'])".to_owned();
     project.records.truncate(1);
     project.records[0].key = "other".to_owned();
     project.extra = vec![plot.clone(), indicator.clone()];
-    project.write(&two).unwrap();
+    std::fs::write(&two, project.to_bytes()).unwrap();
 
     let mut h = harness();
     for path in [one, two] {
@@ -320,7 +371,7 @@ fn write_kinds_project(path: &std::path::Path) {
         .enumerate()
         .map(of_kind)
         .collect();
-    project.write(path).unwrap();
+    std::fs::write(path, project.to_bytes()).unwrap();
 }
 
 /// The number shown in the Autobk tab's field called `name`.
@@ -1156,7 +1207,7 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     project.records[0].set_arg("bkg_stan", "chi");
     project.records[1].x = std_k().collect();
     project.records[1].y = std_k().map(std_chi).collect();
-    project.write(&path).unwrap();
+    std::fs::write(&path, project.to_bytes()).unwrap();
     let args = serde_json::from_value(json!({"action": "open", "path": path})).unwrap();
     let reply = ask(&mut h, |reply| McpRequest::Athena { args, reply }).unwrap();
     assert_eq!(told(&reply), ["xmu: "], "athena");
@@ -1407,7 +1458,7 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
     bench.call("athena", &project("save")).unwrap();
     let mut saved = feffit::xasdata::AthenaProject::read(&path).unwrap();
     saved.records[0].set_arg("bkg_e0", 5000.0);
-    saved.write(&path).unwrap();
+    std::fs::write(&path, saved.to_bytes()).unwrap();
     let reply = bench.call("athena", &project("open")).unwrap();
     assert_eq!(told(&reply), ["cu_000"], "athena: {reply}");
     count(&reply, 1);
@@ -4230,7 +4281,7 @@ fn write_edges_project(path: &std::path::Path, records: &[(&str, &str, &str, f64
         r
     };
     project.records = records.iter().map(of_edge).collect();
-    project.write(path).unwrap();
+    std::fs::write(path, project.to_bytes()).unwrap();
 }
 
 /// Set E0's tabulated value follows an Athena record as far as its E0 bears it
@@ -4418,7 +4469,7 @@ fn a_foil_is_calibrated_to_the_edge_of_its_own_record() {
     let mut project = feffit::xasdata::AthenaProject::read(&path).unwrap();
     let scan = project.records[0].key.clone();
     project.records[1].set_arg("reference", scan);
-    project.write(&path).unwrap();
+    std::fs::write(&path, project.to_bytes()).unwrap();
     let mut h = harness();
     assert!(h.state_mut().load_athena(path));
     settle(&mut h);
@@ -13503,7 +13554,7 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     r.y.truncate(3);
     r.i0 = Some(vec![1.0; 2]);
     let path = dir.join("short.prj");
-    project.write(&path).unwrap();
+    std::fs::write(&path, project.to_bytes()).unwrap();
     let mut h = harness();
     let ctx = h.ctx.clone();
     let ask = |h: &mut Harness<'static, XafsViewApp>, action: &str, path: &std::path::Path| {
@@ -26541,7 +26592,7 @@ fn with_bad_items(test: &str) -> ToolBench {
     r.x.truncate(3);
     r.y.truncate(3);
     r.i0 = Some(vec![1.0; 2]);
-    project.write(&at("short.prj")).unwrap();
+    std::fs::write(at("short.prj"), project.to_bytes()).unwrap();
     let (short, blocked) = (at("short5.dat"), at("raw.dat/blocked"));
     bench.call("load_data", &json!({"path": short})).unwrap();
     let kept = bench.h.state().session.clone();
@@ -27463,7 +27514,7 @@ fn a_zoomed_graph_with_a_missing_value_stays_so_when_nothing_changed() {
     write_kinds_project(&prj);
     let mut project = feffit::xasdata::AthenaProject::read(&prj).unwrap();
     project.records[1].y[50] = f64::NAN;
-    project.write(&prj).unwrap();
+    std::fs::write(&prj, project.to_bytes()).unwrap();
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
     assert!(h.state_mut().load_athena(prj));
