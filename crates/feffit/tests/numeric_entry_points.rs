@@ -2398,6 +2398,11 @@ fn lookups() -> Vec<Case> {
         ("XasGroup::e0_or_find", |at| {
             says!(scan("scan", at).e0_or_find())
         }),
+        ("XasGroup::k_reach", |at| {
+            let mut g = scan("scan", at);
+            g.e0 = Some(at.num("XasGroup.e0", 8979.0));
+            says!(g.k_reach())
+        }),
         ("AlignWith::edge", |at| {
             let foil = with_foil(at);
             let of = |with: AlignWith| says!(with.edge(&foil));
@@ -3223,6 +3228,7 @@ const UNPAIRED: [(&str, &[&str]); 5] = [
             "DataSet::estimate_noise",
             "DataSet::set_epsilon_k",
             "Stages::run",
+            "XasGroup::k_reach",
             "align_groups",
             "apply_alignment",
             "calibrate_group",

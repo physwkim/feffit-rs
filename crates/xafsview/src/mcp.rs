@@ -525,9 +525,14 @@ pub struct AutobkPatch {
     /// Lower end of the k range AUTOBK fits its spline over (Å⁻¹).
     #[schemars(transform = crate::reduce_ui::SPLINE_KMIN.schema())]
     pub spline_kmin: Option<Given<f64>>,
-    /// Upper end of the spline's k range (Å⁻¹).
+    /// Upper end of the spline's k range (Å⁻¹). Setting it turns
+    /// spline_kmax_auto off.
     #[schemars(transform = crate::reduce_ui::SPLINE_KMAX.schema())]
     pub spline_kmax: Option<Given<f64>>,
+    /// Run the spline to the end of the data. `false` turns it off, and
+    /// spline_kmax starts at the current group's: the one set for it, else the
+    /// k its data reach.
+    pub spline_kmax_auto: Option<bool>,
     /// Taper width of the spline fit's k-window (Å⁻¹).
     #[schemars(transform = crate::reduce_ui::SPLINE_DK.schema())]
     pub spline_dk: Option<Given<f64>>,

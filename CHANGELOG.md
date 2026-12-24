@@ -125,8 +125,9 @@ versioned independently.
   checked group fit alone with the same standards over the same range,
   the weights plotted against the groups' order with error bars, saved
   as tab-separated text.
-- Autobk's fixed edge step (step: auto or a value) and clamp count
-  (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
+- Autobk's fixed edge step (step: auto or a value), spline kmax on auto (to
+  the end of each group's data) and clamp count (nclamp) fields, also MCP
+  `set_params` `edge_step`, `edge_step_auto`, `spline_kmax_auto` and
   `nclamp`.
 - Open data has an **Energy unit** beside the energy column (MCP
   `open_data` `energy_unit`): auto, which goes by each file's own

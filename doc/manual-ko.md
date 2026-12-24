@@ -167,7 +167,8 @@ auto이면 파일마다 숫자와 열 이름을 보고 단위를 정하며, 괄�
   - 왼쪽 위: E₀(auto 또는 직접 입력), edge step(step: auto면 정규화가 맞춘
     값, 끄면 고정값), Rbkg, pre-edge/normalization 범위(auto 또는
     Pre1·Pre2·Nor1·Nor2·Nnorm).
-  - **Spline**: 배경 스플라인을 맞추는 k 범위(spline kmin, spline kmax),
+  - **Spline**: 배경 스플라인을 맞추는 k 범위(spline kmin, spline kmax.
+    spline kmax를 auto로 두면 그룹마다 데이터가 끝나는 k까지),
     dk, kweight, window와 양 끝 clamp(clamp lo, clamp hi), clamp를 거는 점의
     수(nclamp, Athena는 5).
   - **FT**: 푸리에 변환 창(kmin, kmax, dk, kweight, Window).

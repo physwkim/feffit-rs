@@ -2334,6 +2334,13 @@ impl XafsViewApp {
                     set.push(format!("{}={v}", limit.name));
                 }
             }
+            if a.spline_kmax.is_some() {
+                r.spl_kmax_auto = false;
+            }
+            if let Some(v) = a.spline_kmax_auto {
+                r.set_spl_kmax_auto(v, &manual);
+                set.push(format!("spline_kmax_auto={v}"));
+            }
             if let Some(v) =
                 reduce_ui::SPLINE_KWEIGHT.check_change(&a.spline_kweight, r.spl_kweight)?
             {

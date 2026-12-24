@@ -11,11 +11,11 @@ use crate::digits::given;
 use crate::number;
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
-use crate::xasdata::group::{DataType, Reference, XasGroup};
+use crate::xasdata::group::{DataType, Reference, XasGroup, k_reach};
 use crate::xasdata::process::merge::MergeSpace;
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{FtParams, XftrParams, normalize, xftf_group, xftr_group};
-use crate::xasproc::mathutils::{KTOE, etok, finite_span, interp_linear};
+use crate::xasproc::mathutils::{KTOE, finite_span, interp_linear};
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError, check_standard};
 
 /// What Athena computes for a record of its kind.
@@ -1537,8 +1537,7 @@ fn export(
         r.set_arg("is_nor", flag(*normalized));
         r.set_arg("bkg_fixstep", flag(step.is_some()));
         let e0 = n.e0.unwrap_or(0.0);
-        let emax = finite_span(energy.iter().copied()).map_or(f64::NAN, |(_, hi)| hi);
-        let spl2 = spl2.unwrap_or_else(|| etok(emax - e0));
+        let spl2 = spl2.unwrap_or_else(|| k_reach(energy, e0));
         let rbkg = reduced_with.as_ref().map(|r| r.autobk.rbkg).or(*rbkg);
         for (k, what, v) in [
             ("bkg_eshift", "energy shift", *energy_shift),

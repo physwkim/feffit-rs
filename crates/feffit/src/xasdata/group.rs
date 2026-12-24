@@ -25,6 +25,7 @@ use crate::xasdata::process::align::AlignWith;
 use crate::xasdata::process::e0::{E0BeforeShift, left_behind, shift_note};
 use crate::xasdata::process::merge::MergeSpace;
 use crate::xasdata::xmu::ColumnsRead;
+use crate::xasproc::mathutils::{etok, finite_span};
 
 /// One XAS spectrum and every reduction stage computed from it.
 ///
@@ -275,6 +276,13 @@ impl XasGroup {
             Some(e0) => Ok(e0),
             None => crate::xasproc::find_e0(&self.energy, &self.mu),
         }
+    }
+
+    /// The k its data reach past its [E0](Self::e0_or_setting), where a
+    /// background spline without a `kmax` ends.
+    pub fn k_reach(&self) -> Option<f64> {
+        let k = k_reach(&self.energy, self.e0_or_setting()?);
+        (k > 0.0 && k.is_finite()).then_some(k)
     }
 
     /// What is wrong with the E0 set for it. One outside its data: a reduction
@@ -539,6 +547,11 @@ pub struct Session {
     pub selected: HashSet<usize>,
     /// Configured working directories.
     pub folders: Folders,
+}
+
+/// [`XasGroup::k_reach`] of the energies `energy` past `e0`; NaN for none.
+pub(crate) fn k_reach(energy: &[f64], e0: f64) -> f64 {
+    finite_span(energy.iter().copied()).map_or(f64::NAN, |(_, last)| etok(last - e0))
 }
 
 fn all_zero(curve: &[f64]) -> bool {

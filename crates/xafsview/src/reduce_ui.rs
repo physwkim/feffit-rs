@@ -132,6 +132,8 @@ pub struct ReductionUi {
     /// The k range, k-weight, taper and window AUTOBK fits its spline over,
     /// apart from the FT's so moving the FT window leaves χ(k) as it is.
     pub spl_kmin: f64,
+    /// Run the spline to the end of the data; when off, `spl_kmax` ends it.
+    pub spl_kmax_auto: bool,
     pub spl_kmax: f64,
     pub spl_kweight: i32,
     pub spl_dk: f64,
@@ -167,9 +169,7 @@ pub struct ReductionUi {
     /// |χ(R)| (rmin/rmax) graphs so the range can be set on the graph. Off by
     /// default; the Feffit tab carries the same toggle.
     pub show_range: bool,
-    /// Let `pre_edge` auto-determine the pre-edge / normalization ranges; when
-    /// off, the `pre1`/`pre2`/`norm1`/`norm2` values below are used.
-    pub pre_norm_auto: bool,
+    pre_norm: PreNorm,
     /// Pre-edge fit lower bound (eV, relative to E0) — original "Pre1".
     pub pre1: f64,
     /// Pre-edge fit upper bound (eV, relative to E0) — original "Pre2".
@@ -179,7 +179,7 @@ pub struct ReductionUi {
     /// Normalization fit upper bound (eV, relative to E0) — original "Nor2".
     pub norm2: f64,
     /// Post-edge normalization polynomial order (0=constant … 3=cubic), used
-    /// when `pre_norm_auto` is off. XAFSView's normalization is quadratic (2);
+    /// with the ranges above. XAFSView's normalization is quadratic (2);
     /// the auto rule picks 1 for a <300 eV norm window, which underestimates the
     /// edge step by ~1.6% on the KSW Mn data — exposing this lets the user match.
     pub nnorm: usize,
@@ -193,12 +193,34 @@ pub struct ReductionUi {
     /// settings.
     followed: Option<(Pick, Option<ReduceParams>)>,
     e0_note: E0Note,
+    /// The settings last loaded, for those the fields do not hold.
+    rest: ReduceParams,
     /// The fields' settings when they last took a group's record, or their
     /// starting ones. Fields unlike it hold settings no group was reduced
     /// with yet.
     loaded: ReduceParams,
     /// The change of the fields by hand that no group was reduced with yet.
     pub edit: Option<Edit>,
+}
+
+/// Where the pre-edge and normalization ranges and Nnorm are from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreNorm {
+    /// The reduction finds all of them.
+    Auto,
+    /// The fields `pre1` to `nnorm`.
+    Fields,
+    /// The settings loaded, which set some and leave the others to the
+    /// reduction.
+    Loaded,
+}
+
+/// What the manual fields start at when their "auto" is taken off
+/// ([`ReductionUi::manual_of`]).
+#[derive(Default)]
+pub struct Manual {
+    pre: PreEdgeParams,
+    spl_kmax: Option<f64>,
 }
 
 /// A change of the fields by hand, from its first step on.
@@ -242,6 +264,7 @@ impl Default for ReductionUi {
             rbkg: 1.0,
             // The values the spline shared with the FT before it had its own.
             spl_kmin: 2.0,
+            spl_kmax_auto: false,
             spl_kmax: 14.0,
             spl_kweight: 2,
             spl_dk: 1.0,
@@ -260,7 +283,7 @@ impl Default for ReductionUi {
             nclamp: AutobkParams::default().nclamp,
             graph: GraphType::MuBkg,
             show_range: false,
-            pre_norm_auto: true,
+            pre_norm: PreNorm::Auto,
             // Manual-range fallbacks default to the original XAFSView pre-edge /
             // normalization windows (Pre1/Pre2/Nor1/Nor2 = -200/-50/150/400), so
             // unchecking "auto" reproduces the XAFSView edge step (~1.1% of the
@@ -275,15 +298,10 @@ impl Default for ReductionUi {
             followed: None,
             e0_note: E0Note::default(),
             edit: None,
-            // Set below to what the fields above make.
-            loaded: ReduceParams {
-                pre: PreEdgeParams::default(),
-                autobk: AutobkParams::default(),
-                ft: FtParams::default(),
-                xftr: XftrParams::default(),
-            },
+            rest: ReduceParams::default(),
+            loaded: ReduceParams::default(),
         };
-        ui.loaded = ui.reduce_params();
+        ui.applied();
         ui
     }
 }
@@ -349,21 +367,26 @@ impl ReductionUi {
 
     /// Pre-edge parameters for this selection.
     pub fn pre_params(&self) -> PreEdgeParams {
-        let mut p = PreEdgeParams::default();
-        if !self.e0_auto {
-            p.e0 = Some(self.e0);
+        let loaded = &self.rest.pre;
+        let (ranges, nnorm) = match self.pre_norm {
+            PreNorm::Auto => ([None; 4], None),
+            PreNorm::Fields => {
+                let set = [self.pre1, self.pre2, self.norm1, self.norm2];
+                (set.map(Some), Some(self.nnorm))
+            }
+            PreNorm::Loaded => (ranges(loaded), loaded.nnorm),
+        };
+        let [pre1, pre2, norm1, norm2] = ranges;
+        PreEdgeParams {
+            e0: (!self.e0_auto).then_some(self.e0),
+            step: (!self.step_auto).then_some(self.step),
+            pre1,
+            pre2,
+            norm1,
+            norm2,
+            nnorm,
+            ..loaded.clone()
         }
-        if !self.step_auto {
-            p.step = Some(self.step);
-        }
-        if !self.pre_norm_auto {
-            p.pre1 = Some(self.pre1);
-            p.pre2 = Some(self.pre2);
-            p.norm1 = Some(self.norm1);
-            p.norm2 = Some(self.norm2);
-            p.nnorm = Some(self.nnorm);
-        }
-        p
     }
 
     /// AUTOBK parameters for this selection, including the theory standard (the
@@ -372,7 +395,7 @@ impl ReductionUi {
         AutobkParams {
             rbkg: self.rbkg,
             kmin: self.spl_kmin,
-            kmax: Some(self.spl_kmax),
+            kmax: (!self.spl_kmax_auto).then_some(self.spl_kmax),
             kweight: self.spl_kweight,
             dk: self.spl_dk,
             win: self.spl_window,
@@ -381,7 +404,7 @@ impl ReductionUi {
             clamp_hi: self.clamp_hi,
             k_std: self.theory.as_ref().map(|t| t.k.clone()),
             chi_std: self.theory.as_ref().map(|t| t.chi.clone()),
-            ..AutobkParams::default()
+            ..self.rest.autobk.clone()
         }
     }
 
@@ -417,10 +440,17 @@ impl ReductionUi {
         if let Some(step) = p.pre.step {
             self.step = step;
         }
-        self.pre_norm_auto = ranges(&p.pre) == [None; 4];
-        self.take_ranges(&p.pre);
+        self.pre_norm = match (ranges(&p.pre), p.pre.nnorm) {
+            ([None, None, None, None], None) => PreNorm::Auto,
+            ([Some(pre1), Some(pre2), Some(norm1), Some(norm2)], Some(nnorm)) => {
+                self.set_ranges([pre1, pre2, norm1, norm2], nnorm);
+                PreNorm::Fields
+            }
+            _ => PreNorm::Loaded,
+        };
         self.rbkg = p.autobk.rbkg;
         self.spl_kmin = p.autobk.kmin;
+        self.spl_kmax_auto = p.autobk.kmax.is_none();
         if let Some(kmax) = p.autobk.kmax {
             self.spl_kmax = kmax;
         }
@@ -439,6 +469,7 @@ impl ReductionUi {
         self.rmax = p.xftr.rmax;
         self.dr = p.xftr.dr;
         self.rwindow = p.xftr.window;
+        self.rest = p.clone();
     }
 
     /// Show the current group's own settings, those it was reduced with or its
@@ -451,19 +482,7 @@ impl ReductionUi {
             self.followed = None;
             return;
         };
-        let own = self.own_settings(g).map(|p| {
-            let mut p = p.into_owned();
-            // One "auto" is for all of these.
-            if ranges(&p.pre) != [None; 4] || p.pre.nnorm.is_some() {
-                let (e0, step) = (p.pre.e0, p.pre.step);
-                p.pre = PreEdgeParams {
-                    e0,
-                    step,
-                    ..p.pre.or_found(g)
-                };
-            }
-            p
-        });
+        let own = self.own_settings(g).map(Cow::into_owned);
         if self
             .followed
             .as_ref()
@@ -476,9 +495,7 @@ impl ReductionUi {
             let unapplied = self.loaded != fields;
             if !unapplied || fields == *p {
                 self.load(p);
-                // What the fields show of `p`: a setting they have no field
-                // for must not read as an edit.
-                self.loaded = self.reduce_params();
+                self.applied();
             }
         }
         self.followed = Some((pick, own));
@@ -526,20 +543,25 @@ impl ReductionUi {
             kweight: self.kweight,
             dk: self.dk,
             window: self.window,
-            ..FtParams::default()
+            ..self.rest.ft.clone()
         }
     }
 
     /// Reverse-FT parameters for the Fourier-filtered χ(q) plot. `qmax_out`
-    /// follows larch's `kmax + 2`.
+    /// follows a change of kmax, as larch's `kmax + 2`.
     pub fn xftr_params(&self) -> XftrParams {
+        let loaded = &self.rest;
         XftrParams {
             rmin: self.rmin,
             rmax: self.rmax,
             dr: self.dr,
             window: self.rwindow,
-            qmax_out: self.kmax + 2.0,
-            ..XftrParams::default()
+            qmax_out: if self.kmax == loaded.ft.kmax {
+                loaded.xftr.qmax_out
+            } else {
+                self.kmax + 2.0
+            },
+            ..loaded.xftr.clone()
         }
     }
 
@@ -552,49 +574,75 @@ impl ReductionUi {
 
     /// The manual values that give the reduction of `g` again: what was set
     /// for it, and what the reduction found where that is auto
-    /// ([`PreEdgeParams::or_found`]).
-    pub fn manual_of(&self, g: Option<&XasGroup>) -> PreEdgeParams {
-        let set = g.and_then(|g| self.own_settings(g));
-        let set = set.map_or_else(PreEdgeParams::default, |p| p.pre.clone());
-        g.map_or_else(PreEdgeParams::default, |g| set.or_found(g))
+    /// ([`PreEdgeParams::or_found`], [`XasGroup::k_reach`]).
+    pub fn manual_of(&self, g: Option<&XasGroup>) -> Manual {
+        let Some(g) = g else {
+            return Manual::default();
+        };
+        let set = self.own_settings(g).unwrap_or_default();
+        Manual {
+            pre: set.pre.or_found(g),
+            spl_kmax: set.autobk.kmax.or(g.k_reach()),
+        }
     }
 
     /// Put E0 on "auto" or take it off: the manual value then starts at that
     /// of the current group ([`manual_of`](Self::manual_of)), not at whatever
     /// the field last held. A group without one keeps the field as is.
-    pub fn set_e0_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
+    pub fn set_e0_auto(&mut self, auto: bool, manual: &Manual) {
         if self.e0_auto && !auto {
-            self.e0 = manual.e0.unwrap_or(self.e0);
+            self.e0 = manual.pre.e0.unwrap_or(self.e0);
         }
         self.e0_auto = auto;
     }
 
     /// [`set_e0_auto`](Self::set_e0_auto) of the edge step.
-    pub fn set_step_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
+    pub fn set_step_auto(&mut self, auto: bool, manual: &Manual) {
         if self.step_auto && !auto {
-            self.step = manual.step.unwrap_or(self.step);
+            self.step = manual.pre.step.unwrap_or(self.step);
         }
         self.step_auto = auto;
     }
 
-    /// [`set_e0_auto`](Self::set_e0_auto) of the ranges and Nnorm.
-    pub fn set_pre_norm_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
-        if self.pre_norm_auto && !auto {
-            self.take_ranges(manual);
+    /// [`set_e0_auto`](Self::set_e0_auto) of the spline kmax.
+    pub fn set_spl_kmax_auto(&mut self, auto: bool, manual: &Manual) {
+        if self.spl_kmax_auto && !auto {
+            self.spl_kmax = manual.spl_kmax.unwrap_or(self.spl_kmax);
         }
-        self.pre_norm_auto = auto;
+        self.spl_kmax_auto = auto;
     }
 
-    fn take_ranges(&mut self, p: &PreEdgeParams) {
-        for (field, value) in [
-            (&mut self.pre1, p.pre1),
-            (&mut self.pre2, p.pre2),
-            (&mut self.norm1, p.norm1),
-            (&mut self.norm2, p.norm2),
-        ] {
-            *field = value.unwrap_or(*field);
-        }
-        self.nnorm = p.nnorm.unwrap_or(self.nnorm);
+    /// [`set_e0_auto`](Self::set_e0_auto) of the ranges and Nnorm: one "auto"
+    /// is for all of them, so all are set once it is off.
+    pub fn set_pre_norm_auto(&mut self, auto: bool, manual: &Manual) {
+        self.pre_norm = if auto {
+            PreNorm::Auto
+        } else {
+            let (ranges, nnorm) = self.shown_ranges(manual);
+            self.set_ranges(ranges, nnorm);
+            PreNorm::Fields
+        };
+    }
+
+    /// The ranges and Nnorm as the fields show them: set, or of the current
+    /// group where the reduction finds them.
+    fn shown_ranges(&self, manual: &Manual) -> ([f64; 4], usize) {
+        let own = [self.pre1, self.pre2, self.norm1, self.norm2];
+        let set = match self.pre_norm {
+            PreNorm::Fields => return (own, self.nnorm),
+            PreNorm::Auto => &PreEdgeParams::default(),
+            PreNorm::Loaded => &self.rest.pre,
+        };
+        let (set_ranges, found) = (ranges(set), ranges(&manual.pre));
+        (
+            std::array::from_fn(|i| set_ranges[i].or(found[i]).unwrap_or(own[i])),
+            set.nnorm.or(manual.pre.nnorm).unwrap_or(self.nnorm),
+        )
+    }
+
+    fn set_ranges(&mut self, ranges: [f64; 4], nnorm: usize) {
+        [self.pre1, self.pre2, self.norm1, self.norm2] = ranges;
+        self.nnorm = nnorm;
     }
 
     /// Render the "Autobk parameters" grid plus the graph-type selector,
@@ -652,7 +700,7 @@ impl ReductionUi {
                                 self.set_e0_auto(auto, &manual);
                             }
                             if self.e0_auto {
-                                let mut shown = manual.e0.unwrap_or(self.e0);
+                                let mut shown = manual.pre.e0.unwrap_or(self.e0);
                                 ui.add_enabled(
                                     false,
                                     crate::widgets::number(&mut shown).speed(0.1).suffix(" eV"),
@@ -686,7 +734,7 @@ impl ReductionUi {
                                 self.set_step_auto(auto, &manual);
                             }
                             if self.step_auto {
-                                let mut shown = manual.step.unwrap_or(self.step);
+                                let mut shown = manual.pre.step.unwrap_or(self.step);
                                 ui.add_enabled(
                                     false,
                                     crate::widgets::number(&mut shown)
@@ -721,45 +769,37 @@ impl ReductionUi {
                         ui.end_row();
 
                         ui.label("ranges");
-                        let mut auto = self.pre_norm_auto;
+                        let mut auto = self.pre_norm == PreNorm::Auto;
                         if ui.checkbox(&mut auto, "auto pre/norm").changed() {
                             self.set_pre_norm_auto(auto, &manual);
                         }
                         ui.end_row();
 
-                        for (label, value, of_group) in [
-                            ("Pre1", &mut self.pre1, manual.pre1),
-                            ("Pre2", &mut self.pre2, manual.pre2),
-                            ("Nor1", &mut self.norm1, manual.norm1),
-                            ("Nor2", &mut self.norm2, manual.norm2),
-                        ] {
+                        let (mut ranges, mut nnorm) = self.shown_ranges(&manual);
+                        let mut changed = false;
+                        for (label, value) in ["Pre1", "Pre2", "Nor1", "Nor2"]
+                            .into_iter()
+                            .zip(&mut ranges)
+                        {
                             let name = ui.label(label);
-                            if !self.pre_norm_auto {
-                                ui.add(crate::widgets::number(value).speed(1.0).suffix(" eV"))
-                                    .labelled_by(name.id);
-                            } else {
-                                let mut shown = of_group.unwrap_or(*value);
-                                ui.add_enabled(
-                                    false,
-                                    crate::widgets::number(&mut shown).speed(1.0).suffix(" eV"),
-                                )
-                                .labelled_by(name.id);
-                            }
+                            let number = crate::widgets::number(value).speed(1.0).suffix(" eV");
+                            let r = ui.add_enabled(!auto, number).labelled_by(name.id);
+                            changed |= r.changed();
                             ui.end_row();
                         }
 
                         let name = ui.label("Nnorm");
-                        let hover = "post-edge normalization order (0=const … 3=cubic); \
-                                     XAFSView uses 2";
-                        if !self.pre_norm_auto {
-                            ui.add(crate::widgets::bounded(&mut self.nnorm, NNORM.range))
-                                .labelled_by(name.id)
-                                .on_hover_text(hover);
-                        } else {
-                            let mut shown = manual.nnorm.unwrap_or(self.nnorm);
-                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM.range))
-                                .labelled_by(name.id)
-                                .on_hover_text(hover);
+                        let number = crate::widgets::bounded(&mut nnorm, NNORM.range);
+                        let r = ui
+                            .add_enabled(!auto, number)
+                            .labelled_by(name.id)
+                            .on_hover_text(
+                                "post-edge normalization order (0=const … 3=cubic); \
+                                 XAFSView uses 2",
+                            );
+                        if changed || r.changed() {
+                            self.set_ranges(ranges, nnorm);
+                            self.pre_norm = PreNorm::Fields;
                         }
                         ui.end_row();
                     });
@@ -782,16 +822,36 @@ impl ReductionUi {
                         ui.label("");
                         ui.strong("Spline");
                         ui.end_row();
-                        for (label, value, speed, range) in [
-                            ("spline kmin", &mut self.spl_kmin, 0.1, SPLINE_KMIN.range),
-                            ("spline kmax", &mut self.spl_kmax, 0.1, SPLINE_KMAX.range),
-                            ("spline dk", &mut self.spl_dk, 0.1, SPLINE_DK.range),
-                        ] {
-                            let name = ui.label(label);
-                            ui.add(crate::widgets::bounded(value, range).speed(speed))
+                        let name = ui.label("spline kmin");
+                        ui.add(
+                            crate::widgets::bounded(&mut self.spl_kmin, SPLINE_KMIN.range)
+                                .speed(0.1),
+                        )
+                        .labelled_by(name.id);
+                        ui.end_row();
+                        let name = ui.label("spline kmax");
+                        ui.horizontal(|ui| {
+                            let mut auto = self.spl_kmax_auto;
+                            if ui.checkbox(&mut auto, "auto").changed() {
+                                self.set_spl_kmax_auto(auto, &manual);
+                            }
+                            let reach = found.and_then(XasGroup::k_reach);
+                            let mut shown = reach.unwrap_or(self.spl_kmax);
+                            let number = if self.spl_kmax_auto {
+                                crate::widgets::number(&mut shown)
+                            } else {
+                                crate::widgets::bounded(&mut self.spl_kmax, SPLINE_KMAX.range)
+                            };
+                            ui.add_enabled(!self.spl_kmax_auto, number.speed(0.1))
                                 .labelled_by(name.id);
-                            ui.end_row();
-                        }
+                        });
+                        ui.end_row();
+                        let name = ui.label("spline dk");
+                        ui.add(
+                            crate::widgets::bounded(&mut self.spl_dk, SPLINE_DK.range).speed(0.1),
+                        )
+                        .labelled_by(name.id);
+                        ui.end_row();
                         let name = ui.label("spline kweight");
                         ui.add(crate::widgets::bounded(
                             &mut self.spl_kweight,
@@ -1023,7 +1083,7 @@ mod tests {
                 k: vec![0.0, 0.05, 0.1],
                 chi: vec![0.0, 0.01, 0.03],
             }),
-            pre_norm_auto: false,
+            pre_norm: PreNorm::Fields,
             pre1: -120.0,
             pre2: -40.0,
             norm1: 100.0,

@@ -468,6 +468,10 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
             ));
             rerun(&mut h);
             let after = made(&h);
+            let own = &h.state().session.groups[0].reduced_with;
+            if !way.starts_with("auto taken off") && *own != Some(p) {
+                wrong.push(format!("{case}, {way}: its settings are now {own:?}"));
+            }
             if after != before {
                 let ([_, was], [_, is]) = (before.0, after.0);
                 wrong.push(format!("{case}, {way}: edge step {was} is {is}"));
@@ -502,9 +506,9 @@ mod project_menu;
 #[test]
 fn the_manual_values_are_those_a_project_saves() {
     use feffit::xasdata::{AthenaProject, PreEdgeParams, ReduceParams, normalize};
-    let told = |p: &PreEdgeParams, step: Option<f64>| {
+    let told = |p: &PreEdgeParams, step: Option<f64>, spline_end: Option<f64>| {
         let ranges = [p.pre1, p.pre2, p.norm1, p.norm2];
-        (p.e0, step, ranges, p.nnorm)
+        (p.e0, step, ranges, p.nnorm, spline_end)
     };
     let mut wrong = Vec::new();
     for (case, g) in range_cases::range_cases() {
@@ -516,13 +520,17 @@ fn the_manual_values_are_those_a_project_saves() {
         tab.set_e0_auto(false, &manual);
         tab.set_step_auto(false, &manual);
         tab.set_pre_norm_auto(false, &manual);
+        tab.set_spl_kmax_auto(false, &manual);
         let shown = tab.pre_params();
 
         let fallback = ReduceParams::default();
         let saved = AthenaProject::from_groups([g], &fallback, "test").project;
         let step = saved.records[0].arg_f64("bkg_step");
-        let saved = saved.to_groups(&fallback).groups.remove(0).params.pre;
-        let (shown_as, saved_as) = (told(&shown, shown.step), told(&saved, step));
+        let saved = saved.to_groups(&fallback).groups.remove(0).params;
+        let (shown_as, saved_as) = (
+            told(&shown, shown.step, tab.autobk_params().kmax),
+            told(&saved.pre, step, saved.autobk.kmax),
+        );
         if shown_as != saved_as {
             wrong.push(format!("{case}: {shown_as:?}, saved {saved_as:?}"));
         }
@@ -537,6 +545,308 @@ fn the_manual_values_are_those_a_project_saves() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The Autobk tab gives a group's settings back as they are, each one set or
+/// left out, whichever group's it showed before.
+#[test]
+fn the_autobk_tab_gives_back_the_settings_of_every_group() {
+    use feffit::xasdata::{
+        AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
+    };
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+    // Each setting unlike its default; those left to the reduction are set.
+    let set = ReduceParams {
+        pre: PreEdgeParams {
+            e0: Some(8979.5),
+            step: Some(2.3),
+            nnorm: Some(1),
+            nvict: 1,
+            npre: 0,
+            pre1: Some(-120.0),
+            pre2: Some(-40.0),
+            norm1: Some(100.0),
+            norm2: Some(700.0),
+            make_flat: false,
+        },
+        autobk: AutobkParams {
+            rbkg: 1.3,
+            nknots: Some(9),
+            // Those of a group are in `pre` alone.
+            ek0: None,
+            edge_step: None,
+            kmin: 0.5,
+            kmax: Some(22.0),
+            kweight: 3,
+            dk: 0.7,
+            win: Window::Kaiser,
+            nfft: 4096,
+            kstep: 0.04,
+            nclamp: 5,
+            clamp_lo: 2.0,
+            clamp_hi: 24.0,
+            k_std: Some(vec![0.0, 0.05, 0.1]),
+            chi_std: Some(vec![0.0, 0.01, 0.03]),
+        },
+        ft: FtParams {
+            kmin: 3.0,
+            kmax: 11.0,
+            kweight: 1,
+            dk: 2.0,
+            window: Window::Welch,
+            rmax_out: 8.0,
+            nfft: 1024,
+            kstep: 0.025,
+        },
+        xftr: XftrParams {
+            rmin: 1.2,
+            rmax: 2.8,
+            dr: 0.1,
+            rweight: 1,
+            window: Window::Sine,
+            qmax_out: 17.0,
+            nfft: 512,
+        },
+    };
+    type Settings = BTreeMap<String, Value>;
+    let told = |p: &ReduceParams| -> Settings {
+        let stages = serde_json::to_value(p).unwrap();
+        let stages = stages.as_object().unwrap().iter();
+        let each = stages.flat_map(|(stage, of)| {
+            let of = of.as_object().unwrap().iter();
+            of.map(move |(name, v)| (format!("{stage}.{name}"), v.clone()))
+        });
+        each.collect()
+    };
+    let read = |settings: &Settings| -> ReduceParams {
+        let mut stages = serde_json::Map::new();
+        for (name, v) in settings {
+            let (stage, name) = name.split_once('.').unwrap();
+            let of = stages
+                .entry(stage)
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .unwrap();
+            of.insert(name.to_owned(), v.clone());
+        }
+        serde_json::from_value(Value::Object(stages)).unwrap()
+    };
+    let (none, set) = (told(&ReduceParams::default()), told(&set));
+    // AUTOBK refuses one of a standard's two columns without the other.
+    let standard = ["autobk.k_std", "autobk.chi_std"].map(str::to_owned);
+    let in_pre = ["autobk.ek0", "autobk.edge_step"].map(str::to_owned);
+    let mut units: Vec<Vec<String>> = vec![standard.to_vec()];
+    let alone = set
+        .keys()
+        .filter(|name| !standard.contains(name) && !in_pre.contains(name));
+    units.extend(alone.map(|name| vec![name.clone()]));
+    for name in units.iter().flatten() {
+        assert_ne!(set[name], none[name], "{name}: give it another value");
+    }
+
+    let mixed = |of_set: &dyn Fn(usize) -> bool| {
+        let mut settings = none.clone();
+        for (i, unit) in units.iter().enumerate() {
+            for name in unit.iter().filter(|_| of_set(i)) {
+                settings.insert(name.clone(), set[name].clone());
+            }
+        }
+        read(&settings)
+    };
+    let mut all = vec![mixed(&|_| false), mixed(&|_| true)];
+    for one in 0..units.len() {
+        all.push(mixed(&|i| i == one));
+        all.push(mixed(&|i| i != one));
+    }
+    // xorshift64: the bits say which settings a group has.
+    let mut bits = 0x9e37_79b9_7f4a_7c15_u64;
+    for _ in 0..60 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        all.push(mixed(&|i| bits >> i & 1 == 1));
+    }
+
+    let groups: Vec<XasGroup> = all
+        .iter()
+        .map(|p| XasGroup {
+            reduced_with: Some(p.clone()),
+            ..XasGroup::default()
+        })
+        .collect();
+    let groups = crate::session::Groups::from(groups);
+    let at = |i| Some((Pick::of(&groups, Some(i)), &groups[i]));
+    let mut lost = BTreeMap::<String, BTreeSet<String>>::new();
+    for before in 0..all.len() {
+        for (i, own) in all.iter().enumerate() {
+            let mut tab = ReductionUi::default();
+            tab.follow_group(at(before));
+            tab.follow_group(at(i));
+            let given = tab.reduce_params();
+            if given != *own {
+                let (given, own) = (told(&given), told(own));
+                for (name, v) in given.iter().filter(|(name, v)| own[*name] != **v) {
+                    let change = format!("{} is {v}", own[name]);
+                    lost.entry(name.clone()).or_default().insert(change);
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// "auto" for the spline kmax runs the spline to the end of each group's own
+/// data, shows the k that is, and stays the group's setting through every run
+/// and beside groups with a kmax set.
+#[test]
+fn a_spline_kmax_on_auto_ends_at_the_end_of_each_groups_data() {
+    use feffit::xasdata::{AthenaProject, ReduceParams};
+    use serde_json::json;
+    type Ui = Harness<'static, XafsViewApp>;
+    let short: Vec<&str> = CU_XMU.lines().collect();
+    let short = short[..short.len() - 40].join("\n");
+    let dir = folder("splineend", &[("a.dat", CU_XMU), ("b.dat", &short)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    let pick = |h: &mut Ui, checked: &[usize], current: usize| {
+        let session = &mut h.state_mut().session;
+        session.selected = checked.iter().copied().collect();
+        session.current = Some(current);
+        settle(h);
+    };
+    pick(&mut h, &[], 0);
+
+    let ends = |h: &Ui| {
+        let groups = &h.state().session.groups;
+        [0, 1].map(|i| groups[i].reduced_with.as_ref().unwrap().autobk.kmax)
+    };
+    let reach = |h: &Ui, i: usize| {
+        let g = &h.state().session.groups[i];
+        feffit::feffdat::etok(g.energy.last().unwrap() - g.e0.unwrap())
+    };
+    let chi_ends = |h: &Ui, i: usize| {
+        *h.state().session.groups[i]
+            .k
+            .as_ref()
+            .unwrap()
+            .last()
+            .unwrap()
+    };
+    let tick = |h: &mut Ui| {
+        h.get_all_by_label("auto").nth(2).unwrap().click();
+        settle(h);
+    };
+    let assert_shows = |h: &Ui, auto: bool, kmax: f64, when: &str| {
+        let toggled = h.get_all_by_label("auto").nth(2).unwrap();
+        let toggled = toggled.accesskit_node().toggled();
+        assert_eq!(toggled, Some(auto.into()), "{when}");
+        let shown = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "spline kmax");
+        assert_eq!(shown.accesskit_node().is_disabled(), auto, "{when}");
+        let shown = field(h, "spline kmax");
+        assert!((shown - kmax).abs() < 0.01, "{when}: {shown}, not {kmax}");
+    };
+    let set = |h: &mut Ui, autobk: serde_json::Value| {
+        let args = serde_json::from_value(json!({ "autobk": autobk })).unwrap();
+        let said = h.state_mut().apply_mcp_params(args).unwrap();
+        h.run();
+        said
+    };
+    assert_eq!(ends(&h), [Some(14.0); 2]);
+    assert_shows(&h, false, 14.0, "at the start");
+    let reaches = [reach(&h, 0), reach(&h, 1)];
+    assert!(
+        reaches[0] > reaches[1] + 1.0 && reaches[1] > 14.0,
+        "{reaches:?}"
+    );
+
+    tick(&mut h);
+    assert_eq!(ends(&h), [None, Some(14.0)], "the live preview");
+    assert_shows(&h, true, reaches[0], "the live preview");
+    assert!((chi_ends(&h, 0) - reaches[0]).abs() <= 0.05);
+    pick(&mut h, &[], 1);
+    assert_shows(&h, false, 14.0, "a group with a kmax");
+    pick(&mut h, &[], 0);
+    assert_shows(&h, true, reaches[0], "the first group again");
+
+    let own = h.state().session.groups[0].reduced_with.clone();
+    h.get_by_label("Autobk Start").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.groups[0].reduced_with, own);
+
+    pick(&mut h, &[0, 1], 0);
+    h.get_by_label("Multiple AUTOBK").click();
+    settle(&mut h);
+    assert_eq!(ends(&h), [None; 2], "Multiple AUTOBK");
+    for (i, reach) in reaches.into_iter().enumerate() {
+        pick(&mut h, &[], i);
+        assert_shows(&h, true, reach, "Multiple AUTOBK");
+        assert!((chi_ends(&h, i) - reach).abs() <= 0.05);
+    }
+
+    let groups: Vec<_> = h.state().session.groups.iter().cloned().collect();
+    let saved = AthenaProject::from_groups(&groups, &ReduceParams::default(), "test").project;
+    for (record, reach) in saved.records.iter().zip(reaches) {
+        assert_eq!(record.arg_f64("bkg_spl2"), Some(reach));
+    }
+
+    let chi = h.state().session.groups[1].chi.clone();
+    tick(&mut h);
+    assert_shows(&h, false, reaches[1], "auto taken off");
+    assert_eq!(ends(&h), [None, Some(reaches[1])]);
+    assert_eq!(h.state().session.groups[1].chi, chi);
+
+    let said = set(&mut h, json!({"spline_kmax_auto": true}));
+    assert!(said.contains("spline_kmax_auto=true"), "{said}");
+    assert_shows(&h, true, reaches[1], "set over MCP");
+    pick(&mut h, &[], 0);
+    set(&mut h, json!({"spline_kmax_auto": false}));
+    assert_shows(&h, false, reaches[0], "taken off over MCP");
+    set(&mut h, json!({"spline_kmax_auto": true}));
+    let said = set(&mut h, json!({"spline_kmax": 12}));
+    assert!(said.contains("spline_kmax=12"), "{said}");
+    assert_shows(&h, false, 12.0, "a kmax set over MCP");
+    assert_eq!(ends(&h), [None, Some(reaches[1])], "nothing ran");
+    pick(&mut h, &[], 1);
+    assert_shows(&h, false, 12.0, "a setting no group was reduced with yet");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Of a group with some of its ranges set, the tab leaves the others to the
+/// reduction until one of the fields is changed: then all are as shown.
+#[test]
+fn a_range_typed_sets_the_others_as_the_fields_show_them() {
+    let dir = folder("somesets", &[("a.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    settle(&mut h);
+    let mut p = h.state().session.groups[0].reduced_with.clone().unwrap();
+    p.pre.norm1 = Some(120.0);
+    let again = |g: &mut _| crate::reduce_ui::reduce(g, &p).unwrap();
+    h.state_mut().session.reduce(0, again).unwrap();
+    settle(&mut h);
+    let made = |h: &Harness<'static, XafsViewApp>| {
+        let g = &h.state().session.groups[0];
+        let ranges = [g.pre1, g.pre2, g.norm1, g.norm2].map(Option::unwrap);
+        (ranges, g.nnorm, g.reduced_with.clone().unwrap().pre)
+    };
+    let (found, order, _) = made(&h);
+    type_in(&mut h, "Rbkg", "1.1");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(made(&h), (found, order, p.pre), "another field");
+    type_in(&mut h, "Pre2", "-45");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let pre = made(&h).2;
+    let set = [pre.pre1, pre.pre2, pre.norm1, pre.norm2].map(Option::unwrap);
+    assert_eq!(
+        (set, pre.nnorm),
+        ([found[0], -45.0, found[2], found[3]], order)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A group of an Athena project shows its own settings when it is picked,
@@ -24085,7 +24395,7 @@ impl ToolBench {
                 json!({"autobk": {
                     "e0": 8979, "edge_step": 1, "rbkg": 1, "kweight": 2, "kmin": 3, "kmax": 12,
                     "dk": 1, "rmin": 1, "rmax": 3, "dr": 0.1, "spline_kmin": 0,
-                    "spline_kmax": 14, "spline_dk": 0, "spline_kweight": 2, "nclamp": 5,
+                    "spline_kmax": 13, "spline_dk": 0, "spline_kweight": 2, "nclamp": 5,
                     "pre1": -150, "pre2": -30, "norm1": 100, "norm2": 800, "nnorm": 3,
                 }}),
             ),
@@ -25090,6 +25400,7 @@ const FOUND: &[(&str, &[&str], &str)] = &[
 const STARTS: &[(&str, &[&str])] = &[
     ("autobk.e0_auto", &["Autobk eV"]),
     ("autobk.edge_step_auto", &["Autobk step"]),
+    ("autobk.spline_kmax_auto", &["Autobk spline kmax"]),
     (
         "autobk.pre_norm_auto",
         &[

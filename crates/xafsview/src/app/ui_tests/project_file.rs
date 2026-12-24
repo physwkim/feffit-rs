@@ -271,20 +271,30 @@ fn the_autobk_tab_opens_with_the_settings_of_the_current_group() {
             ("load_data", json!({"paths": [dir.join("cu.003")]})),
             ("select_groups", json!({"indices": [1]})),
             ("theory", json!({"clear": true})),
-            ("set_params", json!({"autobk": {"rbkg": 1.3}})),
+            (
+                "set_params",
+                json!({"autobk": {"rbkg": 1.3, "spline_kmax_auto": true}}),
+            ),
             ("run_autobk", json!({})),
         ] {
             program.bench.call(tool, &args).unwrap();
         }
         let not_reduced = ReductionUi::default().reduce_params();
         let mut other = Program::started(Folders::default());
-        for (current, standard, rbkg) in [(0, Some(4), 1.0), (1, None, 1.3), (3, None, 1.0)] {
+        for (current, standard, rbkg, end) in [
+            (0, Some(4), 1.0, Some(14.0)),
+            (1, None, 1.3, None),
+            (3, None, 1.0, Some(14.0)),
+        ] {
             let current = json!({"indices": [current]});
             program.bench.call("select_groups", &current).unwrap();
             let root = program.file();
             for (tool, args) in [
                 ("theory", json!({"path": dir.join("theory.chi")})),
-                ("set_params", json!({"autobk": {"rbkg": 0.7}})),
+                (
+                    "set_params",
+                    json!({"autobk": {"rbkg": 0.7, "spline_kmax": 9}}),
+                ),
             ] {
                 program.bench.call(tool, &args).unwrap();
             }
@@ -295,7 +305,8 @@ fn the_autobk_tab_opens_with_the_settings_of_the_current_group() {
             let app = other.app();
             let fields = app.reduction.reduce_params();
             let points = fields.autobk.k_std.as_ref().map(Vec::len);
-            assert_eq!((points, fields.autobk.rbkg), (standard, rbkg), "{current}");
+            let shown = (points, fields.autobk.rbkg, fields.autobk.kmax);
+            assert_eq!(shown, (standard, rbkg, end), "{current}");
             let own = app.session.current_group().unwrap().reduced_with.as_ref();
             let own = own.unwrap_or(&not_reduced);
             assert_eq!(*own, fields, "{current}");
