@@ -26499,6 +26499,46 @@ fn a_deletion_takes_only_what_it_deleted_from_the_plot() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A deletion asked about or told of when its window was closed is not on the
+/// screen when that window is opened again.
+#[test]
+fn a_deletion_is_over_when_its_window_is_closed() {
+    const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    let files = [("ak.chi", CHI), ("bk.chi", CHI), ("a.dat", CU_XMU)];
+    let dir = folder("deleteover", &files);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "k.chi"}));
+    let show =
+        |h: &mut Harness<'static, XafsViewApp>, window: &str, open: bool| match (window, open) {
+            ("picker", true) => press_last(h, &["ADD or DEL Data Files…"]),
+            ("picker", false) => press_last(h, &["OK"]),
+            _ => {
+                let ctx = h.ctx.clone();
+                h.state_mut().mcp_window(window, open, &ctx).unwrap();
+                h.run();
+            }
+        };
+    let question = "Permanently delete 1 file(s) from disk? This cannot be undone.";
+    let report = "1 file(s) could not be deleted:";
+    for (window, file) in [("picker", "ak.chi"), ("open_data", "a.dat")] {
+        for told in [question, report] {
+            show(&mut h, window, true);
+            press_last(&mut h, &[file, "Delete"]);
+            if told == report {
+                std::fs::remove_file(dir.join(file)).unwrap();
+                press_last(&mut h, &["Delete"]);
+            }
+            h.get_by_label(told);
+            show(&mut h, window, false);
+            show(&mut h, window, true);
+            assert!(h.query_by_label(told).is_none(), "{window}: {told}");
+            show(&mut h, window, false);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A picked scan that had gone before others were deleted is still named when
 /// the rest are imported.
 #[test]

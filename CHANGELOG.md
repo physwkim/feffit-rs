@@ -864,6 +864,9 @@ versioned independently.
   "average" keeps its name in the legend; the sent fit or the average is
   numbered beside it. The peak list and the highlight went by the name
   the legend had given to the other curve.
+- An unanswered question about deleting files goes with its window. It
+  came back at the next opening of the picker or Open data, over another
+  selection.
 
 ## [0.4.1] - 2026-12-17
 

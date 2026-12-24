@@ -101,11 +101,14 @@ impl<T: Clone> FileBrowser<T> {
         !self.staged.is_empty()
     }
 
-    /// Replace the staged selection (e.g. seeding it with what is already loaded).
+    /// Start another selection from `staged` (e.g. what is already loaded): no
+    /// row is marked, and what was asked or told of a deletion is over.
     pub fn set_staged(&mut self, staged: Vec<(PathBuf, T)>) {
         self.staged = staged;
         self.avail_hi.clear();
         self.sel_hi.clear();
+        self.pending_delete.clear();
+        self.delete_errors.clear();
     }
 
     /// Sub-folders of the browsed folder, sorted by name (the nav chips).
