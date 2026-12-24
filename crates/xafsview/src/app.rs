@@ -4839,17 +4839,24 @@ impl XafsViewApp {
                 unresolved.join(", ")
             )
         };
+        let told = if inp.told.is_empty() {
+            ""
+        } else {
+            " Not every line is read as it stands (see the log)."
+        };
         let outcome = if missing.is_empty() {
             Ok(format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{differing}{unresolved}"
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{told}{differing}{unresolved}"
             ))
         } else {
             Err(format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({} file(s) not loaded).{differing}{unresolved}",
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({} file(s) not loaded).{told}{differing}{unresolved}",
                 missing.len()
             ))
         };
-        self.status.report(outcome, missing)
+        let told = inp.told.into_iter().map(LogEntry::info);
+        self.status
+            .report(outcome, missing.into_iter().chain(told).collect())
     }
 
     /// The files of a `feffit.inp`'s `paths`: where it names them from its own

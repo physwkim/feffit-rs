@@ -562,18 +562,126 @@ pub struct InpPath {
     pub fourth: Option<String>,
 }
 
-/// The parameters a `feffit.inp` gives a path, by the word of their line.
-const PATH_PARAMS: [(&str, PathParam); 8] = [
-    ("degen", |p| &mut p.degen),
-    ("s02", |p| &mut p.s02),
-    ("e0", |p| &mut p.e0),
-    ("ei", |p| &mut p.ei),
-    ("delr", |p| &mut p.deltar),
-    ("sigma2", |p| &mut p.sigma2),
-    ("third", |p| &mut p.third),
-    ("fourth", |p| &mut p.fourth),
+/// What a word of a `feffit.inp` says.
+enum Word {
+    /// A variable: its name and its value follow.
+    Variable { guess: bool },
+    /// The number of a path and its file follow.
+    File,
+    /// The number of a path and its value of this parameter follow.
+    Param(fn(&mut InpPath) -> &mut Option<String>),
+    /// A number follows.
+    Number(fn(&mut FeffitInp) -> &mut Option<f64>),
+    /// A value follows; what is to be told of it, if anything.
+    Setting(fn(&mut FeffitInp, &str) -> Result<(), String>),
+    /// Yes, where no yes or no follows.
+    Flag(fn(&mut FeffitInp, bool) -> Result<(), String>),
+    /// The name of a file follows, blanks and all, which the tab does not use.
+    Name,
+    /// A value follows that no fit depends on.
+    Idle,
+    /// Text to the end of the line.
+    Text,
+    /// Nothing after it is read.
+    End,
+}
+
+/// The words of a `feffit.inp`, those of one meaning together: what Demeter's
+/// `Fit/Feffit.pm` takes from FEFFIT's `fitinp.f`, with `degen` and `iwindo`,
+/// which XAFSView writes.
+const WORDS: &[(&str, Word)] = &[
+    ("guess", Word::Variable { guess: true }),
+    ("set", Word::Variable { guess: false }),
+    ("path file feff", Word::File),
+    ("degen", Word::Param(|p| &mut p.degen)),
+    ("s02 so2 amp", Word::Param(|p| &mut p.s02)),
+    ("e0 esh ee e0s", Word::Param(|p| &mut p.e0)),
+    ("ei", Word::Param(|p| &mut p.ei)),
+    ("delr deltar", Word::Param(|p| &mut p.deltar)),
+    ("sigma2 ss2", Word::Param(|p| &mut p.sigma2)),
+    ("third 3rd cubic", Word::Param(|p| &mut p.third)),
+    ("fourth 4th quartic", Word::Param(|p| &mut p.fourth)),
+    ("kmin", Word::Number(|i| &mut i.kmin)),
+    ("kmax", Word::Number(|i| &mut i.kmax)),
+    ("dk dk1 dk2 dq dq1 dq2", Word::Number(|i| &mut i.dk)),
+    ("rmin", Word::Number(|i| &mut i.rmin)),
+    ("rmax", Word::Number(|i| &mut i.rmax)),
+    ("dr dr1 dr2", Word::Number(|i| &mut i.dr)),
+    ("kweight kw", Word::Setting(FeffitInp::set_kweight)),
+    (
+        "iwindo",
+        Word::Setting(|i, v| put(&mut i.iwindo, number(v)?)),
+    ),
+    ("fit_space", Word::Setting(FeffitInp::set_fit_space)),
+    ("kspfit", Word::Flag(|i, on| i.fit_in(FitSpace::K, on))),
+    ("rspfit", Word::Flag(|i, on| i.fit_in(FitSpace::R, on))),
+    ("qspfit", Word::Flag(|i, on| i.fit_in(FitSpace::Q, on))),
+    ("nofit", Word::Flag(|i, on| put(&mut i.nofit, on))),
+    ("nodegen", Word::Flag(|i, on| put(&mut i.nodegen, on))),
+    ("data out output bkgfile", Word::Name),
+    (
+        "form format formin formout rspout kspout qspout",
+        Word::Idle,
+    ),
+    ("allout prmout pcout kfull fullk nerstp mftwrt", Word::Idle),
+    ("mftfit mdocxx comment asccmt all noout norun", Word::Idle),
+    ("cormin rlast", Word::Idle),
+    ("title id", Word::Text),
+    ("end quit", Word::End),
 ];
-type PathParam = fn(&mut InpPath) -> &mut Option<String>;
+
+fn word_of(name: &str) -> Option<&'static Word> {
+    let is = |(words, _): &&(&str, _)| words.split(' ').any(|w| w.eq_ignore_ascii_case(name));
+    WORDS.iter().find(is).map(|(_, word)| word)
+}
+
+fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+    let none = |_| format!("is not read, as \"{}\" is no number", one_line(text));
+    text.parse().map_err(none)
+}
+
+/// Puts `value` in the one place the tab has for it.
+fn put<T: PartialEq + std::fmt::Display>(place: &mut Option<T>, value: T) -> Result<(), String> {
+    let told = match place {
+        Some(before) if *before != value => Err(format!("= {value} takes the place of {before}")),
+        _ => Ok(()),
+    };
+    *place = Some(value);
+    told
+}
+
+/// The first word of `line`, whether a `=` is after it, and the text that
+/// follows: blanks, `=` and `,` stand between words.
+fn next_word(line: &str) -> (&str, bool, &str) {
+    let apart = |c: char| c.is_whitespace() || c == '=' || c == ',';
+    let (word, rest) = line.split_at(line.find(apart).unwrap_or(line.len()));
+    let next = rest.trim_start_matches(apart);
+    (word, rest[..rest.len() - next.len()].contains('='), next)
+}
+
+/// `expr` with its names spelled as `defined` spells them, and those it does
+/// not have in lower case, as the names of the tab's own symbols are: FEFFIT
+/// does not tell `Amp` from `amp`. Its blanks become one each.
+fn respell(expr: &str, defined: &[String]) -> String {
+    let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let mut out = String::new();
+    let mut rest = expr.as_str();
+    while let Some(c) = rest.chars().next() {
+        let end = rest.find(|c| !in_name(c)).unwrap_or(rest.len());
+        let (name, after) = rest.split_at(end.max(c.len_utf8()));
+        let same = |d: &&String| d.to_lowercase() == name.to_lowercase();
+        if c.is_ascii_digit() || c == '.' || defined.iter().any(|d| d == name) {
+            out.push_str(name);
+        } else if let Some(d) = defined.iter().find(same) {
+            out.push_str(d);
+        } else {
+            out.push_str(&name.to_lowercase());
+        }
+        rest = after;
+    }
+    out
+}
 
 /// A parsed UWXAFS `feffit.inp` (the subset XAFSView writes): FT-window
 /// parameters, the fit/no-fit flag, user functions, variables, and path
@@ -590,129 +698,175 @@ pub struct FeffitInp {
     pub kweight: Option<i32>,
     pub iwindo: Option<i32>,
     pub nofit: Option<bool>,
+    fitspace: Option<FitSpace>,
+    /// `N` is 1 for every path without a `degen` line.
+    nodegen: Option<bool>,
     pub user_funcs: String,
     pub vars: Vec<InpVar>,
     pub paths: Vec<InpPath>,
     /// Why [`FeffitUi::apply_inp`] refuses it: a line that numbers a path as
     /// none can be, or that gives path 0 a file.
     pub refused: Option<String>,
+    /// What the tab holds otherwise than the file, a sentence for each line.
+    pub told: Vec<String>,
+}
+
+impl FeffitInp {
+    fn refuse(&mut self, problem: &str, line: &str) {
+        let line = one_line(line);
+        (self.refused).get_or_insert(format!("{problem}, and it has the line \"{line}\""));
+    }
+
+    fn fit_in(&mut self, space: FitSpace, on: bool) -> Result<(), String> {
+        if on {
+            self.fitspace = Some(space);
+        }
+        Ok(())
+    }
+
+    fn set_fit_space(&mut self, text: &str) -> Result<(), String> {
+        self.fitspace = Some(match text.to_ascii_lowercase().as_str() {
+            "k" => FitSpace::K,
+            "r" => FitSpace::R,
+            "q" => FitSpace::Q,
+            _ => return Err("is not read, as it is none of k, r and q".to_owned()),
+        });
+        Ok(())
+    }
+
+    fn set_kweight(&mut self, text: &str) -> Result<(), String> {
+        let w: f64 = number(text)?;
+        put(&mut self.kweight, number(&w.trunc().to_string())?)?;
+        if w.fract() != 0.0 {
+            return Err(format!("is read as {}, a whole number", w.trunc()));
+        }
+        Ok(())
+    }
+
+    /// Reads a line of words that each have a value or say yes; what is to be
+    /// told of it.
+    fn read_settings(&mut self, line: &str) -> Vec<String> {
+        let mut told = Vec::new();
+        let mut in_name = false;
+        let mut rest = line;
+        while !rest.is_empty() {
+            let (name, equals, after) = next_word(rest);
+            let (value, _, beyond) = next_word(after);
+            let word = word_of(name);
+            in_name &= !equals;
+            let has_value = equals || word_of(value).is_none();
+            rest = if has_value { beyond } else { after };
+            let read = match word {
+                Some(Word::Number(place)) => number(value).and_then(|n| put(place(self), n)),
+                Some(Word::Setting(set)) => set(self, value),
+                Some(Word::Flag(set)) => match value.to_ascii_lowercase().as_str() {
+                    "true" | "t" | "yes" | "y" | "1" => set(self, true),
+                    "false" | "f" | "no" | "n" | "0" => set(self, false),
+                    _ if equals => Err("is not read, as it is neither yes nor no".to_owned()),
+                    _ => {
+                        rest = after;
+                        set(self, true)
+                    }
+                },
+                Some(Word::Name) => {
+                    in_name = true;
+                    continue;
+                }
+                Some(Word::Text) if !in_name => break,
+                _ => continue,
+            };
+            match read {
+                Err(_) if in_name && value.parse::<f64>().is_err() => rest = after,
+                Err(problem) => told.push(format!("{name} {problem}")),
+                Ok(()) => in_name = false,
+            }
+        }
+        told
+    }
 }
 
 /// Parse a UWXAFS `feffit.inp` into a [`FeffitInp`]. A line whose first
-/// non-blank character is `%` is disabled (commented out) — except the `%set`
-/// user-function directive — and a trailing `%`, `!` or `#` comment is
-/// stripped from active lines. Lines are classified by their first token: `set`/`guess`
-/// variables, `path` and the [`PATH_PARAMS`] of the path whose number follows,
-/// `Nofit`, and the `kmin = … rmax = …` window-parameter pairs. Path 0 is none:
-/// its parameters are those of every path without one of its own.
+/// non-blank character is `%` or `*` is disabled (commented out) — except the
+/// `%set` user-function directive — and a trailing `%`, `!` or `#` comment is
+/// stripped from active lines. The first of the [`WORDS`] on a line says what
+/// the line gives. Path 0 is none: its parameters are those of every path
+/// without one of its own.
 pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     use std::collections::BTreeMap;
 
     let mut inp = FeffitInp::default();
     let mut paths: BTreeMap<PathNumber, InpPath> = BTreeMap::new();
+    let every = PathNumber::default();
 
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
         // `%set NAME = EXPR` is an active user-function directive.
         if set_directive_body(line).is_some() {
             inp.user_funcs.push_str(line);
             inp.user_funcs.push('\n');
             continue;
         }
-        // Any other leading `%` (including `%%`) is a comment.
-        if line.starts_with('%') {
+        if line.starts_with(['%', '*']) {
             continue;
         }
-        // Strip a trailing comment, then normalise `=` spacing.
         let active = before_comment(line.split('%').next().unwrap_or(line)).trim();
-        if active.is_empty() {
-            continue;
-        }
-        let spaced = active.replace('=', " = ");
-        let tok: Vec<&str> = spaced.split_whitespace().collect();
-        if tok.is_empty() {
-            continue;
-        }
-        let key = tok[0].to_ascii_lowercase();
-        let mut numbered = || match PathNumber::parse(tok[1])? {
-            Ok(number) => Some(number),
-            Err(problem) => {
-                let line = one_line(active);
-                (inp.refused).get_or_insert(format!("{problem}, and it has the line \"{line}\""));
-                None
-            }
-        };
-        let param = PATH_PARAMS.iter().find(|(word, _)| *word == key);
-        match key.as_str() {
-            "set" | "guess" if tok.len() >= 4 && tok[2] == "=" => {
-                inp.vars.push(InpVar {
-                    name: tok[1].to_owned(),
-                    guess: key == "guess",
-                    value: tok[3..].join(" "),
-                });
-            }
-            "nofit" if tok.len() >= 3 && tok[1] == "=" => {
-                inp.nofit = Some(tok[2].eq_ignore_ascii_case("true"));
-            }
-            "path" if tok.len() >= 3 => {
-                if let Some(n) = numbered() {
-                    let p = paths.entry(n).or_default();
-                    p.number = n;
-                    p.file = tok[2..].join(" ");
-                }
-            }
-            _ if param.is_some() && tok.len() >= 3 => {
-                if let Some((n, (_, param))) = numbered().zip(param) {
-                    let p = paths.entry(n).or_default();
-                    p.number = n;
-                    *param(p) = Some(tok[2..].join(" "));
-                }
-            }
-            // Otherwise scan for `key = value` window-parameter pairs.
-            _ => {
-                let mut i = 0;
-                while i + 2 < tok.len() {
-                    if tok[i + 1] == "=" {
-                        let k = tok[i].to_ascii_lowercase();
-                        let val = tok[i + 2];
-                        match k.as_str() {
-                            "kmin" => inp.kmin = val.parse().ok(),
-                            "kmax" => inp.kmax = val.parse().ok(),
-                            "dk" => inp.dk = val.parse().ok(),
-                            "rmin" => inp.rmin = val.parse().ok(),
-                            "rmax" => inp.rmax = val.parse().ok(),
-                            "dr" => inp.dr = val.parse().ok(),
-                            "kweight" => inp.kweight = val.parse().ok(),
-                            "iwindo" => inp.iwindo = val.parse().ok(),
-                            _ => {}
-                        }
-                        i += 3;
-                    } else {
-                        i += 1;
+        let (word, _, rest) = next_word(active);
+        let (name, _, value) = next_word(rest);
+        let word = word_of(word);
+        match word {
+            Some(&Word::Variable { guess }) if !value.is_empty() => inp.vars.push(InpVar {
+                name: name.to_owned(),
+                guess,
+                value: value.to_owned(),
+            }),
+            Some(Word::File | Word::Param(_)) if !value.is_empty() => {
+                match (word, PathNumber::parse(name)) {
+                    (_, None) => {}
+                    (_, Some(Err(problem))) => inp.refuse(&problem, active),
+                    (Some(Word::Param(param)), Some(Ok(number))) => {
+                        *param(paths.entry(number).or_default()) = Some(value.to_owned());
                     }
+                    (_, Some(Ok(number))) if number == every => {
+                        inp.refuse("path 0 stands for every path", active);
+                    }
+                    (_, Some(Ok(number))) => {
+                        paths.entry(number).or_default().file = value.to_owned();
+                    }
+                }
+            }
+            // XAFSView writes one before the variables and paths.
+            Some(Word::End) if !(inp.vars.is_empty() && paths.is_empty()) => break,
+            _ => {
+                let told = inp.read_settings(active);
+                if !told.is_empty() {
+                    let line = one_line(active);
+                    inp.told
+                        .push(format!("The line \"{line}\": {}.", told.join("; ")));
                 }
             }
         }
     }
 
-    let mut every = paths.remove(&PathNumber::default()).unwrap_or_default();
-    if !every.file.is_empty() {
-        let line = one_line(&format!("path 0 {}", every.file));
-        (inp.refused).get_or_insert(format!(
-            "path 0 stands for every path, and it has the line \"{line}\""
-        ));
+    let mut every = paths.remove(&every).unwrap_or_default();
+    if inp.nodegen == Some(true) {
+        every.degen.get_or_insert("1".to_owned());
     }
-    inp.paths = paths.into_values().collect();
-    for path in &mut inp.paths {
-        for (_, param) in PATH_PARAMS {
-            let own = param(path);
-            if own.is_none() {
-                own.clone_from(param(&mut every));
+    let mut defined: Vec<String> = inp.vars.iter().map(|v| v.name.clone()).collect();
+    defined.extend(parse_user_funcs(&inp.user_funcs).into_iter().map(|f| f.0));
+    for var in &mut inp.vars {
+        var.value = respell(&var.value, &defined);
+    }
+    for (number, mut path) in paths {
+        path.number = number;
+        for (_, word) in WORDS {
+            if let Word::Param(param) = word {
+                let value = param(&mut path)
+                    .take()
+                    .or_else(|| param(&mut every).clone());
+                *param(&mut path) = value.map(|v| respell(&v, &defined));
             }
         }
+        inp.paths.push(path);
     }
     inp
 }
@@ -1916,6 +2070,9 @@ impl FeffitUi {
         if inp.iwindo == Some(1) {
             self.ft.kwindow = Window::Hanning;
             self.ft.rwindow = Window::Hanning;
+        }
+        if let Some(space) = inp.fitspace {
+            self.ft.fitspace = space;
         }
         if let Some(nofit) = inp.nofit {
             self.fit_mode = if nofit { FitMode::NoFit } else { FitMode::Fit };
