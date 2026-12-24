@@ -1,12 +1,12 @@
 //! The whole session in a project file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::super::project::{Project, Saved};
-use super::super::unsaved::digest;
+use super::super::unsaved::{LOOKED_AT, digest};
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
 use crate::project::Part as _;
@@ -45,6 +45,9 @@ impl Program {
         let lcf = json!({"target": "cu_001", "standards": ["cu_000", "cu_002"], "series": true});
         let step = json!([{"shape": "atan"}]);
         let peak = json!({"groups": ["cu_000", "cu_001"], "lineshapes": step});
+        let highlight = json!({
+            "window": "plot_data", "action": "legend_click", "label": "cu_000",
+        });
         for (tool, args) in [
             ("theory", json!({"path": theory})),
             ("run_multi_autobk", json!({})),
@@ -57,7 +60,9 @@ impl Program {
                 json!({"graph_item": "r.chi", "action": "add_groups"}),
             ),
             ("plot_data", json!({"action": "send_fit", "stack": 0.5})),
+            ("graph", highlight),
             ("feffit_batch", json!({"action": "run_all", "path_to": 1})),
+            ("insitu_map", json!({"scan": 1, "x": 9000})),
             ("wavelet", json!({"rmin": 0.5, "rmax": 4})),
             ("mback", json!({"spectrum": "cu_001"})),
             ("lcf", lcf),
@@ -69,6 +74,7 @@ impl Program {
             ("set_tab", json!({"tab": "Autobk"})),
         ] {
             bench.call(tool, &args).unwrap();
+            bench.h.step();
         }
         bench.set_windows(false);
         let app = bench.h.state_mut();
@@ -685,22 +691,28 @@ fn whatever_differs_in_a_project_makes_it_another() {
 
         let mut found = Vec::new();
         places(&root, "", &mut found);
+        let mut nowhere = LOOKED_AT.to_vec();
+        nowhere.retain(|place| !found.iter().any(|there| there == place));
+        assert_eq!(nowhere, Vec::<&str>::new());
         let mut wrong = Vec::new();
         for place in &found {
             let before = member(&mut root, place).clone();
-            // Of the group it is in alone, for there are thousands of them.
-            let parent = place.rsplit_once('/').map(|(parent, _)| parent.to_owned());
-            let around = |root: &mut Group| match &parent {
-                Some(parent) => match member(root, parent) {
+            let looked_at = LOOKED_AT.iter().any(|of| is_within(place, of));
+            // Of the group it is in alone, for there are thousands of them, but
+            // where that has something that does not count.
+            let parent = place.rsplit_once('/').map(|(parent, _)| parent);
+            let parent = parent.filter(|parent| !LOOKED_AT.iter().any(|of| is_within(of, parent)));
+            let around = |root: &mut Group| match parent {
+                Some(parent) if !looked_at => match member(root, parent) {
                     Member::Group(group) => digest(group),
                     _ => unreachable!(),
                 },
-                None => digest(root),
+                _ => digest(root),
             };
             let as_it_was = around(&mut root);
             for (what, other) in others(&before) {
                 *member(&mut root, place) = other;
-                if around(&mut root) == as_it_was {
+                if (around(&mut root) == as_it_was) != looked_at {
                     wrong.push(format!("{place}: {what}"));
                 }
             }
@@ -708,6 +720,103 @@ fn whatever_differs_in_a_project_makes_it_another() {
         }
         assert_eq!(wrong, Vec::<String>::new());
         assert_eq!(digest(&root), whole);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// The places where `a` and `b`, two groups that are at `at`, differ.
+fn differing(a: &Group, b: &Group, at: &str, found: &mut BTreeSet<String>) {
+    let names: BTreeSet<_> = a.members.keys().chain(b.members.keys()).collect();
+    for name in names {
+        let place = format!("{at}{name}");
+        match (a.members.get(name), b.members.get(name)) {
+            (Some(Member::Group(a)), Some(Member::Group(b))) => {
+                differing(a, b, &format!("{place}/"), found);
+            }
+            // A NaN is the same as another.
+            (a, b) if a != b && format!("{a:?}") != format!("{b:?}") => _ = found.insert(place),
+            _ => {}
+        }
+    }
+}
+
+fn is_within(place: &str, of: &str) -> bool {
+    let rest = place.strip_prefix(of);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+#[test]
+fn what_is_only_looked_at_is_no_work() {
+    with_room(|| {
+        let mut program = Program::full("projectlooked");
+        let root = program.file();
+        program.open(&root);
+        let as_opened = program.bench.h.state_mut().state();
+        for (tab, window) in DRAWN {
+            program.picture(tab, window);
+            let shown = program.bench.h.state_mut().state();
+            assert!(shown == as_opened, "{} {window:?}", tab.label());
+        }
+
+        let highlight = json!({
+            "window": "plot_data", "action": "legend_click", "label": "cu_001",
+        });
+        let mut seen = BTreeSet::new();
+        let mut before = program.file();
+        let mut look = |program: &mut Program, what: &str| {
+            let now = program.file();
+            let mut changed = BTreeSet::new();
+            differing(&before, &now, "", &mut changed);
+            assert!(!changed.is_empty(), "{what}");
+            assert!(
+                program.bench.h.state_mut().state() == as_opened,
+                "{what}: {changed:?}"
+            );
+            seen.extend(changed);
+            before = now;
+        };
+        for (tool, args) in [
+            ("data", json!({"current": 2})),
+            ("data", json!({"check": "none"})),
+            ("feffit_graph", json!({"space": "k"})),
+            ("feffit_graph", json!({"part": "im"})),
+            ("feffit_graph", json!({"show_range": true})),
+            ("feffit_graph", json!({"show_all_fits": false})),
+            ("feffit_batch", json!({"show_all_fits": false})),
+            ("insitu_map", json!({"scan": 2, "x": 9000})),
+            ("plot_data", json!({"view": "3D lines"})),
+            ("plot_data", json!({"view": "2D", "show_fit": false})),
+            ("graph", highlight.clone()),
+            // None again, which the project lists among what is not set.
+            ("graph", highlight),
+        ] {
+            program.bench.call(tool, &args).unwrap();
+            program.bench.h.step();
+            look(&mut program, &format!("{tool} {args}"));
+        }
+        for (window, label) in [
+            ("lcf", "fit"),
+            ("peak_fit", "Plot components"),
+            ("peak_fit", "Plot residual"),
+            ("insitu_map", "Time trace"),
+            ("insitu_map", "Marker"),
+            ("insitu_map", "Autoscale"),
+        ] {
+            program.bench.set_windows(false);
+            let h = &mut program.bench.h;
+            *h.state_mut().mcp_window_slot(window).unwrap().0 = true;
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            look(&mut program, &format!("{window} {label}"));
+        }
+        for limit in ["min", "max"] {
+            type_in(&mut program.bench.h, limit, "0.5");
+            look(&mut program, limit);
+        }
+        let mut left = LOOKED_AT.to_vec();
+        left.retain(|place| !seen.iter().any(|seen| is_within(seen, place)));
+        assert_eq!(left, Vec::<&str>::new());
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });
 }
@@ -757,7 +866,8 @@ fn others(member: &Member) -> Vec<(&'static str, Member)> {
         Member::Data(data) => &data.attributes,
         Member::Link(_) => return found,
     };
-    for name in attributes.keys() {
+    // Those of its fields that are not there, which its members tell.
+    for name in attributes.keys().filter(|name| *name != "unset") {
         let mut other = member.clone();
         let (Member::Group(Group { attributes, .. }) | Member::Data(Data { attributes, .. })) =
             &mut other

@@ -62,11 +62,40 @@ impl LetGo {
     }
 }
 
-/// What tells the content of one project file from that of another.
+/// Where a project file has what is only chosen to be looked at: no number of a
+/// result comes from it, so choosing another is no work.
+pub(super) const LOOKED_AT: [&str; 19] = [
+    "project/selection/current",
+    "project/selection/checked",
+    "project/feffit/show_all_fits",
+    "project/feffit/fit/graph",
+    "project/feffit/fit/graph_part",
+    "project/feffit/fit/show_range",
+    "project/feffit_batch/show_all_fits",
+    "project/lcf/view",
+    "project/peak_fit/show_components",
+    "project/peak_fit/show_residual",
+    "project/insitu_map/autoscale",
+    "project/insitu_map/vmin",
+    "project/insitu_map/vmax",
+    "project/insitu_map/marker",
+    "project/insitu_map/profile",
+    "project/insitu_map/result/picked",
+    "project/plot_data/highlighted",
+    "project/plot_data/view",
+    "project/plot_data/fit/shown",
+];
+
+/// What tells the work in one project file from that in another: all of its
+/// content but what is [`LOOKED_AT`].
 pub(super) fn digest(root: &Group) -> u64 {
     fn attributes(all: &Attributes, hasher: &mut DefaultHasher) {
-        all.len().hash(hasher);
         for (name, attribute) in all {
+            // It names the members that are not there, which those there tell.
+            if name == "unset" {
+                continue;
+            }
+            true.hash(hasher);
             name.hash(hasher);
             discriminant(attribute).hash(hasher);
             match attribute {
@@ -75,6 +104,7 @@ pub(super) fn digest(root: &Group) -> u64 {
                 Attribute::Texts(texts) => texts.hash(hasher),
             }
         }
+        false.hash(hasher);
     }
     fn reals(numbers: &[f64], hasher: &mut DefaultHasher) {
         numbers.len().hash(hasher);
@@ -82,14 +112,18 @@ pub(super) fn digest(root: &Group) -> u64 {
             x.to_bits().hash(hasher);
         }
     }
-    fn group(of: &Group, hasher: &mut DefaultHasher) {
+    fn group(of: &Group, at: &str, hasher: &mut DefaultHasher) {
         attributes(&of.attributes, hasher);
-        of.members.len().hash(hasher);
         for (name, member) in &of.members {
+            let place = format!("{at}{name}");
+            if LOOKED_AT.contains(&place.as_str()) {
+                continue;
+            }
+            true.hash(hasher);
             name.hash(hasher);
             discriminant(member).hash(hasher);
             match member {
-                Member::Group(member) => group(member, hasher),
+                Member::Group(member) => group(member, &format!("{place}/"), hasher),
                 Member::Link(link) => link.to_string().hash(hasher),
                 Member::Data(data) => {
                     let Data {
@@ -115,9 +149,10 @@ pub(super) fn digest(root: &Group) -> u64 {
                 }
             }
         }
+        false.hash(hasher);
     }
     let mut hasher = DefaultHasher::new();
-    group(root, &mut hasher);
+    group(root, "", &mut hasher);
     hasher.finish()
 }
 

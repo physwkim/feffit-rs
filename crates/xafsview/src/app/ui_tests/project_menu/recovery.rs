@@ -664,6 +664,47 @@ fn nothing_is_written_where_nothing_was_done() {
     user.over();
 }
 
+#[test]
+fn another_choice_of_what_is_seen_is_no_work_but_is_saved() {
+    with_room(|| {
+        let mut user = User::at_work("reclooked");
+        user.add();
+        user.h.state_mut().session.current = Some(0);
+        user.save_as("a.h5");
+        user.wait();
+        let seen = |user: &User| {
+            let app = user.h.state();
+            let session = &app.session;
+            (session.current, session.checked(), app.feffit_show_all_fits)
+        };
+        let before = seen(&user);
+        user.h.state_mut().session.current = Some(1);
+        user.h.state_mut().feffit_show_all_fits = true;
+        user.h.state_mut().data_window_open = true;
+        user.step();
+        user.step();
+        user.choose("None");
+        user.h.state_mut().data_window_open = false;
+        user.step();
+        let after = (Some(1), vec![], true);
+        assert_eq!(seen(&user), after);
+        assert_ne!(before, after);
+        user.after(130);
+        assert_eq!(files(), Vec::<String>::new());
+
+        user.save();
+        assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
+        user.start_again("a.h5");
+        assert_eq!(seen(&user), after);
+        user.h.state_mut().session.current = Some(0);
+        user.h.state_mut().data_window_open = true;
+        user.step();
+        user.step();
+        user.choose("All");
+        user.leave(None);
+    });
+}
+
 /// Opened, the session has a part that its file is without.
 #[test]
 fn a_file_without_a_part_has_a_recovery_file_only_once_something_is_done() {
