@@ -488,6 +488,7 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
 mod range_cases;
 
 mod athena_save;
+mod feffit_inp;
 mod project_file;
 mod project_menu;
 

@@ -562,6 +562,19 @@ pub struct InpPath {
     pub fourth: Option<String>,
 }
 
+/// The parameters a `feffit.inp` gives a path, by the word of their line.
+const PATH_PARAMS: [(&str, PathParam); 8] = [
+    ("degen", |p| &mut p.degen),
+    ("s02", |p| &mut p.s02),
+    ("e0", |p| &mut p.e0),
+    ("ei", |p| &mut p.ei),
+    ("delr", |p| &mut p.deltar),
+    ("sigma2", |p| &mut p.sigma2),
+    ("third", |p| &mut p.third),
+    ("fourth", |p| &mut p.fourth),
+];
+type PathParam = fn(&mut InpPath) -> &mut Option<String>;
+
 /// A parsed UWXAFS `feffit.inp` (the subset XAFSView writes): FT-window
 /// parameters, the fit/no-fit flag, user functions, variables, and path
 /// entries. Window fields are `Option` so an absent key leaves the current
@@ -581,7 +594,7 @@ pub struct FeffitInp {
     pub vars: Vec<InpVar>,
     pub paths: Vec<InpPath>,
     /// Why [`FeffitUi::apply_inp`] refuses it: a line that numbers a path as
-    /// none can be.
+    /// none can be, or that gives path 0 a file.
     pub refused: Option<String>,
 }
 
@@ -589,8 +602,9 @@ pub struct FeffitInp {
 /// non-blank character is `%` is disabled (commented out) — except the `%set`
 /// user-function directive — and a trailing `%`, `!` or `#` comment is
 /// stripped from active lines. Lines are classified by their first token: `set`/`guess`
-/// variables, `path`/`degen`/`e0`/`delR`/`s02`/`sigma2`/`third`/`fourth`/`ei`
-/// path entries, `Nofit`, and the `kmin = … rmax = …` window-parameter pairs.
+/// variables, `path` and the [`PATH_PARAMS`] of the path whose number follows,
+/// `Nofit`, and the `kmin = … rmax = …` window-parameter pairs. Path 0 is none:
+/// its parameters are those of every path without one of its own.
 pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     use std::collections::BTreeMap;
 
@@ -631,6 +645,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                 None
             }
         };
+        let param = PATH_PARAMS.iter().find(|(word, _)| *word == key);
         match key.as_str() {
             "set" | "guess" if tok.len() >= 4 && tok[2] == "=" => {
                 inp.vars.push(InpVar {
@@ -649,24 +664,11 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                     p.file = tok[2..].join(" ");
                 }
             }
-            "degen" | "e0" | "delr" | "s02" | "sigma2" | "third" | "fourth" | "ei"
-                if tok.len() >= 3 =>
-            {
-                if let Some(n) = numbered() {
-                    let expr = tok[2..].join(" ");
+            _ if param.is_some() && tok.len() >= 3 => {
+                if let Some((n, (_, param))) = numbered().zip(param) {
                     let p = paths.entry(n).or_default();
                     p.number = n;
-                    match key.as_str() {
-                        "degen" => p.degen = Some(expr),
-                        "e0" => p.e0 = Some(expr),
-                        "delr" => p.deltar = Some(expr),
-                        "s02" => p.s02 = Some(expr),
-                        "sigma2" => p.sigma2 = Some(expr),
-                        "third" => p.third = Some(expr),
-                        "fourth" => p.fourth = Some(expr),
-                        "ei" => p.ei = Some(expr),
-                        _ => unreachable!(),
-                    }
+                    *param(p) = Some(tok[2..].join(" "));
                 }
             }
             // Otherwise scan for `key = value` window-parameter pairs.
@@ -696,7 +698,22 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
         }
     }
 
+    let mut every = paths.remove(&PathNumber::default()).unwrap_or_default();
+    if !every.file.is_empty() {
+        let line = one_line(&format!("path 0 {}", every.file));
+        (inp.refused).get_or_insert(format!(
+            "path 0 stands for every path, and it has the line \"{line}\""
+        ));
+    }
     inp.paths = paths.into_values().collect();
+    for path in &mut inp.paths {
+        for (_, param) in PATH_PARAMS {
+            let own = param(path);
+            if own.is_none() {
+                own.clone_from(param(&mut every));
+            }
+        }
+    }
     inp
 }
 
