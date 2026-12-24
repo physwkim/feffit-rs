@@ -32,7 +32,7 @@ use crate::chi_io::{NO_VALUE, one_line};
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
-use crate::plot::{CurveOf, gaps_line, unique_label};
+use crate::plot::{CurveOf, gaps_line};
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface, polyline};
 use crate::session::Groups;
@@ -1431,17 +1431,17 @@ impl PlotDataWindow {
         if !self.same_height {
             return None;
         }
-        let mut left: Vec<&str> = self
+        let mut left: Vec<String> = self
             .loaded
             .curves()
             .filter(|(_, _, y)| same_height_span(y).is_none())
-            .map(|(label, ..)| label)
+            .map(|(label, ..)| label.to_owned())
             .collect();
         if let Some((_, data, model)) = self.drawn_fit(false)
             && same_height_span(&data).is_none()
         {
-            left.push("fit data");
-            left.extend((!model.is_empty()).then_some("fit model"));
+            left.push(self.loaded.beside("fit data"));
+            left.extend((!model.is_empty()).then(|| self.loaded.beside("fit model")));
         }
         (!left.is_empty()).then(|| {
             format!(
@@ -1484,8 +1484,7 @@ impl PlotDataWindow {
             .collect();
 
         let mut drawn: Vec<DrawnCurve> = Vec::new();
-        let mut add = |of, label: &str, x: &[f64], y, color| {
-            let label = unique_label(label.to_owned(), |l| drawn.iter().any(|c| c.label == l));
+        let mut add = |of, label: String, x: &[f64], y, color| {
             let x = x.to_vec();
             drawn.push(DrawnCurve {
                 label,
@@ -1496,10 +1495,10 @@ impl PlotDataWindow {
             });
         };
         if let Some((x, data, model)) = self.drawn_fit(self.same_height) {
-            add(None, "fit data", x, data, FIT_DATA);
+            add(None, self.loaded.beside("fit data"), x, data, FIT_DATA);
             // "Only FT" overlays carry no model curve.
             if !model.is_empty() {
-                add(None, "fit model", x, model, FIT_MODEL);
+                add(None, self.loaded.beside("fit model"), x, model, FIT_MODEL);
             }
         }
         // The average is of the curves before their stacking offsets.
@@ -1514,10 +1513,17 @@ impl PlotDataWindow {
         for (i, (label, x, y)) in loaded.into_iter().enumerate() {
             let of = CurveOf::Trace(label.to_owned());
             let color = palette[(i + FIT_PALETTE_SPAN) % palette.len()];
-            add(Some(of), label, x, stack_offset_y(y, i, stack), color);
+            let y = stack_offset_y(y, i, stack);
+            add(Some(of), label.to_owned(), x, y, color);
         }
         if let Some((x, y)) = average {
-            add(Some(CurveOf::Average), "average", &x, y, fg);
+            add(
+                Some(CurveOf::Average),
+                self.loaded.beside("average"),
+                &x,
+                y,
+                fg,
+            );
         }
         drawn
     }
@@ -2161,6 +2167,12 @@ mod loaded {
         fn taken(&self, label: &str) -> bool {
             self.files.iter().any(|t| t.label == label)
                 || self.groups.iter().any(|t| t.label == label)
+        }
+
+        /// The name of a curve drawn with these, whose own names stay: numbered
+        /// where one of them has it.
+        pub(super) fn beside(&self, name: &str) -> String {
+            unique_label(name.to_owned(), |l| self.taken(l))
         }
 
         pub(super) fn remove_file(&mut self, i: usize) {

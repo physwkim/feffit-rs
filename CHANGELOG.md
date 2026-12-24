@@ -860,6 +860,10 @@ versioned independently.
   the selection there too. OK plotted it again.
 - OK in Plot Data's picker leaves the caught peaks where the same files
   are selected. They were dropped though no curve changed.
+- In Plot Data a file or group named "fit data", "fit model" or
+  "average" keeps its name in the legend; the sent fit or the average is
+  numbered beside it. The peak list and the highlight went by the name
+  the legend had given to the other curve.
 
 ## [0.4.1] - 2026-12-17
 

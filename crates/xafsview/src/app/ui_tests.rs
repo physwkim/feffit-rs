@@ -23542,7 +23542,8 @@ fn a_clicked_curve_is_of_the_group_it_was_drawn_of() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Groups that carry the names Plot Data gives its own curves.
+/// Groups that carry the names Plot Data gives its own curves have them in the
+/// legend as in the peak list, and the window's own are numbered beside them.
 #[test]
 fn a_clicked_legend_row_highlights_its_own_curve() {
     let files = [("average.dat", CU_XMU), ("fit data.dat", &shifted(-2.0))];
@@ -23573,15 +23574,27 @@ fn a_clicked_legend_row_highlights_its_own_curve() {
     };
     let none = h.render().unwrap().into_raw();
     let mut seen = vec![none];
-    for own in ["average", "fit data [2]", "average [2]"] {
+    for own in ["average", "fit data", "average [2]"] {
         let shown = row(&mut h, own);
         assert!(!seen.contains(&shown), "{own}");
         seen.push(shown);
         assert!(row(&mut h, own) == seen[0], "{own}");
     }
-    for sent in ["fit data", "fit model"] {
+    for sent in ["fit data [2]", "fit model"] {
         assert!(row(&mut h, sent) == seen[0], "{sent}");
     }
+
+    peaks_up_to(&mut h, "10");
+    press_last(&mut h, &["Catch peaks (loaded)"]);
+    for own in ["average", "fit data"] {
+        h.get_by_label_contains(&format!("{own}:  x = "));
+    }
+    let level = vec![1.0; x.len()];
+    let item = crate::plot_files::GraphItem::FitK;
+    let plot = &mut h.state_mut().plot_data;
+    plot.set_fit_overlay("sent".to_owned(), item, x, level.clone(), level, 2);
+    click(&mut h, "Same height");
+    h.get_by_label("Left unscaled, with no height to scale by: fit data [2], fit model");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
