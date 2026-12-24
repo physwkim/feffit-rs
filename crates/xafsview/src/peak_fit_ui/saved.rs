@@ -81,7 +81,7 @@ impl Stored for Remarks {
             failures: _,
         } = self;
         let mut group = Group::of_class("NXcollection");
-        warnings.put("warnings", None, &mut group)?;
+        warnings.put("warnings", &[], &mut group)?;
         Ok(group.into())
     }
 

@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use feffit::project::{
-    Field, Group, Member, PlaceInList, ProjectError, Stored, put_groups, record, take_groups,
+    Field, Group, Member, PlaceInList, ProjectError, Stored, Tag, put_groups, record, take_groups,
 };
 use feffit::xasdata::Folders;
 
@@ -45,8 +45,8 @@ impl<T> Kept<T> {
 }
 
 impl<T: Stored> Field for Kept<T> {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
-        self.0.put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
@@ -58,8 +58,8 @@ impl<T: Field> Stored for Holding<T> {
     fn store(&self) -> Result<Member, ProjectError> {
         let Holding { value, of } = self;
         let mut group = Group::of_class("NXcollection");
-        value.put("value", None, &mut group)?;
-        Stamps(of.clone()).put("stamps", None, &mut group)?;
+        value.put("value", &[], &mut group)?;
+        Stamps(of.clone()).put("stamps", &[], &mut group)?;
         Ok(group.into())
     }
 
@@ -74,8 +74,8 @@ impl<T: Field> Stored for Holding<T> {
 }
 
 impl<T: Field> Field for Held<T> {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
-        self.0.put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {

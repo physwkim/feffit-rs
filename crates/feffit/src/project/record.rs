@@ -33,10 +33,14 @@ pub trait Stored: Sized {
 /// members.
 pub trait Record: Stored {}
 
+/// The name of an attribute and its text.
+pub type Tag<'a> = (&'a str, &'a str);
+
 /// A field of a record: a [`Stored`] value, or an `Option` of one, which the
 /// attribute `unset` of its group names where it is `None`.
 pub trait Field: Sized {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError>;
+    /// Puts it into `group`, a value with the `attributes` given.
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError>;
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError>;
 }
@@ -60,11 +64,14 @@ fn not_there(name: &str) -> ProjectError {
 }
 
 impl<T: Stored> Field for T {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
         let mut member = self.store().map_err(|e| e.inside(name))?;
-        if let (Member::Data(data), Some(units)) = (&mut member, units) {
-            let units = Attribute::Text(units.to_owned());
-            data.attributes.insert("units".to_owned(), units);
+        if let Member::Data(data) = &mut member {
+            let said = attributes.iter().map(|&(name, text)| {
+                let text = Attribute::Text(text.to_owned());
+                (name.to_owned(), text)
+            });
+            data.attributes.extend(said);
         }
         match group.members.insert(name.to_owned(), member) {
             None => Ok(()),
@@ -82,8 +89,8 @@ impl<T: Clone> Field for PlaceInList<Option<T>>
 where
     PlaceInList<T>: Stored,
 {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
-        self.0.clone().map(PlaceInList).put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
+        self.0.clone().map(PlaceInList).put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Done<PlaceInList<Option<T>>> {
@@ -96,8 +103,8 @@ impl<T: Clone> Field for Number<Option<T>>
 where
     Number<T>: Stored,
 {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
-        self.0.clone().map(Number).put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
+        self.0.clone().map(Number).put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Done<Number<Option<T>>> {
@@ -107,9 +114,9 @@ where
 }
 
 impl<T: Stored> Field for Option<T> {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
         if let Some(value) = self {
-            return value.put(name, units, group);
+            return value.put(name, attributes, group);
         }
         let unset = group.attributes.entry(UNSET.to_owned());
         if let Attribute::Texts(names) = unset.or_insert(Attribute::Texts(Vec::new())) {
@@ -135,7 +142,8 @@ impl<T: Stored> Field for Option<T> {
 /// Makes a type [`Stored`](crate::project::Stored).
 ///
 /// A struct is a group of the NeXus class given, a field a member of it, by
-/// its own name or another and with units if it has some:
+/// its own name or another, with units if it has some and what else is to be
+/// said of it, as in `pre1 in "eV" [relative_to = "e0"]`:
 ///
 /// ```
 /// use feffit::project::{Group, put, take};
@@ -185,10 +193,11 @@ impl<T: Stored> Field for Option<T> {
 #[macro_export]
 macro_rules! record {
     (struct $of:ident: $class:literal {
-        $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?),* $(,)?
+        $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?
+            $([$($tag:ident = $text:literal),+])?),* $(,)?
     } $($section:literal: $section_class:literal {
         $($inner:ident $(: $inner_mark:ident)? $(as $inner_name:literal)?
-            $(in $inner_units:literal)?),* $(,)?
+            $(in $inner_units:literal)? $([$($inner_tag:ident = $inner_text:literal),+])?),* $(,)?
     })* $(with $finish:path)?) => {
         impl $crate::project::Stored for $of {
             fn store(&self) -> Result<$crate::project::Member, $crate::project::ProjectError> {
@@ -197,7 +206,7 @@ macro_rules! record {
                 $($crate::project::Field::put(
                     $crate::record!(@put [$($mark)?] $field),
                     $crate::record!(@name $field $($name)?),
-                    $crate::record!(@units $($units)?),
+                    $crate::record!(@tags [$($units)?] $($($tag = $text),+)?),
                     &mut group,
                 )?;)*
                 $(
@@ -205,7 +214,7 @@ macro_rules! record {
                     $($crate::project::Field::put(
                         $crate::record!(@put [$($inner_mark)?] $inner),
                         $crate::record!(@name $inner $($inner_name)?),
-                        $crate::record!(@units $($inner_units)?),
+                        $crate::record!(@tags [$($inner_units)?] $($($inner_tag = $inner_text),+)?),
                         &mut section,
                     ).map_err(|e| e.inside($section))?;)*
                     group.members.insert($section.to_owned(), section.into());
@@ -236,7 +245,8 @@ macro_rules! record {
 
     (enum $of:ident: $class:literal {
         $($word:literal = $variant:ident $({
-            $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?),* $(,)?
+            $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?
+            $([$($tag:ident = $text:literal),+])?),* $(,)?
         })? $(($($part:ident),*))?),* $(,)?
     }) => {
         impl $crate::project::Stored for $of {
@@ -247,19 +257,19 @@ macro_rules! record {
                         $($($crate::project::Field::put(
                             $crate::record!(@put [$($mark)?] $field),
                             $crate::record!(@name $field $($name)?),
-                            $crate::record!(@units $($units)?),
+                            $crate::record!(@tags [$($units)?] $($($tag = $text),+)?),
                             &mut group,
                         )?;)*)?
                         $($($crate::project::Field::put(
                             $part,
                             stringify!($part),
-                            None,
+                            &[],
                             &mut group,
                         )?;)*)?
                         $word
                     })*
                 };
-                $crate::project::Field::put(&kind.to_owned(), "kind", None, &mut group)?;
+                $crate::project::Field::put(&kind.to_owned(), "kind", &[], &mut group)?;
                 Ok(group.into())
             }
 
@@ -315,8 +325,10 @@ macro_rules! record {
     (@take [] $taken:expr) => { $taken };
     (@take [place] $taken:expr) => {{ let $crate::project::PlaceInList(value) = $taken; value }};
     (@take [number] $taken:expr) => {{ let $crate::project::Number(value) = $taken; value }};
-    (@units) => { None };
-    (@units $units:literal) => { Some($units) };
+    (@tags [] $($tag:ident = $text:literal),*) => { &[$((stringify!($tag), $text)),*] };
+    (@tags [$units:literal] $($tag:ident = $text:literal),*) => {
+        &[("units", $units) $(, (stringify!($tag), $text))*]
+    };
 }
 
 impl ProjectError {
@@ -621,7 +633,7 @@ impl<T: Record> Stored for Vec<T> {
     fn store(&self) -> Done<Member> {
         let mut group = Group::of_class("NXcollection");
         for (name, value) in numbered("").zip(self) {
-            value.put(&name, None, &mut group)?;
+            value.put(&name, &[], &mut group)?;
         }
         Ok(group.into())
     }

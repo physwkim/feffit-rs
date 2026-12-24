@@ -96,10 +96,10 @@ fn values_of(shape: Shape) -> Vec<(&'static str, Option<&'static str>)> {
 impl<T: Record> Stored for Named<T> {
     fn store(&self) -> Done<Member> {
         let mut group = Group::of_class("NXparameters");
-        self.name.put("name", None, &mut group)?;
-        self.shape.put("shape", None, &mut group)?;
+        self.name.put("name", &[], &mut group)?;
+        self.shape.put("shape", &[], &mut group)?;
         for ((name, units), value) in values_of(self.shape).into_iter().zip(&self.values) {
-            value.put(name, None, &mut group)?;
+            value.put(name, &[], &mut group)?;
             for number in units.iter().flat_map(|_| ["value", "stderr"]) {
                 let units = units.unwrap_or_default();
                 group.describe(&format!("{name}/{number}"), "units", units);

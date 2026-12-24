@@ -2,13 +2,13 @@
 //! [`Stamp::id`](crate::session::Stamp::id), which the group opened from the
 //! same file has too. What was said, with the settings it was said for.
 
-use feffit::project::{Field, Group, Member, ProjectError, Stored};
+use feffit::project::{Field, Group, Member, ProjectError, Stored, Tag};
 
 use super::{KeptE0Note, Marks, Pick, Said, Saying};
 
 impl Field for Pick {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
-        self.0.put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
@@ -39,8 +39,8 @@ impl<S: Field, T: Field> Stored for Saying<S, T> {
     fn store(&self) -> Result<Member, ProjectError> {
         let Saying { with, said } = self;
         let mut group = Group::of_class("NXcollection");
-        with.put("settings", None, &mut group)?;
-        said.put("result", None, &mut group)?;
+        with.put("settings", &[], &mut group)?;
+        said.put("result", &[], &mut group)?;
         Ok(group.into())
     }
 
@@ -54,8 +54,8 @@ impl<S: Field, T: Field> Stored for Saying<S, T> {
 }
 
 impl<S: Field, T: Field> Field for Said<S, T> {
-    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
-        self.0.put(name, units, group)
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {

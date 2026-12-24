@@ -162,12 +162,12 @@ impl Stored for Vec<Best> {
     fn store(&self) -> Done<Member> {
         let mut group = Group::of_class("NXcollection");
         let names: Vec<String> = self.iter().map(|best| best.name.clone()).collect();
-        names.put("name", None, &mut group)?;
+        names.put("name", &[], &mut group)?;
         let values: Vec<f64> = self.iter().map(|best| best.value).collect();
-        values.put("value", None, &mut group)?;
+        values.put("value", &[], &mut group)?;
         let errors: Done<Vec<f64>> = self.iter().map(|best| known(&best.stderr)).collect();
         let errors = errors.map_err(|e| e.inside("stderr"))?;
-        errors.put("stderr", None, &mut group)?;
+        errors.put("stderr", &[], &mut group)?;
         Ok(group.into())
     }
 
@@ -199,9 +199,9 @@ impl Stored for Vec<PathParam> {
         let mut member = values.collect::<Vec<Best>>().store()?;
         if let Member::Group(group) = &mut member {
             let datasets: Vec<usize> = self.iter().map(|param| param.dataset).collect();
-            PlaceInList(datasets).put("dataset", None, group)?;
+            PlaceInList(datasets).put("dataset", &[], group)?;
             let paths: Vec<usize> = self.iter().map(|param| param.path).collect();
-            PlaceInList(paths).put("place_in_paths", None, group)?;
+            PlaceInList(paths).put("place_in_paths", &[], group)?;
         }
         Ok(member)
     }

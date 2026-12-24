@@ -113,7 +113,7 @@ fn a_weight_for_each_spectrum(fit: &LcfFit, group: &mut Group) -> Result<(), Pro
     group.check_length("curves/fit", ENERGY)?;
     // For other programs, which cannot draw one row of the table of spectra.
     if let Some(Member::Group(curves)) = group.members.get_mut("curves") {
-        target.put("data", None, curves)?;
+        target.put("data", &[], curves)?;
     }
     group.plot("curves", ENERGY, &["data", "fit"]);
     Ok(())
