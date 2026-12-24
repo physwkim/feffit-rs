@@ -1059,10 +1059,11 @@ impl PlotDataWindow {
         // The OS window's close button (keep_open=false) closes the picker too.
         self.picker_open = self.picker_open && keep_open;
         // The confirmation is a top-level window so the detached viewport does
-        // not clip it. A deletion can invalidate loaded traces, so drop those.
+        // not clip it. A deleted file goes from the plot, too.
         let item = self.graph_item;
-        if let Some(told) = self.browser.confirm_delete(ctx, |p| item.matches(p), log) {
-            if self.loaded.retain_files(|t| t.path.exists()) > 0 {
+        let done = (self.browser).confirm_delete(ctx, |p| item.matches(p), log);
+        if let Some((deleted, told)) = done {
+            if self.loaded.retain_files(|t| !deleted.contains(&t.path)) > 0 {
                 self.traces_changed();
             }
             self.pick_status = told;

@@ -797,6 +797,10 @@ versioned independently.
 - Plot Data applies G_kweight and the monitor clamp to a plotted file as
   it was read; one that could no longer be read kept its curve at the
   old setting, without saying so.
+- Deleting files in the picker of Plot Data or Open data takes only
+  those from what is picked and plotted; a plotted file that was gone
+  from the disk went from the plot too, and a picked scan was left out
+  of the import without a word.
 
 ## [0.4.1] - 2026-12-17
 

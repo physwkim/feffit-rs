@@ -25199,6 +25199,87 @@ fn a_window_names_the_files_it_could_not_load_or_delete() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Deleting files takes those from what is picked and plotted, and neither one
+/// that could not be deleted nor one that had gone before.
+#[test]
+fn a_deletion_takes_only_what_it_deleted_from_the_plot() {
+    const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    let files = ["ak.chi", "bk.chi", "ck.chi"];
+    let dir = folder("deletes", &files.map(|name| (name, CHI)));
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.folders.data_dir = Some(dir.clone());
+    let args = serde_json::from_value(json!({"graph_item": "k.chi"})).unwrap();
+    app.apply_mcp_plot_data(&ctx, args).unwrap();
+    h.run();
+    // The picker's rows and buttons are drawn after the window's.
+    let press = |h: &mut Harness<'static, XafsViewApp>, labels: &[&str]| {
+        for label in labels {
+            h.get_all_by_label(label).last().unwrap().click_accesskit();
+            h.run();
+        }
+    };
+    press(&mut h, &["ADD or DEL Data Files…"]);
+    press(&mut h, &files);
+    press(&mut h, &["=>", "OK"]);
+    h.get_by_label("3 file(s) loaded:");
+
+    std::fs::remove_file(dir.join("ck.chi")).unwrap();
+    let marked = ["ak.chi", "bk.chi"];
+    press(&mut h, &["ADD or DEL Data Files…"]);
+    press(&mut h, &marked);
+    press(&mut h, &["<="]);
+    press(&mut h, &marked);
+    press(&mut h, &["Delete", "=>"]);
+    // A folder is not a file to delete.
+    std::fs::remove_file(dir.join("bk.chi")).unwrap();
+    std::fs::create_dir(dir.join("bk.chi")).unwrap();
+    press(&mut h, &["Delete"]);
+    let line = h.state().status.line();
+    assert_eq!(line, "Deleted 1 file(s); 1 could not be deleted.");
+    let plotted = |h: &Harness<'static, XafsViewApp>| {
+        h.get_by_label("2 file(s) loaded:");
+        let shown = files.map(|name| h.query_all_by_label(name).count());
+        assert_eq!(shown[0], 0, "{shown:?}");
+        assert!(shown[1] > 0 && shown[2] > 0, "{shown:?}");
+    };
+    plotted(&h);
+    press(&mut h, &["Close", "OK"]);
+    plotted(&h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A picked scan that had gone before others were deleted is still named when
+/// the rest are imported.
+#[test]
+fn a_picked_scan_that_is_gone_is_named_after_a_deletion() {
+    let files = ["a.dat", "b.dat", "c.dat", "d.dat"];
+    let dir = folder("deletegone", &files.map(|name| (name, CU_XMU)));
+    let mut h = harness();
+    h.state_mut()
+        .open_data
+        .open_on(Some(dir.clone()), Vec::new());
+    h.run();
+    for name in ["a.dat", "b.dat", "c.dat", "=>", "d.dat", "Delete"] {
+        click(&mut h, name);
+    }
+    std::fs::remove_file(dir.join("c.dat")).unwrap();
+    h.get_all_by_label("Delete").last().unwrap().click();
+    h.run();
+    assert_eq!(h.state().status.line(), "Deleted 1 file(s).");
+    h.get_by_label("Autobk Start").click();
+    settle(&mut h);
+    let names: Vec<_> = (h.state().session.groups.iter())
+        .map(|g| g.label.clone())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+    let log = h.state().status.text(None);
+    let gone = format!("ERROR: {}: unreadable: ", dir.join("c.dat").display());
+    assert!(log.contains(&gone), "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Deglitching the checked groups names those without μ(E) in the log.
 #[test]
 fn a_window_names_the_groups_it_leaves_out() {

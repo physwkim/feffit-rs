@@ -403,9 +403,9 @@ impl<T: Clone> FileBrowser<T> {
     }
 
     /// Render the delete confirmation modal, if a delete is pending. Once it is
-    /// carried out, returns the report also given to `log`, which names the
-    /// files that could not be deleted (the host may need to drop the traces
-    /// that were reading the others).
+    /// carried out, returns the deleted files, of which the host may show
+    /// something, and the report also given to `log`, which names those that
+    /// could not be deleted.
     ///
     /// Deletion is irreversible and the button sits beside two that merely move
     /// rows between panes, so the confirmation is not optional: nothing leaves
@@ -416,7 +416,7 @@ impl<T: Clone> FileBrowser<T> {
         ctx: &egui::Context,
         keep: impl Fn(&Path) -> bool,
         log: &mut StatusLog,
-    ) -> Option<String> {
+    ) -> Option<(Vec<PathBuf>, String)> {
         if self.pending_delete.is_empty() && self.delete_errors.is_empty() {
             return None;
         }
@@ -460,32 +460,32 @@ impl<T: Clone> FileBrowser<T> {
                         .button(egui::RichText::new("Delete").color(ui.visuals().error_fg_color))
                         .clicked()
                     {
-                        let mut deleted = 0;
+                        let mut deleted = Vec::new();
                         for p in std::mem::take(&mut self.pending_delete) {
                             match std::fs::remove_file(&p) {
-                                Ok(()) => deleted += 1,
+                                Ok(()) => deleted.push(p),
                                 Err(e) => self
                                     .delete_errors
                                     .push(format!("{}: {e}", file_name_of(&p))),
                             }
                         }
-                        // A deleted file can no longer be loaded, so it must not
-                        // linger in the staged set either.
-                        self.staged.retain(|(p, _)| p.exists());
+                        // One may have been staged since it was marked.
+                        self.staged.retain(|(p, _)| !deleted.contains(p));
                         self.avail_hi.clear();
                         self.sel_hi.clear();
                         close = self.delete_errors.is_empty();
                         let outcome = if close {
-                            Ok(format!("Deleted {deleted} file(s)."))
+                            Ok(format!("Deleted {} file(s).", deleted.len()))
                         } else {
                             Err(format!(
-                                "Deleted {deleted} file(s); {} could not be deleted.",
+                                "Deleted {} file(s); {} could not be deleted.",
+                                deleted.len(),
                                 self.delete_errors.len()
                             ))
                         };
                         let failed = self.delete_errors.iter().map(LogEntry::error);
                         let (Ok(t) | Err(t)) = log.report(outcome, failed.collect());
-                        told = Some(t);
+                        told = Some((deleted, t));
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending_delete.clear();
