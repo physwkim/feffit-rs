@@ -320,8 +320,25 @@ struct PathRow {
     /// Per-path amplitude override (`.inp` import / advanced). `None` derives the
     /// amplitude `amp·N` from the shared `amp` global and the `N` local.
     s02_override: Option<String>,
-    /// The per-path local fit parameters, in [`PATH_LOCALS`] order.
-    locals: [PathLocal; 4],
+    locals: PathLocals,
+}
+
+/// The per-path local fit parameters, in [`PATH_LOCALS`] order.
+#[derive(Clone, PartialEq)]
+struct PathLocals([PathLocal; 4]);
+
+impl std::ops::Deref for PathLocals {
+    type Target = [PathLocal; 4];
+
+    fn deref(&self) -> &[PathLocal; 4] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PathLocals {
+    fn deref_mut(&mut self) -> &mut [PathLocal; 4] {
+        &mut self.0
+    }
 }
 
 impl PathRow {
@@ -464,13 +481,13 @@ fn parse_spec(s: &str) -> Spec {
 
 /// The standard first-shell per-path locals: `N` fixed at 1 (so amplitude is
 /// `amp·1`), a refined σ², and the cumulants present but off.
-fn default_locals() -> [PathLocal; 4] {
-    [
+fn default_locals() -> PathLocals {
+    PathLocals([
         PathLocal::set(1.0),
         PathLocal::guess(0.003),
         PathLocal::off(0.0),
         PathLocal::off(0.0),
-    ]
+    ])
 }
 
 /// Standard global-variable names offered by the "Add ▾" menu, so the common fit

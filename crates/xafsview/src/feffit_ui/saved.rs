@@ -36,6 +36,59 @@ record! {
     struct PathLocal: "NXparameters" { kind, value, expr as "expression", enabled, bounds }
 }
 
+/// [`PathLocals`] by name.
+struct NamedLocals {
+    factor: PathLocal,
+    sigma2: PathLocal,
+    third: PathLocal,
+    fourth: PathLocal,
+}
+
+record! {
+    struct NamedLocals: "NXcollection" {
+        factor as "coordination_factor",
+        sigma2,
+        third,
+        fourth,
+    } with units_of_locals
+}
+
+fn units_of_locals(_: &NamedLocals, group: &mut Group) -> Done<()> {
+    for (local, units) in [
+        ("sigma2", "angstrom^2"),
+        ("third", "angstrom^3"),
+        ("fourth", "angstrom^4"),
+    ] {
+        for value in ["value", "bounds/min", "bounds/max"] {
+            group.describe(&format!("{local}/{value}"), "units", units);
+        }
+    }
+    Ok(())
+}
+
+impl Stored for PathLocals {
+    fn store(&self) -> Done<Member> {
+        let PathLocals([factor, sigma2, third, fourth]) = self.clone();
+        let named = NamedLocals {
+            factor,
+            sigma2,
+            third,
+            fourth,
+        };
+        named.store()
+    }
+
+    fn read(member: &Member) -> Done<PathLocals> {
+        let NamedLocals {
+            factor,
+            sigma2,
+            third,
+            fourth,
+        } = NamedLocals::read(member)?;
+        Ok(PathLocals([factor, sigma2, third, fourth]))
+    }
+}
+
 record! {
     struct FtSettings: "NXparameters" {
         kmin in "1/angstrom",
@@ -811,6 +864,33 @@ mod tests {
         });
         let wanted = "has 1, and that is no fitted path of the setup";
         assert_eq!(told, format!("/project/feffit/{place}: {wanted}"));
+    }
+
+    #[test]
+    fn a_paths_own_parameters_are_stored_by_name() {
+        let mut ui = fitting();
+        for (i, local) in ui.paths[0].locals.iter_mut().enumerate() {
+            local.value = i as f64;
+        }
+        let mut root = Group::default();
+        put_part(&mut root, &ui).unwrap();
+        let place = "project/feffit/paths/00001/own_parameters";
+        for (value, name, units) in [
+            (0.0, "coordination_factor", None),
+            (1.0, "sigma2", Some("angstrom^2")),
+            (2.0, "third", Some("angstrom^3")),
+            (3.0, "fourth", Some("angstrom^4")),
+        ] {
+            for (field, is) in [("value", Some(value)), ("bounds/max", None)] {
+                let place = format!("{place}/{name}/{field}");
+                let Member::Data(data) = member(&mut root, &place) else {
+                    panic!("{place}");
+                };
+                assert!(is.is_none_or(|is| data.value == Value::Real(is)), "{place}");
+                let said = data.attributes.get("units").cloned();
+                assert_eq!(said, units.map(|units| Attribute::Text(units.into())));
+            }
+        }
     }
 
     /// The places of the members of `group`, at any depth.
