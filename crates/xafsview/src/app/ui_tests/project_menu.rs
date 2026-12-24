@@ -13,7 +13,7 @@ use feffit::project::{Group, Member, Stored as _};
 use serde_json::json;
 
 use super::super::project::Saved;
-use super::super::project_file::{HELD, NOTED};
+use super::super::project_file::{HELD, LOOK_HELD, NOTED};
 use super::project_file::project_mut;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
@@ -1151,6 +1151,25 @@ fn a_window_closes_without_the_work_let_go_of() {
 }
 
 #[test]
+fn an_answer_during_a_save_waits_for_what_that_leaves() {
+    let mut user = User::new("askduring");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    assert!(user.close());
+    let word = User::hold();
+    let saved = user.call(json!({"action": "save"}));
+    std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    user.answer("Don't save");
+    assert!(user.question().is_empty() && !user.closed);
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(saved.text().unwrap(), "Saved 2 group(s) to a.h5.");
+    assert!(user.question().is_empty() && user.closed);
+    user.gone();
+}
+
+#[test]
 fn what_is_done_while_a_project_is_read_is_asked_about() {
     let mut user = User::new("askreading");
     user.save_as("a.h5");
@@ -1165,8 +1184,11 @@ fn what_is_done_while_a_project_is_read_is_asked_about() {
     user.add();
     user.answer("Don't save");
     assert_eq!(user.question()[3], "3 groups");
-    // It is not read once more.
+    // And what becomes of its file, though that is not read once more.
     std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    user.answer("Don't save");
+    let gone = "a.h5 is gone. The session holds:";
+    assert_eq!(user.question()[2..], [gone, "3 groups"]);
     user.answer("Don't save");
     assert_eq!(user.line(), "a.h5: opened 1 group(s).");
     assert_eq!((user.groups(), user.under_way()), (1, false));
@@ -1823,7 +1845,9 @@ fn a_project_another_program_changed_is_not_saved_over() {
     assert_eq!(refused.text(), Err(changed.clone()));
     assert_eq!(user.groups_in("a.h5"), 3);
     // Neither is it by whoever leaves.
-    user.close();
+    assert!(user.close());
+    let changed_by = "a.h5 was changed by another program. The session holds:";
+    assert_eq!(user.question()[2..], [changed_by, "1 group"]);
     user.answer("Save");
     let stays = format!("{CHANGED}; the window stays open{INSTEAD}");
     assert_eq!(user.told(), stays);
@@ -1855,6 +1879,119 @@ fn a_project_another_program_changed_is_not_saved_over() {
     let instead = ". \"Save project as…\" goes to another file.";
     assert!(refused.ends_with(instead), "{refused}");
     assert_eq!(save(&mut user), saved);
+    user.gone();
+}
+
+/// What becomes of the project file, and what is said of it.
+type Becomes = (fn(&mut User), &'static str);
+
+/// The session is as it was saved or opened, and that file has it no more.
+#[test]
+fn a_session_whose_file_is_not_there_as_it_was_is_asked_about() {
+    let mut user = User::new("askgone");
+    user.h.state_mut().show_all_groups = false;
+    user.copy("b.h5");
+    let cases: [Becomes; 4] = [
+        (
+            |user| put_files(&user.dir, &[("a.h5", "")]),
+            "a.h5 was changed by another program",
+        ),
+        (
+            |user| user.changed_by_another("a.h5"),
+            "a.h5 was changed by another program",
+        ),
+        (
+            |user| std::fs::remove_file(user.dir.join("a.h5")).unwrap(),
+            "a.h5 is gone",
+        ),
+        (
+            |user| {
+                std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+                std::fs::create_dir(user.dir.join("a.h5")).unwrap();
+            },
+            "a.h5 cannot be read: not a file",
+        ),
+    ];
+    for (becomes, why) in cases {
+        for opened in [false, true] {
+            let _ = std::fs::remove_dir(user.dir.join("a.h5"));
+            user.save_as("a.h5");
+            assert_eq!(user.told(), "Saved 1 group(s) to a.h5.");
+            if opened {
+                user.open("a.h5");
+                assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+            }
+            becomes(&mut user);
+            let question = [format!("{why}. The session holds:"), "1 group".to_owned()];
+            assert!(user.close(), "{why}, {opened}");
+            assert_eq!(user.question()[2..], question);
+            user.answer("Cancel");
+            user.open("b.h5");
+            assert_eq!(user.question()[2..], question);
+            user.answer("Cancel");
+            let refused = format!(
+                "b.h5: not opened: {why}; the session has unsaved work: 1 group. Save it first, \
+                 or set drop_unsaved to lose it."
+            );
+            assert_eq!(user.call_open("b.h5").text(), Err(refused));
+        }
+    }
+    std::fs::remove_dir(user.dir.join("a.h5")).unwrap();
+
+    // The file is made again where the user says so.
+    user.open("b.h5");
+    user.answer("Save");
+    assert_eq!(user.told(), "b.h5: opened 1 group(s).");
+    assert_eq!(user.groups_in("a.h5"), 1);
+
+    // Who let go of what was done since had the file before the eyes.
+    user.open("a.h5");
+    user.wait();
+    let word = User::hold();
+    let answer = user.call_open_dropping("b.h5");
+    std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    word.send(()).unwrap();
+    user.wait();
+    let refused = answer.text().unwrap_err();
+    let why = "b.h5: not opened: a.h5 is gone; the session has unsaved work: 1 group. ";
+    assert!(refused.starts_with(why), "{refused}");
+    let answer = user.call_open_dropping("b.h5");
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "b.h5: opened 1 group(s).");
+
+    std::fs::remove_file(user.dir.join("b.h5")).unwrap();
+    assert!(user.close());
+    user.answer("Don't save");
+    assert!(user.closed);
+    user.gone();
+}
+
+#[test]
+fn a_file_is_there_as_it_was_whoever_touched_it() {
+    let mut user = User::new("asktouched");
+    user.save_as("a.h5");
+    user.wait();
+    let file = std::fs::File::open(user.dir.join("a.h5")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    assert!(!user.close());
+    user.gone();
+}
+
+#[test]
+fn a_drive_that_does_not_answer_holds_no_question_up() {
+    let mut user = User::new("askdrive");
+    user.save_as("a.h5");
+    user.wait();
+    let (_word, held) = channel();
+    LOOK_HELD.set(Some(held));
+    assert!(user.close());
+    let why = "a.h5 could not be read in time. The session holds:";
+    assert_eq!(user.question()[2..], [why, "1 group"]);
+    user.answer("Cancel");
+    assert!(!user.close());
     user.gone();
 }
 

@@ -76,20 +76,20 @@ impl Files {
     }
 
     /// Write `root`, unless its [`digest`] is that of what these files have, or
-    /// `in_project`.
+    /// that beside the `project` file, which is still there.
     fn write(
         &self,
         mut root: Group,
         notes: &Notes,
         has: Option<u64>,
-        in_project: Option<u64>,
+        project: Option<(Known, u64)>,
     ) -> Result<Kept, String> {
         let digest = digest(&root);
+        if project.is_some_and(|(known, clean)| clean == digest && known.look().is_ok()) {
+            return Ok(Kept::InProject(digest));
+        }
         if has == Some(digest) && self.work().exists() {
             return Ok(Kept::Here(digest));
-        }
-        if in_project == Some(digest) {
-            return Ok(Kept::InProject(digest));
         }
         notes.put(&mut root.attributes);
         let version = env!("CARGO_PKG_VERSION");
@@ -160,7 +160,7 @@ impl Place {
 pub(super) struct Notes {
     /// The file of the session it was.
     project: Option<PathBuf>,
-    /// The [`digest`] of what that had, unless another program had changed it.
+    /// The [`digest`] of what that had.
     kept: Option<u64>,
     groups: i64,
     /// What could not be stored.
@@ -217,9 +217,8 @@ impl Notes {
             super::project_file::wait(held);
             let _ = tx.send(match (self.project, self.kept) {
                 (None, _) => Ok(None),
-                (Some(_), None) => Err("another program had changed it".to_owned()),
                 (Some(path), kept) => match Known::read(path) {
-                    Ok((known, _)) if known.kept() == kept => Ok(Some(known)),
+                    Ok((known, _)) if Some(known.kept()) == kept => Ok(Some(known)),
                     Ok(_) => Err("it has changed since".to_owned()),
                     Err(e) => Err(e.to_string()),
                 },
@@ -395,6 +394,8 @@ struct Writing {
     written: Receiver<Result<Kept, String>>,
     /// Whether the work is all there is.
     whole: bool,
+    /// The [`digest`] of what was saved since it was gathered.
+    saved: Option<u64>,
 }
 
 impl Recovery {
@@ -464,9 +465,11 @@ impl Recovery {
 
     /// Take note that the session as it was at `asked` is in its file, which has
     /// the [`digest`] `kept`.
-    pub(super) fn saved(&mut self, asked: Instant, kept: Option<u64>) {
-        if self.gathered <= asked || (self.writing.is_none() && self.has == kept) {
+    pub(super) fn saved(&mut self, asked: Instant, kept: u64) {
+        if self.gathered <= asked || (self.writing.is_none() && self.has == Some(kept)) {
             self.leave();
+        } else if let Some(writing) = &mut self.writing {
+            writing.saved = Some(kept);
         }
     }
 
@@ -559,7 +562,7 @@ impl Recovery {
         &mut self,
         saved: Saved,
         mut notes: Notes,
-        clean: Option<u64>,
+        project: Option<(Known, u64)>,
         then: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
         let Some(folder) = &self.folder else {
@@ -573,7 +576,7 @@ impl Recovery {
         let Saved { root, left_out } = saved;
         let whole = left_out.is_empty();
         let has = self.has;
-        let in_project = clean.filter(|_| whole);
+        let project = project.filter(|_| whole);
         let names = left_out.iter().map(|(name, _)| name.replace('_', " "));
         notes.without = names.collect();
         let (tx, written) = channel();
@@ -582,10 +585,14 @@ impl Recovery {
         std::thread::spawn(move || {
             #[cfg(test)]
             super::project_file::wait(held);
-            let _ = tx.send(files.write(root, &notes, has, in_project));
+            let _ = tx.send(files.write(root, &notes, has, project));
             then();
         });
-        self.writing = Some(Writing { written, whole });
+        self.writing = Some(Writing {
+            written,
+            whole,
+            saved: None,
+        });
         Ok(())
     }
 }
@@ -706,7 +713,7 @@ impl XafsViewApp {
     fn write_recovery(&mut self, then: impl FnOnce() + Send + 'static) {
         let notes = Notes {
             project: self.project_file.known().map(Known::absolute),
-            kept: self.project_file.known().and_then(Known::kept),
+            kept: self.project_file.known().map(Known::kept),
             groups: self.session.groups.len() as i64,
             without: Vec::new(),
         };
@@ -714,10 +721,11 @@ impl XafsViewApp {
         let gathered = self.put_project();
         self.recovery.took = begun.elapsed();
         self.recovery.gathered = now();
-        let clean = self.project_file.clean();
+        let known = self.project_file.known().cloned();
+        let project = known.zip(self.project_file.clean());
         let begun = match gathered {
             Ok(saved) => {
-                (self.recovery.write(saved, notes, clean, then)).map_err(|e| e.to_string())
+                (self.recovery.write(saved, notes, project, then)).map_err(|e| e.to_string())
             }
             Err(e) => Err(e.to_string()),
         };
@@ -730,14 +738,14 @@ impl XafsViewApp {
     /// nothing.
     fn end_recovery(&mut self, written: Option<Result<Kept, String>>) {
         let writing = self.recovery.writing.take();
-        let whole = writing.is_some_and(|writing| writing.whole);
+        let whole = writing.as_ref().is_some_and(|writing| writing.whole);
+        let saved = writing.and_then(|writing| writing.saved);
         let died = || Err("the writing stopped unexpectedly".to_owned());
         match written.unwrap_or_else(died) {
-            Ok(Kept::Here(digest) | Kept::InProject(digest))
-                if whole && self.project_file.clean() == Some(digest) =>
-            {
+            Ok(Kept::InProject(digest)) if self.project_file.clean() == Some(digest) => {
                 self.recovery.leave();
             }
+            Ok(Kept::Here(digest)) if whole && saved == Some(digest) => self.recovery.leave(),
             Ok(Kept::InProject(_)) => {}
             Ok(Kept::Here(has)) => {
                 self.recovery.has = Some(has);

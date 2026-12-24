@@ -143,8 +143,9 @@ versioned independently.
   project goes on from it; File → Add groups from project… takes the
   groups alone. Saving and opening run beside the work. Work that is in no
   file is asked about before a project takes its place or the window
-  closes, and so is a fit or FEFF run that is still going when the window
-  closes. A file that another program has changed since is not replaced by
+  closes, also where the file it was saved to is gone or was changed since,
+  and so is a fit or FEFF run that is still going when the window closes.
+  A file that another program has changed since is not replaced by
   Save project, and one that is no project not at all. Unsaved work is
   kept in a recovery file in the program's own folder, renewed every two to
   four minutes while work goes on, and offered at the next start after a

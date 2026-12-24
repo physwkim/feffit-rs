@@ -232,7 +232,64 @@ fn recovered_work_has_no_file_where_another_program_had_changed_that() {
         user.save();
         assert!(user.told().starts_with("a.h5: not saved: "));
         user.after(130);
-        is_opened(user.killed(), "another program had changed it.");
+        is_opened(user.killed(), "it has changed since.");
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn a_session_whose_file_is_not_there_as_it_was_is_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    with_room(|| {
+        let mut user = User::at_work("recgone");
+        user.save_as("a.h5");
+        user.wait();
+        let path = user.dir.join("a.h5");
+        let right = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        right(0o000);
+        user.key();
+        user.after(130);
+        assert_eq!(kept(), Some(1));
+        // Until it is there again.
+        right(0o600);
+        user.key();
+        user.after(130);
+        assert_eq!(files(), Vec::<String>::new());
+
+        // Nor is it lost where the program ends unasked.
+        fs::remove_file(&path).unwrap();
+        user.h.state_mut().on_exit();
+        let user = user.killed();
+        let offer = format!(
+            "1 group(s), kept less than a minute ago, not saved to {}",
+            path.display()
+        );
+        assert_eq!(user.offered(), [offer]);
+        user.over();
+    });
+}
+
+/// It is in no file, though the project open before it has the same.
+#[test]
+fn recovered_work_is_not_saved_by_the_project_before_it() {
+    with_room(|| {
+        let mut user = User::at_work("recsame");
+        user.save_as("a.h5");
+        user.wait();
+        user.copy("b.h5");
+        fs::remove_file(user.dir.join("a.h5")).unwrap();
+        user.key();
+        user.after(130);
+        let mut user = user.killed();
+        user.call_open("b.h5");
+        assert_eq!(user.told(), "b.h5: opened 1 group(s).");
+        user.choose("Open");
+        user.wait();
+        assert!(user.close());
+        let asked = "The session is in no project file. It holds:";
+        assert_eq!(user.question()[2..], [asked, "1 group"]);
+        user.answer("Cancel");
+        user.over();
     });
 }
 
@@ -854,7 +911,9 @@ fn work_taken_back_during_a_save_is_kept() {
                 writer.send(()).unwrap();
             }
             user.rest();
-            assert_eq!(kept(), written_after.then_some(3));
+            // The file with it was still there when that was looked at.
+            let is_in_project = !written_after && !refused;
+            assert_eq!(kept(), (!is_in_project).then_some(1));
             user.after(130);
             assert_eq!(kept(), Some(1), "{written_after} {refused}");
             user.over();

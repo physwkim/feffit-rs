@@ -15,6 +15,8 @@ use crate::jobs::runs_started;
 pub(super) struct Lost {
     /// The work that is in no file, in the words of the screen.
     pub(super) work: Vec<String>,
+    /// What became of the project file, where that is not there as it was known.
+    pub(super) missing: Option<String>,
     /// What has yet to bring a result, which nobody would get.
     under_way: Vec<String>,
     /// The session's [`digest`], by which it is known again but for what is
@@ -29,6 +31,11 @@ impl Lost {
     fn is_still(&self, digest: Option<u64>) -> bool {
         self.left_out.is_empty() && digest == Some(self.digest)
     }
+
+    /// Whether whoever knows that `asked` is lost knows that this is.
+    pub(super) fn is_no_more_than(&self, asked: &Lost) -> bool {
+        self.digest == asked.digest && (self.missing.is_none() || asked.missing.is_some())
+    }
 }
 
 /// What may be lost, by the word of the one whose action ends the session, and
@@ -37,6 +44,9 @@ impl Lost {
 pub(super) struct LetGo {
     /// The [`digest`] of the session without its work under way.
     pub(super) work: Option<u64>,
+    /// Whether that was known to be all there is of it, the project file being
+    /// missing.
+    all: bool,
     /// What was under way when so many runs had been started.
     runs: Option<u64>,
 }
@@ -45,6 +55,7 @@ impl LetGo {
     pub(super) fn all_of(lost: &Lost) -> LetGo {
         let mut all = LetGo {
             work: Some(lost.digest),
+            all: lost.missing.is_some(),
             runs: None,
         };
         all.add_runs();
@@ -57,7 +68,8 @@ impl LetGo {
     }
 
     pub(super) fn covers(&self, lost: &Lost) -> bool {
-        (lost.work.is_empty() || lost.is_still(self.work))
+        let knows_all = lost.missing.is_none() || self.all;
+        (lost.work.is_empty() || (lost.is_still(self.work) && knows_all))
             && (lost.under_way.is_empty() || self.runs == Some(runs_started()))
     }
 }
@@ -203,11 +215,12 @@ impl Question {
                 ui.label(format!("Saved in {file} meanwhile."));
             }
             if !work.is_empty() {
-                ui.label(match file {
-                    Some(file) => {
+                ui.label(match (&self.lost.missing, file) {
+                    (Some(why), _) => format!("{why}. The session holds:"),
+                    (None, Some(file)) => {
                         format!("The session is not as it was saved to {file}. It holds:")
                     }
-                    None => "The session is in no project file. It holds:".to_owned(),
+                    (None, None) => "The session is in no project file. It holds:".to_owned(),
                 });
                 egui::ScrollArea::vertical()
                     .max_height(200.0)
@@ -274,17 +287,24 @@ impl XafsViewApp {
     }
 
     /// What is lost where the session ends, and the program with it if it
-    /// `closes`: nothing, unless the user [`keeps_work`](Self::keeps_work).
+    /// `closes`: nothing, unless the user [`keeps_work`](Self::keeps_work). A
+    /// save under way changes the project file, so that is looked at only once
+    /// there is none, when this is asked again.
     pub(super) fn lost(&mut self, closes: bool) -> Lost {
         let (digest, left_out) = self.state();
         let asks = self.keeps_work();
         let mut lost = Lost {
             work: Vec::new(),
+            missing: None,
             under_way: Vec::new(),
             digest,
             left_out,
         };
-        if asks && !lost.is_still(self.project_file.clean()) {
+        if asks && self.project_file.saving().is_none() {
+            let known = self.project_file.known();
+            lost.missing = known.and_then(|known| known.look().err());
+        }
+        if asks && (lost.missing.is_some() || !lost.is_still(self.project_file.clean())) {
             lost.work = self.work();
         }
         if asks && closes {

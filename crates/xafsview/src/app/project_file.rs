@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use feffit::project::{FileState, Group, ProjectError};
@@ -20,15 +20,18 @@ use crate::mcp::ProjectArgs;
 use crate::outputs::check_named;
 use crate::status_log::LogEntry;
 
+/// How long whoever looks at the file of the session waits for the drive.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// The file the session was opened from or last saved to, and what is under way
 /// with that or another.
 #[derive(Default)]
 pub(super) struct ProjectFile {
-    at: Option<Known>,
-    /// The [`digest`] of the session as it was opened or last saved, which is not
-    /// that of the file where the file is without a part this program has. Nothing
-    /// is unsaved while the session is so.
-    clean: Option<u64>,
+    /// Beside it, the [`digest`] of the session as it was opened or last saved,
+    /// which is not that of the file where the file is without a part this program
+    /// has. Nothing is unsaved while the session is so and the file
+    /// [is there](Known::look).
+    at: Option<(Known, u64)>,
     doing: Doing,
     /// What is to be done once every save is.
     next: Option<Next>,
@@ -38,23 +41,89 @@ pub(super) struct ProjectFile {
 }
 
 /// A project file as this program last read or wrote it.
+#[derive(Clone)]
 pub(super) struct Known {
     path: PathBuf,
     state: FileState,
-    /// The [`digest`] of what it has, unless another program changed that.
-    kept: Option<u64>,
+    seen: Option<Seen>,
+    /// The [`digest`] of what it has.
+    kept: u64,
+}
+
+/// What a file system says of a file without reading it. While that is the same,
+/// so is what the file has.
+#[derive(Clone, Copy, PartialEq)]
+struct Seen {
+    length: u64,
+    modified: SystemTime,
+    /// Which file it is, and when anything of it last changed.
+    #[cfg(unix)]
+    file: (u64, u64, i64, i64),
+}
+
+impl Seen {
+    fn of(path: &Path) -> io::Result<Seen> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        let file = std::fs::metadata(path)?;
+        Ok(Seen {
+            length: file.len(),
+            modified: file.modified()?,
+            #[cfg(unix)]
+            file: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
+        })
+    }
 }
 
 impl Known {
+    fn new(path: PathBuf, state: FileState, root: &Group) -> Known {
+        // Looked at before it is read, so that a change in between is noticed.
+        let seen = Seen::of(&path).ok();
+        Known {
+            seen: seen.filter(|_| state.is_at(&path).is_ok_and(|is_there| is_there)),
+            path,
+            state,
+            kept: digest(root),
+        }
+    }
+
     /// The one at `path`, and what it has.
     pub(super) fn read(path: PathBuf) -> Result<(Known, Group), ProjectError> {
         let (root, state) = feffit::project::open(&path)?;
-        let kept = Some(digest(&root));
-        Ok((Known { path, state, kept }, root))
+        Ok((Known::new(path, state, &root), root))
     }
 
-    pub(super) fn kept(&self) -> Option<u64> {
+    pub(super) fn kept(&self) -> u64 {
         self.kept
+    }
+
+    /// Look whether the file is there as it is known, or else say what became of
+    /// it. Only then is anything saved that this program saved there. It does not
+    /// wait longer than [`PATIENCE`] for the drive.
+    pub(super) fn look(&self) -> Result<(), String> {
+        let (tx, found) = channel();
+        let Known {
+            path, state, seen, ..
+        } = self.clone();
+        #[cfg(test)]
+        let held = LOOK_HELD.take();
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            wait(held);
+            let is_as_seen = seen.is_some() && Seen::of(&path).ok() == seen;
+            let _ = tx.send(match is_as_seen {
+                true => Ok(true),
+                false => state.is_at(&path),
+            });
+        });
+        let file = file_name_of(&self.path);
+        match found.recv_timeout(PATIENCE) {
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => Err(format!("{file} was changed by another program")),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::NotFound => Err(format!("{file} is gone")),
+            Ok(Err(e)) => Err(format!("{file} cannot be read: {e}")),
+            Err(_) => Err(format!("{file} could not be read in time")),
+        }
     }
 
     /// Its path for a program that runs in another folder.
@@ -203,10 +272,7 @@ impl Saving {
                 .and_then(|()| feffit::project::save(&path, &root, "XAFSView", version, expected));
             #[cfg(test)]
             let saved = saved.map(|(state, note)| (state, note.or(noted)));
-            let _ = tx.send(saved.map(|(state, note)| {
-                let kept = Some(digest(&root));
-                (Known { path, state, kept }, note)
-            }));
+            let _ = tx.send(saved.map(|(state, note)| (Known::new(path, state, &root), note)));
         });
         Self {
             writing,
@@ -227,7 +293,7 @@ impl ProjectFile {
     pub(super) fn target(&self) -> Option<&Path> {
         match &self.doing {
             Doing::Saving(saving) => Some(saving.last()),
-            _ => self.at.as_ref().map(|known| known.path.as_path()),
+            _ => self.known().map(|known| known.path.as_path()),
         }
     }
 
@@ -241,11 +307,12 @@ impl ProjectFile {
 
     /// The file of the session.
     pub(super) fn known(&self) -> Option<&Known> {
-        self.at.as_ref()
+        self.at.as_ref().map(|(known, _)| known)
     }
 
+    /// The [`digest`] of the session with nothing done since it was in that.
     pub(super) fn clean(&self) -> Option<u64> {
-        self.clean
+        self.at.as_ref().map(|&(_, clean)| clean)
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -463,7 +530,7 @@ impl XafsViewApp {
             left_out,
             calls,
         };
-        let known = self.project_file.at.as_ref();
+        let known = self.project_file.at.as_ref().map(|(known, _)| known);
         let saving = match std::mem::take(&mut self.project_file.doing) {
             Doing::Nothing | Doing::Closing => Saving::start(save, root, Vec::new(), known),
             Doing::Reading(opening) => {
@@ -558,12 +625,11 @@ impl XafsViewApp {
 
     /// The one way to end the session, for `then` to come: once what has ended is
     /// applied, and where nothing is lost but what whoever wants it let go of.
-    /// That is all of it if the user's answer was to the session as it is, of the
-    /// digest `answered`.
-    fn end_session(&mut self, mut then: Then, answered: Option<u64>, ctx: &egui::Context) {
+    /// That is all of it if the user's answer to what was `asked` is one to this.
+    fn end_session(&mut self, mut then: Then, asked: Option<&Lost>, ctx: &egui::Context) {
         self.apply_ended(ctx);
         let lost = self.lost(then.closes());
-        let answered = answered == Some(lost.digest);
+        let answered = asked.is_some_and(|asked| lost.is_no_more_than(asked));
         if answered {
             *then.let_go() = LetGo::all_of(&lost);
         }
@@ -596,20 +662,22 @@ impl XafsViewApp {
         match then {
             Then::Open(opening) if !opening.by_user => {
                 let since = match opening.let_go.work {
-                    Some(_) => ", changed since it was to be dropped",
-                    None => "",
+                    Some(work) if work != lost.digest => ", changed since it was to be dropped",
+                    _ => "",
                 };
+                let missing = lost.missing.map(|why| format!("{why}; "));
+                let missing = missing.unwrap_or_default();
                 let work = lost.work.join(", ");
                 let why = if lost.left_out.is_empty() {
                     format!(
-                        "the session has unsaved work{since}: {work}. Save it first, or set \
-                         drop_unsaved to lose it."
+                        "{missing}the session has unsaved work{since}: {work}. Save it first, or \
+                         set drop_unsaved to lose it."
                     )
                 } else {
                     // What it is to let go of cannot be told from what comes after.
                     format!(
-                        "the session has unsaved work: {work}. Its user alone can lose it, in \
-                         the window, for no file can hold all of it: {}.",
+                        "{missing}the session has unsaved work: {work}. Its user alone can lose \
+                         it, in the window, for no file can hold all of it: {}.",
                         lost.left_out.join(", ")
                     )
                 };
@@ -644,7 +712,7 @@ impl XafsViewApp {
             Then::Open(opening) => ("Open", format!("{} takes its place.", opening.from.name())),
             Then::Close { .. } => ("Close", "The window closes.".to_owned()),
         };
-        let file = (self.project_file.at.as_ref()).map(|known| file_name_of(&known.path));
+        let file = (self.project_file.known()).map(|known| file_name_of(&known.path));
         let under_way = if then.closes() {
             self.under_way()
         } else {
@@ -674,7 +742,7 @@ impl XafsViewApp {
                 };
                 match (then, answer) {
                     (then, Answer::GoOn) => {
-                        self.end_session(then, Some(question.lost.digest), ctx);
+                        self.end_session(then, Some(&question.lost), ctx);
                     }
                     (Then::Open(opening), _) => self.drop_opening(opening, "it was cancelled"),
                     (Then::Close { .. }, _) => {}
@@ -777,16 +845,17 @@ impl XafsViewApp {
         let groups = 0..self.session.groups.len();
         let (mut opened, of_groups) = self.told_of(&from.name(), "opened", groups);
         let notes = of_saves.into_values().chain(of_groups).collect();
-        self.project_file.at = at.unwrap_or_else(|why| {
+        let at = at.unwrap_or_else(|why| {
             opened += &format!(
                 " The session has no file any more, and \"Save project\" asks for one: {why}."
             );
             None
         });
-        let at = self.project_file.at.as_ref();
-        if at.is_some_and(|known| known.kept == Some(digest)) {
-            self.project_file.clean = Some(self.state().0);
-        }
+        self.project_file.at = at.map(|known| {
+            let is_that = known.kept == digest;
+            let clean = if is_that { self.state().0 } else { known.kept };
+            (known, clean)
+        });
         self.recovery.begin(match from {
             Source::Left(left) => Some((left, digest)),
             Source::File(_) => None,
@@ -820,8 +889,8 @@ impl XafsViewApp {
                     }) => {
                         let lost = self.lost(then.closes());
                         let was_not = before.saved_in.is_some() || !before.lost.work.is_empty();
-                        let at = self.project_file.at.as_ref();
-                        let saved_in = at.filter(|_| was_not && lost.work.is_empty());
+                        let known = self.project_file.known();
+                        let saved_in = known.filter(|_| was_not && lost.work.is_empty());
                         let saved_in = saved_in.map(|known| file_name_of(&known.path));
                         self.project_file.next = Some(Next {
                             then,
@@ -903,8 +972,8 @@ impl XafsViewApp {
                     self.recovery.saved(asked, known.kept);
                 }
                 self.recovery.look_again(asked);
-                self.project_file.clean = known.kept;
-                self.project_file.at = Some(known);
+                let clean = known.kept;
+                self.project_file.at = Some((known, clean));
                 self.project_file.notes.remove(&path);
                 let note = note.map_or_else(String::new, |note| {
                     let told = LogEntry::info(format!("{file}: {note}."));
@@ -928,11 +997,6 @@ impl XafsViewApp {
                     ProjectError::Changed => {
                         instead = " \"Save project as…\" goes to another file, or replaces \
                                    this one if it is chosen there.";
-                        // What was saved there is in no file now.
-                        if let Some(known) = &mut self.project_file.at {
-                            known.kept = None;
-                        }
-                        self.project_file.clean = None;
                         self.recovery.look_again(asked);
                     }
                     _ => {}
@@ -965,7 +1029,7 @@ impl XafsViewApp {
 
         if !waiting.is_empty() {
             let (save, root) = waiting.remove(0);
-            let known = self.project_file.at.as_ref();
+            let known = self.project_file.known();
             self.project_file.doing = Doing::Saving(Saving::start(save, root, waiting, known));
         }
     }
@@ -976,6 +1040,9 @@ thread_local! {
     /// What the next write or read of a project started on this thread waits
     /// for. It dies where the sender is dropped unused.
     pub(super) static HELD: std::cell::RefCell<Option<Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The same for the next look at the file of the session.
+    pub(super) static LOOK_HELD: std::cell::RefCell<Option<Receiver<()>>> =
         const { std::cell::RefCell::new(None) };
     /// What the next save started on this thread says of the file it replaced.
     pub(super) static NOTED: std::cell::RefCell<Option<String>> =
