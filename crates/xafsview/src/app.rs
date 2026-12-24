@@ -3395,7 +3395,7 @@ impl XafsViewApp {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
                     let owner = Owner::of_group(&self.session.groups, i);
-                    outputs::CHI.write_typed(dir.as_deref(), stem, &owner, files)
+                    outputs::CHI.write_typed(dir.as_deref(), stem, &owner, files, |_, _| true)
                 }
                 None => places.write(i, files),
             };
@@ -6313,6 +6313,9 @@ impl eframe::App for XafsViewApp {
         self.apply_ended(ctx);
         self.poll_saves(ctx);
         self.keep_recovery(ctx);
+        for note in outputs::take_notes() {
+            self.status.detail(note);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.end_folder_draft();
             self.before_closing(ctx);

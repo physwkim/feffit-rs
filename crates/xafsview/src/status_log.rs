@@ -112,6 +112,11 @@ impl StatusLog {
         self.push(LogLevel::Error, message.into());
     }
 
+    /// Log a message *without* replacing the strip line.
+    pub fn detail(&mut self, message: impl Into<String>) {
+        self.push(LogLevel::Info, message.into());
+    }
+
     /// Report a batch: `outcome`, its summary, on the strip line, and each of
     /// `items` — what it skipped or failed, with the reason — in the log before
     /// it. Returns `outcome` with the items below, for an MCP reply.

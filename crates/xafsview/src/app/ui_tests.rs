@@ -7290,7 +7290,10 @@ fn a_built_xmu_passes_over_a_name_it_cannot_read() {
     let refused = load("cu.dat");
     mode(".", 0o700);
     assert!(
-        refused.contains(" · .xmu not written: cu_2.xmu: Permission denied"),
+        refused.contains(
+            " · .xmu not written: cu_2.xmu: no new file can be made in its folder: \
+             Permission denied"
+        ),
         "{refused}"
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -8244,7 +8247,7 @@ mod output_files {
     }
 
     /// Another program makes a file of a name that a run is about to have, or
-    /// removes one of the run's before it is written.
+    /// removes one of the run's before it is in its place.
     #[test]
     fn a_feff_run_that_somebody_comes_between_leaves_no_part_of_itself() {
         let names: Vec<String> = (1..=400).map(|n| format!("feff{n:04}.dat")).collect();
@@ -8254,7 +8257,8 @@ mod output_files {
             let file = |(name, text): &(&str, &str)| (folder.join(name), (*text).into());
             files.iter().map(file).collect()
         };
-        let last = dir.join(&names[399]);
+        let (first, last) = (dir.join(&names[0]), dir.join(&names[399]));
+        let copy = dir.join(".feff.files").join(&names[399]);
         type Between<'a> = (&'a (dyn Fn() -> bool + Sync), &'a (dyn Fn() + Sync));
         // Do the second of `between` as soon as the first is true.
         let run = |between: Between| {
@@ -8278,35 +8282,37 @@ mod output_files {
         };
 
         let theirs = std::sync::Mutex::new(None);
-        let begun = || dir.read_dir().unwrap().next().is_some();
+        let text = folder("feffbetweentheirs", &[("theirs", "theirs")]).join("theirs");
         let make = || {
             let mut paths = names.iter().rev().map(|name| dir.join(name));
-            *theirs.lock().unwrap() = paths.find(|path| std::fs::File::create_new(path).is_ok());
+            *theirs.lock().unwrap() = paths.find(|path| std::fs::hard_link(&text, path).is_ok());
         };
         let (mut rounds, mut came_between) = (0, 0);
         while came_between < 10 {
             rounds += 1;
             assert!(rounds < 1000, "{came_between} times");
-            let ran = run((&begun, &make));
+            let ran = run((&|| first.exists(), &make));
             let (folder, ()) = ran.unwrap_or_else(|e| panic!("{e}"));
             let mut expected = whole(&folder);
             if let Some(theirs) = theirs.lock().unwrap().take() {
                 came_between += 1;
                 assert_eq!(folder, dir.join("feff_2"));
-                expected.insert(theirs, Vec::new());
+                expected.insert(theirs, "theirs".into());
             } else {
                 assert_eq!(folder, dir);
             }
             assert_eq!(files_under(&dir), expected);
         }
 
-        let remove = || drop(std::fs::remove_file(&last));
+        std::fs::remove_dir_all(text.parent().unwrap()).unwrap();
+
+        let remove = || drop(std::fs::remove_file(&copy));
         let (mut rounds, mut came_between) = (0, 0);
         while came_between < 10 {
             rounds += 1;
             assert!(rounds < 1000, "{came_between} times");
-            let Err(failed) = run((&|| last.exists(), &remove)) else {
-                continue; // It was written.
+            let Err(failed) = run((&|| copy.exists(), &remove)) else {
+                continue; // It was in its place.
             };
             came_between += 1;
             let failure = format!("write {}: ", last.display());
@@ -8738,6 +8744,23 @@ mod output_files {
             assert_eq!(made(&dir), [&["cu.xmu", "cu_2.xmu"][..], &chi].concat());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_write_says_of_a_folder_is_told_in_the_log_alone() {
+        let mut h = harness();
+        let line = h.state().status.line().to_owned();
+        let note = "/data: the new file could not be given the owner of the one it replaced";
+        crate::outputs::NOTES
+            .lock()
+            .unwrap()
+            .insert(note.to_owned());
+        h.run();
+        assert_eq!(h.state().status.line(), line);
+        let log = h.state().status.text(None);
+        assert_eq!(log.lines().last(), Some(&*format!("INFO: {note}")));
+        h.run();
+        assert_eq!(h.state().status.text(None), log);
     }
 
     /// What the app wrote under `dir`, by name and content: not the scans.
