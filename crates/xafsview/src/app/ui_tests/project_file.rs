@@ -9,7 +9,7 @@ use super::super::project::{Project, Saved};
 use super::super::unsaved::{LOOKED_AT, digest};
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
-use crate::project::Part as _;
+use crate::project::{Part as _, WITHOUT};
 use feffit::feffdat::FeffPath;
 use feffit::project::{Attribute, Data, Grid, Group, Member, Stored as _, Value};
 
@@ -214,10 +214,30 @@ pub(super) fn project_mut(root: &mut Group) -> &mut BTreeMap<String, Member> {
     }
 }
 
-/// The file of a program without anything but the groups of this one.
-fn groups_alone(mut root: Group) -> Group {
-    project_mut(&mut root).retain(|name, _| name == "selection");
+/// A file that could not take `parts`.
+pub(super) fn without(mut root: Group, parts: &[&str]) -> Group {
+    let Some(Member::Group(project)) = root.members.get_mut("project") else {
+        panic!("no parts");
+    };
+    let there = |name: &String| !parts.contains(&name.as_str());
+    project.members.retain(|name, _| there(name));
+    let shown = |name: &str, shown: &Attribute| match shown {
+        Attribute::Text(shown) if name == "default" => there(shown),
+        _ => true,
+    };
+    project.attributes.retain(|name, text| shown(name, text));
+    let parts = parts.iter().map(|name| (*name).to_owned());
+    let parts = Attribute::Texts(parts.collect());
+    root.attributes.insert(WITHOUT.to_owned(), parts);
     root
+}
+
+/// The file of a program without anything but the groups of this one.
+fn groups_alone(root: Group) -> Group {
+    let parts = project(&root).keys().filter(|name| *name != "selection");
+    let parts: Vec<String> = parts.cloned().collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    without(root, &parts)
 }
 
 /// The stack of a test has no room for two programs.
@@ -500,12 +520,25 @@ fn a_part_that_cannot_be_stored_is_left_out_and_named() {
         let (all, there) = (project(&bare).keys(), project(&root));
         let missing: Vec<_> = all.filter(|name| !there.contains_key(*name)).collect();
         assert_eq!(missing, ["feffit"]);
+        let named = Attribute::Texts(vec!["feffit".to_owned()]);
+        assert_eq!(root.attributes.get(WITHOUT), Some(&named));
+
+        let refused = |root: Group| Project::take(root).err().unwrap().to_string();
+        let mut unnamed = root.clone();
+        unnamed.attributes.remove(WITHOUT);
+        assert_eq!(refused(unnamed), "/project/feffit: is not there");
+        let mut both = bare.clone();
+        both.attributes.insert(WITHOUT.to_owned(), named);
+        let told = "/project/feffit: is there, and named in /@without";
+        assert_eq!(refused(both), told);
+        let told = "/@without: names \"other\", which is no part of a project";
+        assert_eq!(refused(without(bare.clone(), &["other"])), told);
 
         let opened = program.beside(&root).file();
         let feffit = |root: &Group| format!("{:?}", project(root)["feffit"]);
         assert_eq!(feffit(&opened), feffit(&bare));
-        let mut others = opened.clone();
-        project_mut(&mut others).remove("feffit");
+        assert_eq!(opened.attributes.get(WITHOUT), None);
+        let others = without(opened, &["feffit"]);
         assert_eq!(difference(&others, &root), None);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });

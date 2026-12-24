@@ -3,7 +3,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::project::{Group, ProjectError, Stored};
+use feffit::project::{Attribute, Group, ProjectError, Stored};
 use feffit::record;
 use feffit::xasdata::Folders;
 use rsplot::render::backend_wgpu::WgpuResources;
@@ -19,7 +19,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::PlotDataWindow;
-use crate::project::{Part, all_taken, put_value, take_if_there};
+use crate::project::{Part, WITHOUT, all_taken, put_value, take_unless};
 use crate::session::Session;
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::WaveletWindow;
@@ -57,7 +57,7 @@ impl Saved {
     }
 }
 
-/// All a project file holds. What of the program it is without is `None`.
+/// All a project file holds. A part that could not be stored is `None`.
 pub(super) struct Project {
     session: Session,
     feffit: Option<FeffitTab>,
@@ -73,30 +73,48 @@ pub(super) struct Project {
     atoms_tab: Option<<AtomsTab as Part>::Saved>,
     feff_tab: Option<<FeffTab as Part>::Saved>,
     feff_inp: Option<String>,
+    /// The names of the parts that could not.
+    without: Vec<String>,
 }
 
 impl Project {
     pub(super) fn take(mut root: Group) -> Result<Project, ProjectError> {
-        fn part<P: Part>(root: &mut Group) -> Result<Option<P::Saved>, ProjectError> {
-            take_if_there(root, P::PLACE)
+        fn part<P: Part>(
+            left: &mut Vec<String>,
+            root: &mut Group,
+        ) -> Result<Option<P::Saved>, ProjectError> {
+            take_unless(left, root, P::PLACE)
         }
-        let root = &mut root;
+        let without = match root.attributes.remove(WITHOUT) {
+            None => Vec::new(),
+            Some(Attribute::Texts(names)) => names,
+            Some(_) => {
+                let problem = "is not a list of texts";
+                return Err(ProjectError::at(format!("/@{WITHOUT}"), problem));
+            }
+        };
+        let (left, root) = (&mut without.clone(), &mut root);
         let project = Project {
             session: Session::take(root, Folders::default())?,
-            feffit: take_if_there(root, FEFFIT_TAB)?,
-            feffit_batch: part::<FeffitBatch>(root)?,
-            wavelet: part::<WaveletWindow>(root)?,
-            mback: part::<MbackWindow>(root)?,
-            lcf: part::<LcfWindow>(root)?,
-            pca: part::<PcaWindow>(root)?,
-            peak_fit: part::<PeakFitWindow>(root)?,
-            insitu: part::<InsituWindow>(root)?,
-            watcher: part::<WatcherWindow>(root)?,
-            plot_data: part::<PlotDataWindow>(root)?,
-            atoms_tab: part::<AtomsTab>(root)?,
-            feff_tab: part::<FeffTab>(root)?,
-            feff_inp: take_if_there(root, FEFF_INPUT)?,
+            feffit: take_unless(left, root, FEFFIT_TAB)?,
+            feffit_batch: part::<FeffitBatch>(left, root)?,
+            wavelet: part::<WaveletWindow>(left, root)?,
+            mback: part::<MbackWindow>(left, root)?,
+            lcf: part::<LcfWindow>(left, root)?,
+            pca: part::<PcaWindow>(left, root)?,
+            peak_fit: part::<PeakFitWindow>(left, root)?,
+            insitu: part::<InsituWindow>(left, root)?,
+            watcher: part::<WatcherWindow>(left, root)?,
+            plot_data: part::<PlotDataWindow>(left, root)?,
+            atoms_tab: part::<AtomsTab>(left, root)?,
+            feff_tab: part::<FeffTab>(left, root)?,
+            feff_inp: take_unless(left, root, FEFF_INPUT)?,
+            without,
         };
+        if let Some(name) = left.first() {
+            let problem = format!("names {name:?}, which is no part of a project");
+            return Err(ProjectError::at(format!("/@{WITHOUT}"), problem));
+        }
         all_taken(root)?;
         Ok(project)
     }
@@ -151,6 +169,11 @@ impl XafsViewApp {
         saved.part(feff_tab);
         saved.put(FEFF_INPUT, feff_inp);
         session.put(&mut saved.root)?;
+        if !saved.left_out.is_empty() {
+            let names = saved.left_out.iter().map(|(name, _)| name.to_string());
+            let names = Attribute::Texts(names.collect());
+            saved.root.attributes.insert(WITHOUT.to_owned(), names);
+        }
         Ok(saved)
     }
 
@@ -205,7 +228,13 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+            without,
         } = project;
+        for name in without {
+            let name = name.replace('_', " ");
+            let told = format!("The project was saved without {name}, which could not be stored.");
+            self.status.detail(told);
+        }
         self.session = session;
         self.session.folders = old.session.folders;
         if let Some(FeffitTab {

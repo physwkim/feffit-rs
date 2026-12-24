@@ -13,6 +13,9 @@ pub(crate) mod stage;
 
 const PROJECT: &str = "project";
 
+/// The attribute of the root that names the parts that could not be stored.
+pub const WITHOUT: &str = "without";
+
 /// A part of the program, such as a window, that a project file keeps.
 ///
 /// [`saved`](Self::saved) and [`restore`](Self::restore) take the part and its
@@ -100,10 +103,25 @@ fn each_within(
     Ok(())
 }
 
-/// [`take_value`] of what a file may be without.
-pub fn take_if_there<T: Stored>(root: &mut Group, name: &str) -> Result<Option<T>, ProjectError> {
-    let there = matches!(root.members.get(PROJECT), Some(Member::Group(project)) if project.members.contains_key(name));
-    there.then(|| take_value(root, name)).transpose()
+/// [`take_value`], unless `name` is one of those the file is `without`, which it
+/// is then taken from.
+pub fn take_unless<T: Stored>(
+    without: &mut Vec<String>,
+    root: &mut Group,
+    name: &str,
+) -> Result<Option<T>, ProjectError> {
+    let Some(at) = without.iter().position(|gone| gone == name) else {
+        return take_value(root, name).map(Some);
+    };
+    without.remove(at);
+    match parts(root) {
+        Some(project) if project.members.contains_key(name) => {
+            let place = format!("/{PROJECT}/{name}");
+            let problem = format!("is there, and named in /@{WITHOUT}");
+            Err(ProjectError::at(place, problem))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// That the field `limit` is of can have the `value` found at `place`.

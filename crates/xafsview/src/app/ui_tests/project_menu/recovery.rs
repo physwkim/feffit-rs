@@ -807,8 +807,8 @@ fn another_choice_of_what_is_seen_is_no_work_but_is_saved() {
 fn a_file_without_a_part_has_a_recovery_file_only_once_something_is_done() {
     with_room(|| {
         let mut user = User::at_work("recpart");
-        let Saved { mut root, .. } = user.h.state().put_project().unwrap();
-        project_mut(&mut root).remove("plot_data");
+        let Saved { root, .. } = user.h.state().put_project().unwrap();
+        let root = without(root, &["plot_data"]);
         feffit::project::save(user.dir.join("a.h5"), &root, "other", "1", None).unwrap();
         user.call_open_dropping("a.h5");
         user.wait();

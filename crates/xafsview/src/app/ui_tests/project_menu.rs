@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::super::project::Saved;
 use super::super::project_file::{HELD, LOOK_HELD, NOTED};
-use super::project_file::project_mut;
+use super::project_file::without;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
 use feffit::feffdat::FeffPath;
@@ -1046,8 +1046,6 @@ fn nothing_is_asked_where_nothing_would_be_lost() {
     user.gone();
 }
 
-/// As one of a program before that part was made, or of one that could not store
-/// it.
 #[test]
 fn a_file_without_a_part_is_asked_about_only_once_something_is_done() {
     let mut user = User::new("askpart");
@@ -1057,8 +1055,7 @@ fn a_file_without_a_part_is_asked_about_only_once_something_is_done() {
     };
     let mut opened = "";
     for part in all.members.keys().filter(|part| *part != "selection") {
-        let mut without = root.clone();
-        project_mut(&mut without).remove(part);
+        let without = without(root.clone(), &[part]);
         let (name, path) = match opened {
             "a.h5" => ("b.h5", user.dir.join("b.h5")),
             _ => ("a.h5", user.dir.join("a.h5")),
@@ -1071,6 +1068,9 @@ fn a_file_without_a_part_is_asked_about_only_once_something_is_done() {
             _ => user.open(name),
         }
         assert_eq!(user.told(), format!("{name}: opened 1 group(s)."), "{part}");
+        let named = part.replace('_', " ");
+        let named = format!("The project was saved without {named}, which could not be stored.");
+        assert!(user.log().contains(&named), "{named}\n{}", user.log());
         opened = name;
     }
     assert!(!user.close());
