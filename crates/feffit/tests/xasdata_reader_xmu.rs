@@ -495,7 +495,7 @@ fn every_role_is_found_on_its_own_column() {
             let another = joiner.is_empty()
                 && !part.is_empty()
                 && (word == "e" || (part == "pd" && ["i2", "ir"].contains(&word)));
-            if another && (part_case, word_case) != (1, 1) || (another && word == "e") {
+            if another && ((part_case, word_case) != (1, 1) || word == "e") {
                 continue;
             }
             let (part, word) = (in_case(part, part_case), in_case(word, word_case));
