@@ -7384,7 +7384,7 @@ fn a_groups_files_go_only_over_its_own() {
     let foreign = [
         ("cue.bkg", "a background of the user's\n"),
         ("cu_2k.chi", elsewhere.as_str()),
-        ("cur.fit", ""),
+        ("cur.fit", "a fit of the user's\n"),
         ("cu_2q.dat", elsewhere.as_str()),
     ];
     for (name, text) in foreign {
