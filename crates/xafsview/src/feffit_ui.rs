@@ -696,10 +696,29 @@ fn put<T: PartialEq + std::fmt::Display>(place: &mut Option<T>, value: T) -> Res
 /// The first word of `line`, whether a `=` is after it, and the text that
 /// follows: blanks, `=` and `,` stand between words.
 fn next_word(line: &str) -> (&str, bool, &str) {
-    let apart = |c: char| c.is_whitespace() || c == '=' || c == ',';
-    let (word, rest) = line.split_at(line.find(apart).unwrap_or(line.len()));
+    split_word(line, |c| c.is_whitespace() || c == '=' || c == ',')
+}
+
+/// [`next_word`] where one of the [`WORDS`] may stand: after one of them a `:`
+/// is as good as a `=`. Any other keeps it, as `C:\Data` does.
+fn next_key(line: &str) -> (&str, bool, &str) {
+    let apart = |c: char| c.is_whitespace() || matches!(c, '=' | ',' | ':');
+    let key = split_word(line, apart);
+    if word_of(key.0).is_some() {
+        key
+    } else {
+        next_word(line)
+    }
+}
+
+fn split_word(line: &str, apart: impl Fn(char) -> bool) -> (&str, bool, &str) {
+    let (word, rest) = line.split_at(line.find(&apart).unwrap_or(line.len()));
     let next = rest.trim_start_matches(apart);
-    (word, rest[..rest.len() - next.len()].contains('='), next)
+    (
+        word,
+        rest[..rest.len() - next.len()].contains(['=', ':']),
+        next,
+    )
 }
 
 /// `expr` with its names spelled as `defined` spells them, and those it does
@@ -815,11 +834,11 @@ impl FeffitInp {
         let mut in_name = false;
         let mut rest = line;
         while !rest.is_empty() {
-            let (name, equals, after) = next_word(rest);
+            let (name, equals, after) = next_key(rest);
             let (value, _, beyond) = next_word(after);
             let word = word_of(name);
             in_name &= !equals;
-            let has_value = equals || word_of(value).is_none();
+            let has_value = equals || word_of(next_key(after).0).is_none();
             rest = if has_value { beyond } else { after };
             let read = match word {
                 Some(Word::Number(limit, place)) => {
@@ -890,7 +909,11 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             }
             continue;
         }
-        let (word, equals, rest) = next_word(active);
+        // Whatever follows the letters, as Demeter reads it.
+        if (active.get(..5)).is_some_and(|word| word.eq_ignore_ascii_case("title")) {
+            continue;
+        }
+        let (word, equals, rest) = next_key(active);
         let (name, _, value) = next_word(rest);
         let mut refuse = |certain, problem: &str| {
             let line = one_line(active);

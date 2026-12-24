@@ -794,8 +794,8 @@ versioned independently.
   was listed as a path without a file and its values were lost.
 - Load inp reads a `feffit.inp` in every spelling Demeter reads: other
   names (`kw`, `dk1`, `ss2`, `amp`, `qspfit`, `nodegen`), blanks, tabs,
-  `=` or `,` between them, upper case and `*` comments. Before, a line
-  in another spelling than XAFSView's was left out and the fit ran
+  `=`, `:` or `,` between them, upper case and `*` comments. Before, a
+  line in another spelling than XAFSView's was left out and the fit ran
   without it.
 - Load inp says what it does not read. A `feffit.inp` whose fit would be
   another one in the tab (a second data set after `next`, `include`,
@@ -830,6 +830,8 @@ versioned independently.
   it is a fit, without a fit space it is in R space, whatever the tab or
   the file loaded before had set; the log names each setting the file
   gives no value for, with the value that stays.
+- A title in a `feffit.inp` sets nothing; `title = Cu foil, kmin = 9`
+  set kmin to 9.
 
 ## [0.4.1] - 2026-12-17
 

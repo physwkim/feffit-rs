@@ -121,6 +121,7 @@ fn a_line_of_a_feffit_inp_reads_the_same_in_every_spelling() {
                 "kmin 3.5 kmax 11.5",
                 "kmin=3.5,kmax=11.5",
                 "KMIN\t3.5, Kmax = 11.5",
+                "kmin: 3.5 kmax : 11.5",
                 "data = C:\\My Files\\Dr Kim\\a b.chi kmin = 3.5 kmax 11.5",
                 "* kmin = 1\nkmin = 3.5 rspout = yes kmax = 11.5",
             ],
@@ -139,13 +140,17 @@ fn a_line_of_a_feffit_inp_reads_the_same_in_every_spelling() {
             "nofit = false",
             &["norun = false\nnofit = no", "cormin = 0.25\nnofit no"],
         ),
-        ("guess enot = 1.5", &["guess enot 1.5", "GUESS enot, 1.5"]),
+        (
+            "guess enot = 1.5",
+            &["guess enot 1.5", "GUESS enot, 1.5", "guess: enot = 1.5"],
+        ),
         (
             "path 1 feff0001.dat",
             &[
                 "feff 1 feff0001.dat",
                 "file 1 feff0001.dat",
                 "Path, 1, feff0001.dat",
+                "path: 1 feff0001.dat",
             ],
         ),
         ("degen 1 1", &["nodegen", "nodegen = t"]),
@@ -387,6 +392,7 @@ fn a_feffit_inp_of_a_model_the_tab_cannot_hold_is_refused_with_its_line() {
         ("next data set", "the tab holds one data set"),
         ("NEXT", "the tab holds one data set"),
         ("include more.inp", "a file it includes is not read"),
+        ("include: more.inp", "a file it includes is not read"),
         ("local x = 0.1", "the tab has no local variables"),
         ("path 2.5 feff0002.dat", of_all),
         ("path feff0002.dat", of_all),
@@ -462,6 +468,13 @@ fn a_line_of_a_feffit_inp_that_is_not_read_is_told() {
     for silent in [
         "title = any foo 1 text",
         "id 1 first shell",
+        "title: Cu foil, kmin = 9",
+        "Title; kmin = 9",
+        "title-page kmin = 9",
+        "titles kmin = 9",
+        "id: 1 first shell, kmin = 9",
+        "noout id: first shell, kmin = 9",
+        "data: C:\\My Files\\2 local foils.chi",
         "bkg = false",
         "allout = yes, format = ascii out = a b.fit",
         "noout",
@@ -470,6 +483,7 @@ fn a_line_of_a_feffit_inp_that_is_not_read_is_told() {
     ] {
         let said = tab.load(&format!("{PLAIN}{silent}\n")).unwrap();
         assert_eq!(said, "Loaded inp: 3 variable(s), 1/1 path(s).", "{silent}");
+        assert_eq!(tab.0.h.state_mut().feffit.ft_mut().kmin, 3.5, "{silent}");
     }
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
