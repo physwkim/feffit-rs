@@ -787,19 +787,6 @@ pub(super) fn numbered(prefix: &'static str) -> impl Iterator<Item = String> {
     (0..).map(move |at| format!("{prefix}{}", PlaceInList(at).member()))
 }
 
-/// As its digits: a number of the file has a sign.
-impl Stored for u64 {
-    fn store(&self) -> Done<Member> {
-        self.to_string().store()
-    }
-
-    fn read(member: &Member) -> Done<u64> {
-        let digits = String::read(member)?;
-        let number = digits.parse();
-        number.map_err(|_| ProjectError::at("", format!("is {digits:?}, not a whole number")))
-    }
-}
-
 impl<T: Record> Stored for Vec<T> {
     fn store(&self) -> Done<Member> {
         let mut group = Group::of_class("NXcollection");
