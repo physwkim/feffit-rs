@@ -322,7 +322,10 @@ impl BoundedFit {
                 flat = alike(&covar, &rates);
             }
             let near = |&j: &usize| {
-                let within = noise * covar[j][j].sqrt();
+                let within = match flat.contains(&j) {
+                    true => f64::INFINITY,
+                    false => noise * covar[j][j].sqrt(),
+                };
                 !held[j] && !lost[j] && bounds[j].on(bounds[j].to_external(u[j]), within)
             };
             let near: Vec<usize> = (0..n).filter(near).collect();
