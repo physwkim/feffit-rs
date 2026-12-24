@@ -2938,10 +2938,10 @@ impl XafsViewApp {
                 let n = g.energy.len();
                 let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
-                // "Output file"); a single Calc XMU is never numbered.
+                // "Output file").
                 let xmu = self.run_writes(|app| {
                     let mut places = ScanPlaces::of(&app.session.groups);
-                    app.write_xmu_output(&mut places, idx, None)
+                    app.write_xmu_output(&mut places, idx)
                 });
                 let xmu = match xmu {
                     None => String::new(),
@@ -2970,14 +2970,12 @@ impl XafsViewApp {
 
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
     /// to its source file (else in the Data or the Autobk folder), under the
-    /// source's name. `number`, when set, is appended to the stem zero-padded
-    /// ("Output file numbering"). Returns the written file, or a reason on
-    /// failure.
+    /// source's name and its [`file_number`](XasGroup::file_number). Returns the
+    /// written file, or a reason on failure.
     fn write_xmu_output(
         &self,
         places: &mut ScanPlaces,
         idx: usize,
-        number: Option<usize>,
     ) -> Result<std::path::PathBuf, String> {
         let g = &self.session.groups[idx];
         let input = g.filename.as_deref();
@@ -2992,7 +2990,7 @@ impl XafsViewApp {
         let mut stem = input
             .and_then(feffit::xasdata::group_name_from_path)
             .unwrap_or_else(|| g.label.clone());
-        if let Some(i) = number {
+        if let Some(i) = g.file_number {
             stem.push_str(&format!("{i:04}"));
         }
         let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
@@ -3444,7 +3442,7 @@ impl XafsViewApp {
             if g.columns_read.is_none() || g.mu.is_empty() {
                 continue;
             }
-            match self.write_xmu_output(&mut places, i, None) {
+            match self.write_xmu_output(&mut places, i) {
                 Ok(path) => xmu.paths.push(path),
                 Err(e) => (xmu.failed).push(format!("{}: .xmu not written: {e}", g.label)),
             }
@@ -3649,7 +3647,7 @@ impl XafsViewApp {
                     Err(e) => read_fail.push(format!("{}: unreadable: {e}", path.display())),
                 }
             }
-            let mut built: Vec<(XasGroup, Option<usize>)> = Vec::new();
+            let mut built: Vec<XasGroup> = Vec::new();
             let mut build_fail: Vec<String> = Vec::new();
             let results = feffit::xasdata::make_xmu_batch(
                 &files,
@@ -3667,7 +3665,8 @@ impl XafsViewApp {
                         if let (Some(path), Some(s)) = (&group.filename, left_out) {
                             told.push(file_left_out(path, s));
                         }
-                        built.push((group, setup.number.then_some(i + 1)));
+                        group.file_number = setup.number.then_some(i + 1);
+                        built.push(group);
                     }
                     Err(e) => {
                         let name = files
@@ -3686,7 +3685,7 @@ impl XafsViewApp {
             let done = std::sync::atomic::AtomicUsize::new(0);
             let outcomes: Vec<Result<(), ReduceError>> = built
                 .par_iter_mut()
-                .map(|(g, _)| {
+                .map(|g| {
                     let r = feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                     r
@@ -3727,7 +3726,7 @@ impl XafsViewApp {
     /// the manual promises them from this button too — and refresh the plots.
     fn finish_build_xmu(
         &mut self,
-        groups: Vec<(XasGroup, Option<usize>)>,
+        groups: Vec<XasGroup>,
         outcomes: Vec<Result<(), ReduceError>>,
         told: Vec<LogEntry>,
         read_fail: Vec<String>,
@@ -3740,11 +3739,9 @@ impl XafsViewApp {
         let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         // All added first: no `.xmu` lands on a file another of them was read from.
-        let added: Vec<(usize, Option<usize>)> = groups
-            .into_iter()
-            .map(|(group, number)| (self.session.add_group(group), number))
-            .collect();
-        for (&(idx, _), outcome) in added.iter().zip(outcomes) {
+        let added = groups.into_iter().map(|g| self.session.add_group(g));
+        let added: Vec<usize> = added.collect();
+        for (&idx, outcome) in added.iter().zip(outcomes) {
             let label = &self.session.groups[idx].label;
             match outcome {
                 Ok(()) => reduced.push(idx),
@@ -3754,8 +3751,8 @@ impl XafsViewApp {
         let files = self.run_writes(|app| {
             let (mut xmu_saved, mut xmu_failed) = (Vec::new(), Vec::new());
             let mut places = ScanPlaces::of(&app.session.groups);
-            for (idx, number) in added {
-                match app.write_xmu_output(&mut places, idx, number) {
+            for idx in added {
+                match app.write_xmu_output(&mut places, idx) {
                     Ok(path) => xmu_saved.push(path),
                     Err(e) => {
                         let label = &app.session.groups[idx].label;

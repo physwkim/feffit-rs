@@ -7189,8 +7189,17 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
         .handle_mcp_request(crate::mcp::McpRequest::OpenData { args, reply: tx }, &ctx);
     settle(&mut h);
     rx.try_recv().unwrap().unwrap();
-    assert_eq!(start("scan0001.xmu"), e0, "numbered");
-    assert_eq!(start("scan0002_2.xmu"), e0 - 2.0, "numbered");
+    let numbered = |when| {
+        assert_eq!(start("scan0001.xmu"), e0, "numbered, {when}");
+        assert_eq!(start("scan0002_2.xmu"), e0 - 2.0, "numbered, {when}");
+    };
+    numbered("by the import");
+    for name in ["scan0001.xmu", "scan0002_2.xmu", "scan.xmu", "scan_2.xmu"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    h.state_mut().write_text_files().unwrap();
+    numbered("again");
+    assert!(!dir.join("scan.xmu").exists() && !dir.join("scan_2.xmu").exists());
     for name in ["cu.xmu", "scan0002.xmu"] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!(text, SHORT, "{name}");
@@ -10431,7 +10440,7 @@ mod output_files {
             app.session.change(0, |of| *of = g);
             app.save_chi_outputs([0], Ok(None));
             let mut places = ScanPlaces::of(&app.session.groups);
-            app.write_xmu_output(&mut places, 0, None).unwrap();
+            app.write_xmu_output(&mut places, 0).unwrap();
             bench
                 .call("select_groups", &json!({"indices": [0]}))
                 .unwrap();
