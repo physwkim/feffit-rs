@@ -3,14 +3,14 @@
 
 use feffit::project::{Field, Group, Member, PlaceInList, ProjectError};
 
-use super::shared::saved::ENERGY;
+use super::shared::saved::{ENERGY, SPECTRA};
 use super::{
     ERange, LcfFit, LcfForm, LcfResult, LcfSeries, LcfSettings, LcfView, LcfWindow, PcaReco,
     PcaSettings, PcaTrained, PcaWindow, SeriesRow, fittable,
 };
 use crate::group_tools::{Marks, Pick, Said};
 use crate::project::Part;
-use crate::session::Kept;
+use crate::session::{Input, Kept};
 
 pub struct LcfSaved {
     target: Pick,
@@ -72,13 +72,27 @@ feffit::record! {
     struct SeriesRow: "NXcollection" { group, fit }
 }
 
-fn a_weight_for_each_standard(result: &LcfResult, _: &mut Group) -> Result<(), ProjectError> {
-    let (found, wanted) = (result.fit.weights.len(), result.settings.standards.len());
+fn a_weight_for_each_standard(result: &LcfResult, group: &mut Group) -> Result<(), ProjectError> {
+    let LcfSettings {
+        target, standards, ..
+    } = &result.settings;
+    let (found, wanted) = (result.fit.weights.len(), standards.len());
     if found != wanted {
         let problem = format!("has {found} weights for {wanted} standards");
         return Err(ProjectError::at("/fit/weights", problem));
     }
-    Ok(())
+    let Some(target) = target else {
+        return Err(ProjectError::at(
+            "/settings/target",
+            "is of a fit, and unset",
+        ));
+    };
+    let labels = labels([target].into_iter().chain(standards));
+    group.label_rows(&format!("fit/{SPECTRA}"), &labels)
+}
+
+fn labels<'a>(of: impl IntoIterator<Item = &'a Input>) -> Vec<&'a str> {
+    of.into_iter().map(|of| of.label.as_str()).collect()
 }
 
 fn a_weight_for_each_spectrum(fit: &LcfFit, group: &mut Group) -> Result<(), ProjectError> {
@@ -107,18 +121,18 @@ fn a_weight_for_each_spectrum(fit: &LcfFit, group: &mut Group) -> Result<(), Pro
 
 fn the_same_standards_for_each_group(
     series: &LcfSeries,
-    _: &mut Group,
+    group: &mut Group,
 ) -> Result<(), ProjectError> {
     let wanted = series.standards.len();
     for (i, row) in series.rows.iter().enumerate() {
+        let place = format!("rows/{}", PlaceInList(i).member());
         let found = row.fit.as_ref().map_or(wanted, |fit| fit.weights.len());
         if found != wanted {
             let problem = format!("has {found} weights for {wanted} standards");
-            return Err(ProjectError::at(
-                format!("/rows/{}", PlaceInList(i).member()),
-                problem,
-            ));
+            return Err(ProjectError::at(format!("/{place}"), problem));
         }
+        let labels = labels([&row.group].into_iter().chain(&series.standards));
+        group.label_rows(&format!("{place}/fit/{SPECTRA}"), &labels)?;
     }
     Ok(())
 }
@@ -263,6 +277,7 @@ fn a_model_of_its_spectra(trained: &PcaTrained, group: &mut Group) -> Result<(),
         let problem = format!("has {found} groups for {wanted} spectra");
         return Err(ProjectError::at("/settings/training", problem));
     }
+    group.label_rows(SPECTRA, &labels(&settings.training))?;
     group.plot("model/curves", ENERGY, &["components"]);
     Ok(())
 }
@@ -273,11 +288,7 @@ fn a_fit_of_the_unknown(reco: &PcaReco, group: &mut Group) -> Result<(), Project
         let problem = format!("has {found} weights for {wanted} components");
         return Err(ProjectError::at("/fit/weights", problem));
     }
-    let spectra = reco.shared.rows().len();
-    if spectra != 2 {
-        let problem = format!("has {spectra} spectra, not the model's mean and the unknown");
-        return Err(ProjectError::at("/shared/curves/spectra", problem));
-    }
+    group.label_rows(SPECTRA, &["mean", &reco.unknown.label])?;
     group.check_length("fit/curves/data", ENERGY)?;
     group.plot("fit/curves", ENERGY, &["data", "fit"]);
     Ok(())
@@ -349,10 +360,12 @@ impl Part for PcaWindow {
 #[cfg(test)]
 mod tests {
     use eframe::{egui, egui_wgpu::RenderState};
+    use feffit::project::{Group, Member, Value};
     use feffit::xasdata::{DataType, ReduceParams, XasGroup, reduce_group};
 
     use super::super::{LcfView, LcfWindow, PcaWindow};
     use crate::group_tools::{Marks, Pick};
+    use crate::project::put_part;
     use crate::project::stage::{FATES, Screen, Shown, Stage, damaged, is_marked, opened, screen};
     use crate::session::Session;
 
@@ -442,6 +455,24 @@ mod tests {
                     assert!(there.contains(said), "{said}: {there}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_table_of_spectra_says_what_its_rows_are() {
+        let mut root = Group::default();
+        put_part(&mut root, &fitted().state().window).unwrap();
+        put_part(&mut root, &reconstructed().state().window).unwrap();
+        for (result, labels) in [
+            ("lcf/fit/fit", vec!["mixture", "a", "b"]),
+            ("lcf/series/rows/00003/fit", vec!["other", "a", "b"]),
+            ("pca/trained", vec!["mixture", "a", "b"]),
+            ("pca/reconstruction", vec!["mean", "other"]),
+        ] {
+            let place = format!("project/{result}/shared/curves/labels");
+            let labels = labels.into_iter().map(str::to_owned).collect();
+            let labels = Member::from(Value::Texts(labels));
+            assert_eq!(root.member(&place), Some(&labels), "{result}");
         }
     }
 

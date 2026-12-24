@@ -8,8 +8,10 @@ feffit::record! {
     with on_one_grid
 }
 
-/// Of a [`Shared`], its place in the group of what has it.
+// Of a [`Shared`], their places in the group of what has it.
 pub(in crate::analysis_ui) const ENERGY: &str = "shared/curves/energy";
+/// Whoever has it labels the rows.
+pub(in crate::analysis_ui) const SPECTRA: &str = "shared/curves/spectra";
 
 fn on_one_grid(shared: &Shared, group: &mut Group) -> Result<(), ProjectError> {
     if shared.grid.is_empty() || !shared.grid.is_sorted() {
