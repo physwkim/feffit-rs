@@ -220,9 +220,14 @@ pub struct PeakFitWindow {
 }
 
 /// Athena's start of a lineshape's 4th parameter; Pearson7's is lmfit's,
-/// since at 0.5 lmfit's Pearson7 is zero everywhere.
+/// since at 0.5 lmfit's Pearson7 is zero everywhere. It is 0 where a shape has
+/// none, as a project reads it.
 fn fourth(shape: Shape) -> f64 {
-    if shape == Shape::Pearson7 { 1.5 } else { 0.5 }
+    match shape {
+        Shape::Pearson7 => 1.5,
+        shape if shape.nparams() > 3 => 0.5,
+        _ => 0.0,
+    }
 }
 
 fn parse_shape(s: &str) -> Result<Shape, String> {
@@ -539,6 +544,7 @@ impl PeakFitWindow {
                     // The 4th parameter means another thing in each shape.
                     if row.ls.shape != was {
                         row.ls.values[3] = fourth(row.ls.shape);
+                        row.ls.fixed[3] &= row.ls.shape.nparams() > 3;
                     }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(n);
@@ -1025,6 +1031,7 @@ impl PeakFitWindow {
         for (i, v) in [&l.height, &l.center, &l.width, &l.extra]
             .into_iter()
             .enumerate()
+            .take(shape.nparams())
         {
             if let Some(v) = free(v, "a lineshape's fields take any number") {
                 row.ls.values[i] = v;
@@ -1037,7 +1044,7 @@ impl PeakFitWindow {
                     .iter()
                     .position(|n| n == f)
                     .ok_or_else(|| format!("fix {f:?}: give height, center, width or extra"))?;
-                row.ls.fixed[i] = true;
+                row.ls.fixed[i] = i < shape.nparams();
             }
         }
         row.exclude = l.exclude.unwrap_or(false);
