@@ -229,9 +229,24 @@ pub fn save(
     });
     if arrived.is_err() {
         let _ = fs::remove_file(&new.path);
+    } else {
+        // The disk can take its time: others may open the file by now.
+        drop(new);
+        sync_names_beside(&target);
     }
     arrived
 }
+
+/// Has the new file at `target` still be the one there after a power cut. The
+/// save is done without that, and not every file system can do it.
+#[cfg(unix)]
+fn sync_names_beside(target: &Path) {
+    let folder = Path::new(".").join(target.parent().unwrap_or(Path::new("")));
+    let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+}
+
+#[cfg(not(unix))]
+fn sync_names_beside(_: &Path) {}
 
 /// The file at `target`, if there is one, once a project may take its place: one
 /// as `expected` or, without that, any project. No other program writes it for as

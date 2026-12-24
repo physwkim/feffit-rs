@@ -1790,6 +1790,19 @@ mod unix {
         assert_eq!((new.gid(), new.mode() & 0o777), (other, 0o660));
     }
 
+    /// The names in a folder that cannot be read cannot be synced either.
+    #[test]
+    fn a_save_does_not_need_its_folder_synced() {
+        let folder = Folder::new("unread");
+        let inner = folder.join("inner");
+        fs::create_dir(&inner).unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o300)).unwrap();
+        let path = inner.join("a.h5");
+        assert_eq!(write(&path, &small()).unwrap(), None);
+        assert_eq!(open(&path).unwrap(), small());
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     /// As another save does it where the file system has no locks.
     #[test]
     fn a_save_that_loses_its_new_file_to_another_changes_nothing() {
