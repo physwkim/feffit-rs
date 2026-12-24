@@ -150,6 +150,10 @@ versioned independently.
   four minutes while work goes on, and offered at the next start after a
   crash or a power cut. Over MCP: `project`, which needs `drop_unsaved` to
   replace unsaved work.
+- Library: `XasGroup::edits` says what was done to the μ(E) since it was
+  read or made (points removed, smoothing, energy shifts), and
+  `file_number` is the number an import gives the names of the files of
+  a group.
 
 ### Changed
 

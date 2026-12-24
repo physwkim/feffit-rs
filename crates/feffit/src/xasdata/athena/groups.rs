@@ -1292,6 +1292,8 @@ fn export(
         reference: _,
         filename,
         // Not in the format.
+        edits: _,
+        file_number: _,
         columns_read: _,
         it: _,
         iflu: _,

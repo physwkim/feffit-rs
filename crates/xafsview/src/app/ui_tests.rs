@@ -20277,7 +20277,9 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     app.apply_group_changes(vec![GroupChange::Add(added)]);
     let other = app.session.groups[1].clone();
     app.apply_group_changes(vec![GroupChange::Replace(1, other)]);
+    assert_eq!(app.session.groups[0].edits.len(), 1);
     undo(app).unwrap();
+    assert!(app.session.groups[0].edits.is_empty());
 
     edit(app);
     let same = app.session.groups[0].clone();

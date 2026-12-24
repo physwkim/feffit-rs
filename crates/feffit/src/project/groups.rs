@@ -47,6 +47,8 @@ record! {
         energy_shift in "eV",
         energy_shift_error in "eV",
         e0_before_shift,
+        edits,
+        file_number: number,
     }
     "found": "NXparameters" {
         e0 in "eV",

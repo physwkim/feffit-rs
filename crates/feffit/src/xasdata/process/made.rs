@@ -70,6 +70,7 @@ impl XasGroup {
             // It is read from no file and no Athena record, and made anew.
             filename: _,
             columns_read: _,
+            file_number: _,
             athena: _,
             made_from: _,
             // `compute_like` gives it its settings and what they make of it.
@@ -106,7 +107,8 @@ impl XasGroup {
             iref: _,
             stddev: _,
             merged: _,
-            // `left_behind` reads it.
+            // Read of each source below.
+            edits: _,
             e0_before_shift: _,
             // Kept by all, or as `how` says.
             absorber,
@@ -132,6 +134,9 @@ impl XasGroup {
                 .collect(),
             _ => left_behind(source, AlignWith::Mu),
         };
+        group.edits = (sources.iter())
+            .flat_map(|g| g.edits.iter().map(|done| format!("{}: {done}", g.label)))
+            .collect();
         let sources: Vec<&str> = sources.iter().map(|g| g.label.as_str()).collect();
         group.made_from = Some(format!("{} of {}", how.tool(), sources.join(", ")));
         group.absorber = absorber.clone();

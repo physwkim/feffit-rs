@@ -175,7 +175,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
         eee[1..eee.len() - 1].to_vec(),
         rebin_array(energy, mu, &eee),
     );
-    out.edit_columns(|y| {
+    out.edit_columns(None, |y| {
         let along = y.len() == n;
         if along {
             *y = rebin_array(energy, y, &eee);

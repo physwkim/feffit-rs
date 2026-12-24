@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use super::e0::{check_e0, shift_note};
 use super::{NoSlope, ProcessError, change_whole, interp_extrapolated};
+use crate::digits::given;
 use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
@@ -448,7 +449,11 @@ fn move_by(
     group.energy_shift += delta;
     // An alignment's, which gives its own once the group is moved.
     group.energy_shift_error = None;
-    group.clear_derived();
+    let done = (delta != 0.0).then(|| {
+        let by = given(delta, format!("{delta:.3}"));
+        format!("energies moved by {by} eV")
+    });
+    group.edit_columns(done, |_| true);
     stages.run(group, &params)
 }
 

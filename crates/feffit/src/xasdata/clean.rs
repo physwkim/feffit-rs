@@ -66,10 +66,12 @@ fn energy(e: f64) -> String {
 /// entries), then clear the derived reduction stages. Returns the number of
 /// points removed; a no-op (`mask` keeps everything) leaves `group` untouched,
 /// and so does a mask that keeps nothing, which is refused as what was `asked`.
+/// The group tells the rest as what was `done`, of the points it took.
 fn apply_keep_mask(
     group: &mut XasGroup,
     mask: &[bool],
     asked: impl FnOnce() -> String,
+    done: impl FnOnce(&[f64]) -> String,
 ) -> Result<usize, EditError> {
     let removed = removed_count(mask);
     if removed == 0 {
@@ -83,13 +85,19 @@ fn apply_keep_mask(
             to,
         });
     }
+    let gone: Vec<bool> = mask.iter().map(|keep| !keep).collect();
+    let done = done(&select(&gone, &group.energy));
     group.energy = select(mask, &group.energy);
     group.mu = select(mask, &group.mu);
-    group.edit_columns(|y| {
+    group.edit_columns(Some(done), |y| {
         *y = select(mask, y);
         true
     });
     Ok(removed)
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 fn check(group: &XasGroup) -> Result<(), BadNumber> {
@@ -101,9 +109,12 @@ fn check(group: &XasGroup) -> Result<(), BadNumber> {
 pub fn deglitch_point(group: &mut XasGroup, e: f64) -> Result<usize, EditError> {
     check(group)?;
     let mask = deglitch_point_mask(&group.energy, e)?;
-    apply_keep_mask(group, &mask, || {
-        format!("removing the point nearest {} eV (e)", energy(e))
-    })
+    apply_keep_mask(
+        group,
+        &mask,
+        || format!("removing the point nearest {} eV (e)", energy(e)),
+        |gone| format!("removed the point at {} eV", energy(gone[0])),
+    )
 }
 
 /// Remove a range of points relative to `e1` (and `e2` for
@@ -117,16 +128,26 @@ pub fn deglitch_range(
 ) -> Result<usize, EditError> {
     check(group)?;
     let mask = deglitch_range_mask(&group.energy, side, e1, e2)?;
-    apply_keep_mask(group, &mask, || {
-        let (e1, e2) = (energy(e1), energy(e2));
-        match side {
+    let (e1, e2) = (energy(e1), energy(e2));
+    apply_keep_mask(
+        group,
+        &mask,
+        || match side {
             RangeSide::Above => format!("removing the points from {e1} eV (e1) up"),
             RangeSide::Below => format!("removing the points below {e1} eV (e1)"),
             RangeSide::Between => {
                 format!("removing the points between {e1} and {e2} eV (e1 and e2)")
             }
-        }
-    })
+        },
+        |gone| {
+            let points = count(gone.len(), "point");
+            match side {
+                RangeSide::Above => format!("removed {points} from {e1} eV up"),
+                RangeSide::Below => format!("removed {points} below {e1} eV"),
+                RangeSide::Between => format!("removed {points} between {e1} and {e2} eV"),
+            }
+        },
+    )
 }
 
 /// The rolling-median window [`find_glitches`] / [`auto_deglitch`] detect with:
@@ -153,9 +174,15 @@ pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, EditError
     check(group)?;
     let drop = glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?;
     let mask = drop_indices_mask(&group.energy, &drop);
-    apply_keep_mask(group, &mask, || {
-        format!("removing the glitches found at {nsig}σ (nsig)")
-    })
+    apply_keep_mask(
+        group,
+        &mask,
+        || format!("removing the glitches found at {nsig}σ (nsig)"),
+        |gone| {
+            let points = count(gone.len(), "glitch point");
+            format!("removed {points} found at {nsig} sigma")
+        },
+    )
 }
 
 /// Trim the spectrum to the inclusive energy window `[lo, hi]` (XAFSView "Edit
@@ -164,9 +191,19 @@ pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, EditError
 pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, EditError> {
     check(group)?;
     let mask = trim_mask(&group.energy, lo, hi)?;
-    apply_keep_mask(group, &mask, || {
-        format!("trimming to {} to {} eV (lo to hi)", energy(lo), energy(hi))
-    })
+    let data = finite_span(group.energy.iter().copied());
+    apply_keep_mask(
+        group,
+        &mask,
+        || format!("trimming to {} to {} eV (lo to hi)", energy(lo), energy(hi)),
+        |_| {
+            // An open end is where the data end.
+            let (from, to) = data.unwrap_or((lo, hi));
+            let or = |end: f64, open| energy(if end.is_finite() { end } else { open });
+            let (lo, hi) = (or(lo.min(hi), from), or(lo.max(hi), to));
+            format!("trimmed to {lo} to {hi} eV")
+        },
+    )
 }
 
 /// Smooth `mu(E)` in place with larch's convolution smoother
@@ -188,7 +225,12 @@ pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> Result<(
         return Err(ReduceError::NotIncreasing);
     }
     group.mu = smooth(&group.energy, &group.mu, sigma, min_step, 5, form)?;
-    group.clear_derived();
+    let form = match form {
+        SmoothForm::Lorentzian => "Lorentzian",
+        SmoothForm::Gaussian => "Gaussian",
+    };
+    let done = format!("smoothed with a {form} of sigma {} eV", energy(sigma));
+    group.edit_columns(Some(done), |_| true);
     Ok(())
 }
 

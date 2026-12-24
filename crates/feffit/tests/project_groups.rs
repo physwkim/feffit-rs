@@ -204,6 +204,8 @@ fn full() -> XasGroup {
                 found: x(),
             },
         ],
+        edits: vec![text("a: smoothed"), text("moved")],
+        file_number: Some(7),
     }
 }
 
@@ -494,6 +496,8 @@ impl Rng {
                 shift: rng.number(),
                 found: rng.number(),
             }),
+            edits: self.list(Rng::name),
+            file_number: self.maybe(Rng::index),
         }
     }
 }

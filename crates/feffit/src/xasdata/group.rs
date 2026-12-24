@@ -204,6 +204,15 @@ pub struct XasGroup {
     /// own energies are the shifted ones, which do not.
     #[serde(default)]
     pub e0_before_shift: Vec<E0BeforeShift>,
+    /// What was done to its μ(E) since it was read or made, in order; ahead of
+    /// that, for one that a tool made, what was done to its sources before.
+    /// Nothing for a μ(E) as it was read.
+    #[serde(default)]
+    pub edits: Vec<String>,
+    /// The number that its import puts in the names of its files, where the
+    /// user has files numbered.
+    #[serde(default)]
+    pub file_number: Option<usize>,
 }
 
 /// Athena's data types of μ(E).
@@ -406,17 +415,22 @@ impl XasGroup {
     /// normalize/AUTOBK/FT results are never shown against the new data; the
     /// user re-runs reduction to repopulate them.
     pub fn clear_derived(&mut self) {
-        self.edit_columns(|_| true);
+        self.edit_columns(None, |_| true);
     }
 
     /// What an edit of the raw spectrum does to each field: a column kept
     /// point for point with `mu` goes through `column`, which says whether it
     /// is kept, and every derived stage is dropped. `energy` and `mu` are the
-    /// caller's to edit.
-    pub(crate) fn edit_columns(&mut self, mut column: impl FnMut(&mut Vec<f64>) -> bool) {
+    /// caller's to edit; one that has says what it has `done` to them.
+    pub(crate) fn edit_columns(
+        &mut self,
+        done: Option<String>,
+        mut column: impl FnMut(&mut Vec<f64>) -> bool,
+    ) {
         let XasGroup {
             energy: _,
             mu: _,
+            edits,
             // Whose spectrum it is, and its settings.
             label: _,
             filename: _,
@@ -433,6 +447,7 @@ impl XasGroup {
             absorber: _,
             merged: _,
             e0_before_shift: _,
+            file_number: _,
             // The columns.
             i0,
             it,
@@ -470,6 +485,7 @@ impl XasGroup {
             chiq_re,
             chiq_im,
         } = self;
+        edits.extend(done);
         for c in [i0, it, iflu, iref, signal, stddev] {
             c.take_if(|y| !column(y));
         }

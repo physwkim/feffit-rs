@@ -196,6 +196,8 @@ fn mu_group() -> XasGroup {
         shift: 1.5,
         found: 8982.0,
     }];
+    g.edits = vec!["trimmed".to_owned()];
+    g.file_number = Some(4);
     g
 }
 
@@ -390,10 +392,11 @@ const MADE: Table = &[
     ),
     ("it iflu iref", "........", "columns μ(E) was made of"),
     (
-        "filename columns_read.* athena.*",
+        "filename file_number columns_read.* athena.*",
         "........",
         "it is of no file and no record",
     ),
+    ("edits", "SSSSSSSS", "each source's, with its label"),
     (
         "energy_shift energy_shift_error",
         "........",
@@ -488,7 +491,7 @@ struct Edit {
 }
 
 const E0: &str = "reduced_with.pre.e0";
-const POINTS: &str = "energy mu i0 it iflu iref signal stddev reference.mu";
+const POINTS: &str = "energy mu i0 it iflu iref signal stddev reference.mu edits";
 
 fn edits() -> Vec<Edit> {
     use Computed::{Again, Dropped};
@@ -544,13 +547,13 @@ fn edits() -> Vec<Edit> {
         edit(
             "shift_group",
             |g| shift_group(g, 0.25, None, &ReduceParams::default()).unwrap(),
-            "energy energy_shift energy_shift_error",
+            "energy energy_shift energy_shift_error edits",
             Again,
         ),
         edit(
             "apply_alignment",
             |g| apply_alignment(g, 0.25, Some(0.5), &ReduceParams::default()).unwrap(),
-            "energy energy_shift energy_shift_error",
+            "energy energy_shift energy_shift_error edits",
             Again,
         ),
         edit(
@@ -558,7 +561,7 @@ fn edits() -> Vec<Edit> {
             |g| {
                 calibrate_group(g, 8980.0, 8979.0, AlignWith::Mu, &ReduceParams::default()).unwrap()
             },
-            "energy energy_shift energy_shift_error reduced_with.pre.e0",
+            "energy energy_shift energy_shift_error reduced_with.pre.e0 edits",
             Again,
         ),
         edit(
@@ -573,7 +576,7 @@ fn edits() -> Vec<Edit> {
                 )
                 .unwrap()
             },
-            "energy energy_shift energy_shift_error reference.e0",
+            "energy energy_shift energy_shift_error reference.e0 edits",
             Again,
         ),
         edit(
@@ -623,7 +626,7 @@ fn edits() -> Vec<Edit> {
         edit(
             "smooth_mu",
             |g| smooth_mu(g, 1.0, SmoothForm::Gaussian).unwrap(),
-            "mu",
+            "mu edits",
             Dropped,
         ),
         edit(
@@ -673,6 +676,74 @@ fn an_edit_in_place_changes_only_what_it_is_about() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A group tells what was done to its μ(E), in order, and nothing of an edit
+/// that did nothing or failed.
+#[test]
+fn a_group_tells_what_was_done_to_its_mu() {
+    let mut g = XasGroup {
+        edits: Vec::new(),
+        ..mu_group()
+    };
+    let any = ReduceParams::default();
+    let at = g.energy[3];
+    let removed = deglitch_range(&mut g, RangeSide::Below, at, 0.0).unwrap();
+    assert_eq!(removed, 3);
+    deglitch_point(&mut g, at).unwrap();
+    let above = g.energy[g.energy.len() - 1];
+    deglitch_range(&mut g, RangeSide::Above, above, f64::NAN).unwrap();
+    assert_eq!(auto_deglitch(&mut g, 3.0), Ok(1));
+    trim(&mut g, 9500.0, 8800.0).unwrap();
+    smooth_mu(&mut g, 1.5, SmoothForm::Lorentzian).unwrap();
+    shift_group(&mut g, 0.25, None, &any).unwrap();
+    apply_alignment(&mut g, -0.1234, None, &any).unwrap();
+    let told = [
+        format!("removed 3 points below {at:.2} eV"),
+        format!("removed the point at {at:.2} eV"),
+        format!("removed 1 point from {above:.2} eV up"),
+        "removed 1 glitch point found at 3 sigma".to_owned(),
+        "trimmed to 8800.00 to 9500.00 eV".to_owned(),
+        "smoothed with a Lorentzian of sigma 1.50 eV".to_owned(),
+        "energies moved by 0.250 eV".to_owned(),
+        "energies moved by -0.123 eV".to_owned(),
+    ];
+    assert_eq!(g.edits, told);
+
+    // An end that is left open is where the data end.
+    let (first, last) = (g.energy[0], g.energy[g.energy.len() - 1]);
+    let mut open = g.clone();
+    trim(&mut open, 9000.0, f64::INFINITY).unwrap();
+    trim(&mut open, 9300.0, f64::NEG_INFINITY).unwrap();
+    let told_open = [
+        format!("trimmed to 9000.00 to {last:.3} eV"),
+        format!("trimmed to {:.3} to 9300.00 eV", open.energy[0]),
+    ];
+    assert_eq!(open.edits[told.len()..], told_open);
+    assert!(first < 9000.0);
+
+    trim(&mut g, 0.0, 1e5).unwrap();
+    trim(&mut g, 1.0, 2.0).unwrap_err();
+    smooth_mu(&mut g, f64::NAN, SmoothForm::Gaussian).unwrap_err();
+    shift_group(&mut g, 0.0, None, &any).unwrap();
+    change_data_type(&mut g, DataType::Xanes, false, &any).unwrap();
+    set_e0(&mut g, E0Method::Default, &any).unwrap();
+    assert_eq!(g.edits, told);
+
+    let mut second = XasGroup {
+        label: "b".to_owned(),
+        edits: vec!["smoothed".to_owned()],
+        ..g.clone()
+    };
+    second.mu.iter_mut().for_each(|m| *m *= 0.9);
+    g.edits.truncate(2);
+    let merged = merge_groups(&[&g, &second], MergeSpace::Mu, MergeWeight::Importance);
+    let told = [
+        format!("cu: {}", told[0]),
+        format!("cu: {}", told[1]),
+        "b: smoothed".to_owned(),
+    ];
+    assert_eq!(merged.unwrap().group.edits, told);
 }
 
 /// A public function that takes a group to change has a case above, or a
@@ -921,6 +992,8 @@ fn a_chi_alone_is_kept_by_every_edit() {
 const NOT_IN_A_PROJECT: &[(&str, &str, &str)] = &[
     ("filename", "MXC", "the project is its file"),
     ("columns_read.*", "MX", "a record has no columns of a file"),
+    ("edits", "MXC", "it is read from the project as it is there"),
+    ("file_number", "MX", "no import of numbered files read it"),
     (
         "made_from",
         "MXC",
@@ -998,6 +1071,7 @@ fn chi_group() -> XasGroup {
         absorber: mu.absorber,
         merged: mu.merged,
         e0_before_shift: mu.e0_before_shift,
+        edits: mu.edits,
         ..XasGroup::from_chi("chi", mu.k.unwrap(), mu.chi.unwrap())
     }
 }
