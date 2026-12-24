@@ -3,7 +3,7 @@ use feffit::project::{Group, ProjectError};
 use super::Shared;
 
 feffit::record! {
-    struct Shared: "NXcollection" { lo in "eV", hi in "eV", cut_by }
+    struct Shared: "NXcollection" { lo as "emin" in "eV", hi as "emax" in "eV", cut_by }
     "curves": "NXdata" { grid as "energy" in "eV", rows as "spectra" }
     with on_one_grid
 }

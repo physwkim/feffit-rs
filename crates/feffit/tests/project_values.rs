@@ -6,7 +6,7 @@
 mod tree;
 
 use feffit::project::{
-    Data, Grid, Group, Link, Member, ProjectError, Value, open, put, save, take,
+    Attribute, Data, Grid, Group, Link, Member, ProjectError, Value, open, put, save, take,
 };
 use tree::{Folder, Rng, contents};
 
@@ -35,7 +35,7 @@ feffit::record! {
 
 feffit::record! {
     struct All: "NXcollection" {
-        range in "eV", places: place, count: number, known, table, small, smalls, wide, wides, fit,
+        range: ends as "e" in "eV", places: place, count: number, known, table, small, smalls, wide, wides, fit,
     }
 }
 
@@ -181,6 +181,62 @@ feffit::record! {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct Ranges {
+    of_the_fit: (f64, f64),
+    of_the_plot: Option<(f64, f64)>,
+}
+
+feffit::record! {
+    struct Ranges: "NXcollection" {
+        of_the_fit: ends as "e" in "eV" [relative_to = "e0", from = "the edge"],
+        of_the_plot: ends as "k" in "1/angstrom",
+    }
+}
+
+#[test]
+fn a_range_is_stored_as_its_two_ends() {
+    let mut ranges = Ranges {
+        of_the_fit: (-20.0, 30.0),
+        of_the_plot: Some((3.0, 12.0)),
+    };
+    let mut root = Group::default();
+    put(&mut root, "ranges", &ranges).unwrap();
+    let relative: &[_] = &[("from", "the edge"), ("relative_to", "e0"), ("units", "eV")];
+    let of_k: &[_] = &[("units", "1/angstrom")];
+    for (name, wanted, attributes) in [
+        ("emin", -20.0, relative),
+        ("emax", 30.0, relative),
+        ("kmin", 3.0, of_k),
+        ("kmax", 12.0, of_k),
+    ] {
+        let Some(Member::Data(end)) = root.member(&format!("ranges/{name}")) else {
+            panic!("{name}: {root:?}");
+        };
+        assert_eq!(end.value, Value::Real(wanted), "{name}");
+        let said = end.attributes.iter().map(|(name, text)| match text {
+            Attribute::Text(text) => (name.as_str(), text.as_str()),
+            other => panic!("{name}: {other:?}"),
+        });
+        assert_eq!(said.collect::<Vec<_>>(), attributes, "{name}");
+    }
+    assert_eq!(take::<Ranges>(&mut root, "ranges").unwrap(), ranges);
+
+    ranges.of_the_plot = None;
+    put(&mut root, "ranges", &ranges).unwrap();
+    let mut half = root.clone();
+    assert_eq!(take::<Ranges>(&mut root, "ranges").unwrap(), ranges);
+    let Some(Member::Group(stored)) = half.members.get_mut("ranges") else {
+        unreachable!("it was put there");
+    };
+    let kmax = Attribute::Texts(vec!["kmax".to_owned()]);
+    stored.attributes.insert("unset".to_owned(), kmax);
+    let kmin = Value::Real(3.0).into();
+    stored.members.insert("kmin".to_owned(), kmin);
+    let refused = message(take::<Ranges>(&mut half, "ranges"));
+    assert!(refused.starts_with("/ranges@unset: "), "{refused}");
+}
+
 #[test]
 fn a_place_in_a_list_is_stored_as_the_number_of_the_member_there() {
     let picked = Picked {
@@ -295,17 +351,7 @@ fn what_has_no_form_in_the_file_is_not_saved() {
 fn what_stands_for_no_value_is_refused_with_its_place() {
     let other_nan = f64::from_bits(0xfff8_0000_0000_0123);
     let table = |rows, columns, values| Value::Grid(Grid::new(rows, columns, values).unwrap());
-    let cases: [(&str, Member, &str); 15] = [
-        (
-            "range",
-            Value::Reals(vec![1.0]).into(),
-            "has 1 numbers, not two",
-        ),
-        (
-            "range",
-            Value::Reals(vec![1.0, 2.0, 3.0]).into(),
-            "has 3 numbers, not two",
-        ),
+    let cases: [(&str, Member, &str); 13] = [
         (
             "places",
             Value::Wholes(vec![1, 0]).into(),

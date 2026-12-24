@@ -42,7 +42,11 @@ record! {
 }
 
 record! {
-    struct Region: "NXparameters" { space, emin in "eV", emax in "eV" }
+    struct Region: "NXparameters" {
+        space,
+        emin in "eV" [relative_to = "e0"],
+        emax in "eV" [relative_to = "e0"],
+    }
 }
 
 record! {

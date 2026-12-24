@@ -18,7 +18,7 @@ record! {
 }
 
 record! {
-    struct AlignFit: "NXparameters" { range in "eV", smooth }
+    struct AlignFit: "NXparameters" { range: ends as "e" in "eV" [relative_to = "e0"], smooth }
 }
 
 record! {

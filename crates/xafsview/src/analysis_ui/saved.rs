@@ -30,7 +30,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct ERange: "NXparameters" { emin in "eV", emax in "eV", default in "eV" }
+    struct ERange: "NXparameters" { emin in "eV", emax in "eV", default: ends as "default_e" in "eV" }
 }
 
 feffit::record! {
@@ -38,7 +38,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct LcfForm: "NXparameters" { use_flat, range in "eV", bounded }
+    struct LcfForm: "NXparameters" { use_flat, range: ends as "e" in "eV", bounded }
 }
 
 feffit::record! {
@@ -229,7 +229,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct PcaSettings: "NXparameters" { training, left_out, use_flat, range in "eV" }
+    struct PcaSettings: "NXparameters" { training, left_out, use_flat, range: ends as "e" in "eV" }
 }
 
 feffit::record! {

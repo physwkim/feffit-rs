@@ -51,7 +51,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct Grid: "NXparameters" { start in "eV", stop in "eV", steps: number } with of_a_length
+    struct Grid: "NXparameters" { start as "emin" in "eV", stop as "emax" in "eV", steps: number } with of_a_length
 }
 
 /// A [`MapView`] without its rendering.

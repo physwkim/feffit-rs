@@ -51,6 +51,11 @@ pub trait Field: Sized {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaceInList<T>(pub T);
 
+/// The two ends of a range, or none: a member each, `emin` and `emax` for the
+/// name `e`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ends<T>(pub T);
+
 /// A whole number that is no [`PlaceInList`]: a count, or one that a user typed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Number<T>(pub T);
@@ -139,6 +144,39 @@ impl<T: Stored> Field for Option<T> {
     }
 }
 
+impl Ends<Option<(f64, f64)>> {
+    fn both(name: &str) -> [String; 2] {
+        ["min", "max"].map(|end| format!("{name}{end}"))
+    }
+}
+
+impl Field for Ends<Option<(f64, f64)>> {
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
+        let (min, max) = self.0.unzip();
+        for (name, end) in Self::both(name).iter().zip([min, max]) {
+            end.put(name, attributes, group)?;
+        }
+        Ok(())
+    }
+
+    fn take(name: &str, group: &Group) -> Done<Self> {
+        let [min, max] = Self::both(name);
+        let (min, max): (Option<f64>, _) = (Field::take(&min, group)?, Field::take(&max, group)?);
+        Ok(Ends(min.zip(max)))
+    }
+}
+
+impl Field for Ends<(f64, f64)> {
+    fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Done<()> {
+        Ends(Some(self.0)).put(name, attributes, group)
+    }
+
+    fn take(name: &str, group: &Group) -> Done<Self> {
+        let [min, max] = Ends::both(name);
+        Ok(Ends((Field::take(&min, group)?, Field::take(&max, group)?)))
+    }
+}
+
 /// Makes a type [`Stored`](crate::project::Stored).
 ///
 /// A struct is a group of the NeXus class given, a field a member of it, by
@@ -179,7 +217,8 @@ impl<T: Stored> Field for Option<T> {
 /// A field that is a `usize`, or a list of them, says which it is: `at: place`
 /// is a [`PlaceInList`](crate::project::PlaceInList), counted from 1 in the
 /// file, and `points: number` a [`Number`](crate::project::Number) as it is. It
-/// does not compile without.
+/// does not compile without. A pair of numbers is a range and two members, `emin`
+/// and `emax` for `range: ends as "e"`.
 ///
 /// Sections after the fields put the fields they list in a group of their
 /// own. `with` names a function that is given the value and its group after
@@ -321,9 +360,11 @@ macro_rules! record {
     (@name $field:ident $name:literal) => { $name };
     (@put [] $value:ident) => { $value };
     (@put [place] $value:ident) => { &$crate::project::PlaceInList($value.clone()) };
+    (@put [ends] $value:ident) => { &$crate::project::Ends($value.clone()) };
     (@put [number] $value:ident) => { &$crate::project::Number($value.clone()) };
     (@take [] $taken:expr) => { $taken };
     (@take [place] $taken:expr) => {{ let $crate::project::PlaceInList(value) = $taken; value }};
+    (@take [ends] $taken:expr) => {{ let $crate::project::Ends(value) = $taken; value }};
     (@take [number] $taken:expr) => {{ let $crate::project::Number(value) = $taken; value }};
     (@tags [] $($tag:ident = $text:literal),*) => { &[$((stringify!($tag), $text)),*] };
     (@tags [$units:literal] $($tag:ident = $text:literal),*) => {
@@ -642,21 +683,6 @@ impl<T: Record> Stored for Vec<T> {
         let group = member.as_group()?;
         let names = numbered("").take(group.members.len());
         names.map(|name| T::take(&name, group)).collect()
-    }
-}
-
-/// As a list of two numbers.
-impl Stored for (f64, f64) {
-    fn store(&self) -> Done<Member> {
-        vec![self.0, self.1].store()
-    }
-
-    fn read(member: &Member) -> Done<(f64, f64)> {
-        let numbers = Vec::<f64>::read(member)?;
-        let [first, last] = <[f64; 2]>::try_from(numbers).map_err(|numbers| {
-            ProjectError::at("", format!("has {} numbers, not two", numbers.len()))
-        })?;
-        Ok((first, last))
     }
 }
 
