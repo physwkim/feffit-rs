@@ -24,7 +24,7 @@ use crate::widgets::{file_name_of, keyed_row, select_list, when_some};
 /// The staged set survives navigation, so files can be gathered from several
 /// folders into one selection; only the *Available* listing follows the folder.
 /// Each staged file carries the host's tag `T` for it, given when it was staged
-/// (Plot Data's graph item, which the selector may have left since).
+/// (for Plot Data the graph item, which the selector may have left since).
 #[derive(Clone)]
 pub struct FileBrowser<T = ()> {
     /// The folder being browsed.

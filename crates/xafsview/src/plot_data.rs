@@ -338,9 +338,8 @@ pub struct PlotDataWindow {
     /// Whether the "Add / remove data files" picker is open.
     picker_open: bool,
     /// Folder navigation + the two-pane staging list (shared with the Open-data
-    /// loader, so both windows browse and delete through the same code), each
-    /// staged file tagged with the graph item it is read as.
-    browser: FileBrowser<GraphItem>,
+    /// loader, so both windows browse and delete through the same code).
+    browser: FileBrowser<Staged>,
     /// Outcome of the last load (shown in the Files section).
     pick_status: String,
     /// The configured "Results" folder (`Folders.results_dir`), kept in sync by
@@ -1055,7 +1054,8 @@ impl PlotDataWindow {
                         // panes get exactly what is left.
                         let list_h = ui.available_height().max(160.0);
                         let item = s.graph_item;
-                        if s.browser.panes(ui, list_h, item, |p| item.matches(p)) {
+                        let read = Staged::Read(item);
+                        if s.browser.panes(ui, list_h, read, |p| item.matches(p)) {
                             // The staged set is what OK/Append will load;
                             // nothing to do until then, but a stale status line
                             // would mislead.
@@ -1304,10 +1304,10 @@ impl PlotDataWindow {
         self.browser.refresh(|p| item.matches(p));
     }
 
-    /// Reconcile the loaded set to the staged selection: reuse the traces
-    /// still selected (no re-read, so their original graph item is kept), load
-    /// the newly-staged files as the graph item each was staged as, and drop
-    /// the ones removed in the picker. Display order follows the staged list.
+    /// Reconcile the loaded set to the staged selection: keep the traces never
+    /// taken off in the picker (no re-read, so their original graph item is
+    /// kept), load the newly-staged files as the graph item each was staged as,
+    /// and drop the others. Display order follows the staged list.
     /// `log` and `pick_status` name the files that failed to load, and `log`
     /// what was not read of the others, which the file list shows.
     fn load_staged(&mut self, log: &mut StatusLog) {
@@ -1953,39 +1953,49 @@ fn x_at_y_in_range(x: &[f64], y: &[f64], target: f64, lo: f64, hi: f64) -> Optio
     x_at_y(&xs, &ys, target)
 }
 
-/// The distinct files behind `loaded` with the item each was read as, in
-/// display order: a `*.result` is one file behind several curves.
-fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, GraphItem)> {
+/// What a file in the picker's "Selected Data" stands for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Staged {
+    /// The curves plotted of it, as they are.
+    Plotted,
+    /// A reading of it as this graph item, also where it was plotted before it
+    /// was taken off and picked again.
+    Read(GraphItem),
+}
+
+/// The distinct files behind `loaded`, in display order: a `*.result` is one
+/// file behind several curves.
+fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, Staged)> {
     let mut seen = HashSet::new();
     loaded
         .iter()
         .filter(|t| seen.insert(&t.path))
-        .map(|t| (t.path.clone(), t.item))
+        .map(|t| (t.path.clone(), Staged::Plotted))
         .collect()
 }
 
-/// The traces for the `staged` files, in staged order: a file already in
-/// `prev` keeps all its traces as they are, any other is `read` as the item it
-/// was staged as, which gives its traces and why any of them failed. Returns
-/// the traces and the failures, each with its file; unstaged traces are
-/// dropped.
+/// The traces for the `staged` files, in staged order: those in `prev` of a
+/// file staged as it is plotted, and what `read` gives for any other, its
+/// traces and why any of them failed. Returns the traces and the failures,
+/// each with its file; unstaged traces are dropped.
 fn reconcile(
     mut prev: Vec<LoadedTrace>,
-    staged: Vec<(PathBuf, GraphItem)>,
+    staged: Vec<(PathBuf, Staged)>,
     mut read: impl FnMut(&std::path::Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
 ) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
     let mut loaded = Vec::new();
     let mut failures = Vec::new();
-    for (path, item) in staged {
-        let (kept, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
+    for (path, staged) in staged {
+        let (plotted, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
         prev = rest;
-        if !kept.is_empty() {
-            loaded.extend(kept);
-            continue;
+        match staged {
+            Staged::Plotted => loaded.extend(plotted),
+            Staged::Read(item) => {
+                let (traces, failed) = read(&path, item);
+                loaded.extend(traces);
+                failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
+            }
         }
-        let (traces, failed) = read(&path, item);
-        loaded.extend(traces);
-        failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
     }
     (loaded, failures)
 }
@@ -2317,8 +2327,8 @@ mod tests {
     #[test]
     fn each_new_file_is_read_as_the_item_it_was_staged_as() {
         let staged = vec![
-            (PathBuf::from("a_k.chi"), GraphItem::ChiK),
-            (PathBuf::from("r.result"), GraphItem::Result),
+            (PathBuf::from("a_k.chi"), Staged::Read(GraphItem::ChiK)),
+            (PathBuf::from("r.result"), Staged::Read(GraphItem::Result)),
         ];
         let (loaded, failures) = reconcile(Vec::new(), staged, |path, item| {
             let mut t = trace(path.to_str().unwrap(), "t");

@@ -853,6 +853,9 @@ versioned independently.
   gives no value for, with the value that stays.
 - A title in a `feffit.inp` sets nothing; `title = Cu foil, kmin = 9`
   set kmin to 9.
+- A file taken off in Plot Data's picker and picked again is read again,
+  as the graph item picked by then. It kept its earlier curves, a
+  transmission scan picked again as fluorescence its transmission.
 
 ## [0.4.1] - 2026-12-17
 

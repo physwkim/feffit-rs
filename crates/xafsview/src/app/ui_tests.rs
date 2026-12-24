@@ -23707,6 +23707,52 @@ fn a_result_of_several_curves_counts_as_one_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A file taken off in the picker and picked again is read again, as the graph
+/// item chosen by then and as it is on disk by then.
+#[test]
+fn a_plotted_file_picked_again_is_read_again() {
+    // ln(I0/It) is highest at 8901 eV, If/I0 at 8903 eV, in the second at 8900.
+    let scan = "scan\nEnergy\tI0\tIt\tIf\n8900\t100\t50\t10\n8901\t100\t20\t20\n\
+                8902\t100\t60\t30\n8903\t100\t70\t40\n";
+    let dir = folder("pickedagain", &[("scan.000", scan)]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "Transmission"}));
+    // The picker's rows are drawn after the window's.
+    let press = |h: &mut Harness<'static, XafsViewApp>, labels: &[&str]| {
+        for label in labels {
+            h.get_all_by_label(label).last().unwrap().click_accesskit();
+            h.run();
+        }
+    };
+    let again = [
+        "ADD or DEL Data Files…",
+        "scan.000",
+        "<=",
+        "scan.000",
+        "=>",
+        "OK",
+    ];
+    let peak = |h: &mut Harness<'static, XafsViewApp>, item: &str, peak: &str| {
+        let shown = plot_data(h, json!({}));
+        assert!(shown.contains(&format!("displayed {item} vs")), "{shown}");
+        press(h, &["Catch peaks (loaded)"]);
+        h.get_by_label(&format!("scan.000:  {peak}"));
+    };
+    press(&mut h, &["ADD or DEL Data Files…", "scan.000", "=>", "OK"]);
+    peaks_up_to(&mut h, "9000");
+    peak(&mut h, "Transmission", "x = 8901.0000, y = 1.60944");
+
+    plot_data(&mut h, json!({"graph_item": "Fluorescence"}));
+    press(&mut h, &again);
+    peak(&mut h, "Fluorescence", "x = 8903.0000, y = 0.40000");
+
+    std::fs::write(dir.join("scan.000"), scan.replace("\t10\n", "\t90\n")).unwrap();
+    press(&mut h, &again);
+    peak(&mut h, "Fluorescence", "x = 8900.0000, y = 0.90000");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A point the detector gave nothing for is no peak, and those before it count.
 #[test]
 fn peaks_are_caught_around_a_missing_point() {
@@ -26340,8 +26386,12 @@ fn a_deletion_takes_only_what_it_deleted_from_the_plot() {
         assert!(shown[1] > 0 && shown[2] > 0, "{shown:?}");
     };
     plotted(&h);
+    // Picked again it is read again, and a folder does not read; the file that
+    // stayed selected needs no reading.
     press(&mut h, &["Close", "OK"]);
-    plotted(&h);
+    let line = h.state().status.line();
+    assert_eq!(line, "Showing 1 file(s); 1 could not be read.");
+    assert!(h.query_all_by_label("ck.chi").count() > 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
