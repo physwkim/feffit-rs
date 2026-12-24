@@ -16703,7 +16703,7 @@ mod held_results {
                 let on_screen = marks(h);
                 let shown = on_screen.join("\n");
                 // More names than fit on the screen are counted there.
-                if !names(&shown) && !(of.len() > 4 && shown.contains(" and 1 more")) {
+                if !(names(&shown) || (of.len() > 4 && shown.contains(" and 1 more"))) {
                     wrong(format!("on the screen: {shown:?}"));
                 }
                 let (told1, saved1) = (read(h), save(h));
