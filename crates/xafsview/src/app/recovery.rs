@@ -18,6 +18,7 @@ use super::project_file::Known;
 use super::unsaved::digest;
 use super::{XafsViewApp, file_name_of};
 use crate::outputs::own_file;
+use crate::project::WITHOUT;
 use crate::session::Groups;
 
 /// The least time from one gathering of the work to the next.
@@ -36,8 +37,7 @@ const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 const OF: &str = "recovery_of";
 const KEPT: &str = "recovery_kept";
 const GROUPS: &str = "recovery_groups";
-const WITHOUT: &str = "recovery_without";
-const NOTES: [&str; 4] = [OF, KEPT, GROUPS, WITHOUT];
+const NOTES: [&str; 3] = [OF, KEPT, GROUPS];
 
 /// The files of one session. That with its work is offered for as long as the
 /// lock file is there and no program holds that locked.
@@ -164,8 +164,6 @@ pub(super) struct Notes {
     /// The [`digest`] of what that had.
     kept: Option<u64>,
     groups: i64,
-    /// What could not be stored.
-    without: Vec<String>,
 }
 
 impl Notes {
@@ -178,14 +176,11 @@ impl Notes {
             put(KEPT, Attribute::Whole(kept.cast_signed()));
         }
         put(GROUPS, Attribute::Whole(self.groups));
-        if !self.without.is_empty() {
-            put(WITHOUT, Attribute::Texts(self.without.clone()));
-        }
     }
 
     /// Those of a recovery file, which a project file has none of.
     pub(super) fn take(attributes: &mut Attributes) -> Option<Notes> {
-        let [of, kept, groups, without] = NOTES.map(|name| attributes.remove(name));
+        let [of, kept, groups] = NOTES.map(|name| attributes.remove(name));
         let Some(Attribute::Whole(groups)) = groups else {
             return None;
         };
@@ -199,10 +194,6 @@ impl Notes {
                 _ => None,
             },
             groups,
-            without: match without {
-                Some(Attribute::Texts(names)) => names,
-                _ => Vec::new(),
-            },
         })
     }
 
@@ -240,6 +231,8 @@ pub(super) struct Left {
     written: Option<SystemTime>,
     /// What there is to say of it, or why it cannot be read.
     notes: Result<Notes, String>,
+    /// The names of the parts that could not be stored.
+    without: Vec<String>,
     /// Whether the user is asked if it is to be deleted.
     deleting: bool,
 }
@@ -248,12 +241,18 @@ impl Left {
     fn new(place: Place) -> Self {
         let work = place.files.work();
         let written = fs::metadata(&work).and_then(|file| file.modified()).ok();
-        let notes = feffit::project::head(&work, &NOTES);
+        let [of, kept, groups] = NOTES;
+        let mut head = feffit::project::head(&work, &[of, kept, groups, WITHOUT]);
+        let without = match head.as_mut().ok().and_then(|head| head.remove(WITHOUT)) {
+            Some(Attribute::Texts(names)) => names,
+            _ => Vec::new(),
+        };
         Self {
             place,
             written,
-            notes: (notes.map(|mut notes| Notes::take(&mut notes).unwrap_or_default()))
+            notes: (head.map(|mut head| Notes::take(&mut head).unwrap_or_default()))
                 .map_err(|e| e.to_string()),
+            without,
             deleting: false,
         }
     }
@@ -321,9 +320,9 @@ impl Left {
         });
         match &self.notes {
             Ok(notes) => {
-                let without = match notes.without.is_empty() {
+                let without = match self.without.is_empty() {
                     true => String::new(),
-                    false => format!(" without {}", notes.without.join(", ")),
+                    false => format!(" without {}", self.without.join(", ").replace('_', " ")),
                 };
                 let project = match &notes.project {
                     Some(path) => format!("not saved to {}", path.display()),
@@ -558,7 +557,7 @@ impl Recovery {
     fn write(
         &mut self,
         saved: Saved,
-        mut notes: Notes,
+        notes: Notes,
         project: Option<(Known, u64)>,
         then: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
@@ -573,8 +572,6 @@ impl Recovery {
         let Saved { root, left_out } = saved;
         let has = self.has;
         let project = project.filter(|_| left_out.is_empty());
-        let names = left_out.iter().map(|(name, _)| name.replace('_', " "));
-        notes.without = names.collect();
         let (tx, written) = channel();
         #[cfg(test)]
         let held = super::project_file::HELD.take();
@@ -714,7 +711,6 @@ impl XafsViewApp {
             project: self.project_file.known().map(Known::absolute),
             kept: self.project_file.known().map(Known::kept),
             groups: self.session.groups.len() as i64,
-            without: Vec::new(),
         };
         let begun = Instant::now();
         let gathered = self.put_project();
