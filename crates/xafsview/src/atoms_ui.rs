@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -914,15 +914,17 @@ impl FeffTab {
         })
     }
 
-    /// Drain a finished background run, if any.
+    /// Drain a background run that has ended, if any.
     fn poll(&mut self) {
-        if let Some(rx) = &self.rx
-            && let Ok(result) = rx.try_recv()
-        {
-            self.last = Some(result.map(Arc::new));
-            self.running = false;
-            self.rx = None;
-        }
+        let Some(rx) = &self.rx else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(FailedRun::died()),
+        };
+        self.last = Some(result.map(Arc::new));
+        self.running = false;
+        self.rx = None;
     }
 
     /// Say no more of the last run. Until now that named the folder of one that

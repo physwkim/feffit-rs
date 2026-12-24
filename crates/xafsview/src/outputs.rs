@@ -595,6 +595,12 @@ pub(crate) struct FailedRun {
 type Listing = Vec<(OsString, u64, std::time::SystemTime)>;
 
 impl FailedRun {
+    /// Of a run whose thread ended without a word.
+    pub(crate) fn died() -> Self {
+        let why = "FEFF stopped unexpectedly".to_owned();
+        Self { why, left: None }
+    }
+
     /// Remove the folder, unless somebody has worked in it since.
     pub(crate) fn clear(self) {
         if let Some((folder, Some(files))) = self.left

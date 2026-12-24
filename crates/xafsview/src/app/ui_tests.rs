@@ -9120,6 +9120,29 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The tab and the call that waits for the run both hear of its end.
+    #[test]
+    fn a_feff_run_whose_thread_died_has_failed() {
+        let mut h = harness();
+        h.state_mut().tab = Tab::Feff;
+        let run = h.state_mut().feff_tab.run_by_hand();
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        let call = h.state_mut().mcp_call(reply);
+        h.state_mut().mcp_feff_reply = Some(call);
+        h.step();
+        h.step();
+        assert!(answer.try_recv().is_err());
+        assert!(h.query_by_label("running…").is_some());
+
+        drop(run);
+        h.step();
+        h.step();
+        let told = "Run failed: FEFF stopped unexpectedly";
+        assert_eq!(answer.try_recv().unwrap(), Err(told.to_owned()));
+        assert!(h.query_by_label("running…").is_none());
+        assert!(h.query_by_label(told).is_some());
+    }
+
     /// A feffit.inp apart from its path files takes them from the last FEFF run,
     /// whichever folder that went to, and says so when another run's differ.
     #[test]

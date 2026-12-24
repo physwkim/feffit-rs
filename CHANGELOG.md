@@ -801,6 +801,8 @@ versioned independently.
   those from what is picked and plotted; a plotted file that was gone
   from the disk went from the plot too, and a picked scan was left out
   of the import without a word.
+- Feff tab: a run that stopped unexpectedly ends as failed instead of
+  showing as running for good.
 
 ## [0.4.1] - 2026-12-17
 

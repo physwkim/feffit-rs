@@ -643,6 +643,17 @@ fn a_feff_run_under_way_when_a_project_is_opened_is_told_of_in_the_log() {
         assert!(folder.join("log.dat").exists());
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    let run = user.h.state_mut().feff_tab.run_by_hand();
+    user.open("a.h5");
+    user.wait();
+    user.h.state_mut().status.clear();
+    drop(run);
+    user.step();
+    user.step();
+    let died = "ERROR: FEFF, under way when a project was opened: \
+                Run failed: FEFF stopped unexpectedly";
+    assert_eq!(user.log(), died);
     user.gone();
 }
 
