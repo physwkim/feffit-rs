@@ -1936,7 +1936,8 @@ fn a_flat_scan_keeps_its_place_in_a_project() {
 /// does after the project is read and saved again.
 #[test]
 fn a_record_names_the_file_its_data_were_read_from() {
-    let scan = data("cu.xmu").to_string_lossy().into_owned();
+    let scan = std::path::absolute(data("cu.xmu")).unwrap();
+    let scan = scan.to_string_lossy().into_owned();
     let mut read = XasGroup::from_mu("cu", vec![1.0, 2.0, 3.0], vec![0.1, 0.5, 1.0]);
     read.filename = Some(scan.clone().into());
     read.reference = Some(Foil {
