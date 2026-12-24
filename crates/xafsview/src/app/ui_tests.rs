@@ -168,15 +168,16 @@ fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
-    h.get_by_label_contains(
-        "AUTOBK reduced 1, saved 1 χ pair(s) (0 not written); 1 failed (first: short5:",
-    );
+    let to = dir.display();
+    h.get_by_label_contains(&format!(
+        "AUTOBK reduced 1, saved 1 χ pair(s) to {to} (0 not written); 1 failed (first: short5:"
+    ));
     click(&mut h, "Autobk");
     h.get_by_label("Multiple AUTOBK").click();
     settle(&mut h);
-    h.get_by_label_contains(
-        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s); 1 failed (first: short5:",
-    );
+    h.get_by_label_contains(&format!(
+        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s) to {to}; 1 failed (first: short5:"
+    ));
     let groups = &h.state().session.groups;
     assert!(groups[0].k.is_some() && groups[1].k.is_none());
     std::fs::remove_dir_all(dir).unwrap();
@@ -709,7 +710,9 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     settle(&mut h);
     let line = h.state().status.line().to_owned();
     assert!(line.starts_with("χ(k) only, "), "{line}");
+    let to = format!(" to {}", dir.display());
     let files = line.split_once("· saved ").unwrap().1;
+    let files = files.strip_suffix(&to).unwrap();
     for file in files.split(" + ") {
         std::fs::remove_file(dir.join(file)).unwrap();
     }
@@ -718,8 +721,10 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     settle(&mut h);
     transformed(&h, 8.0, 2.5);
     let line = h.state().status.line();
-    let told = "Multiple AUTOBK: reduced 4 group(s); saved 3 χ pair(s), \
-                1 XANES normalized only, 1 χ(k) transformed only.";
+    let told = format!(
+        "Multiple AUTOBK: reduced 4 group(s); saved 3 χ pair(s){to}, \
+         1 XANES normalized only, 1 χ(k) transformed only."
+    );
     assert_eq!(line, told);
     for file in files.split(" + ") {
         assert!(dir.join(file).exists(), "{file}");
@@ -1473,9 +1478,10 @@ fn a_job_result_follows_its_group_moved_while_the_job_runs() {
     assert!(app.move_group(0, false));
     settle(&mut h);
     assert_eq!(labels(&h), ["short5", "cu"]);
-    h.get_by_label_contains(
-        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s); 1 failed (first: short5:",
-    );
+    h.get_by_label_contains(&format!(
+        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s) to {}; 1 failed (first: short5:",
+        dir.display()
+    ));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1563,7 +1569,8 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("dead.dat")]);
-    h.get_by_label_contains("AUTOBK reduced 1, saved 1 χ pair(s) (0 not written);");
+    let saved = format!("saved 1 χ pair(s) to {}", dir.display());
+    h.get_by_label_contains(&format!("AUTOBK reduced 1, {saved} (0 not written);"));
     h.get_by_label_contains(refused);
     h.get_by_label_contains("remove the point, or clamp the counts when the file is read");
     alone(&h, 1);
@@ -1571,7 +1578,7 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
     click(&mut h, "Autobk");
     h.get_by_label("Multiple AUTOBK").click();
     settle(&mut h);
-    h.get_by_label_contains("Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s);");
+    h.get_by_label_contains(&format!("Multiple AUTOBK: reduced 1 group(s); {saved};"));
     h.get_by_label_contains(refused);
     alone(&h, 1);
 
@@ -6835,7 +6842,9 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
         h.state_mut()
             .handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
         let r = rx.try_recv().unwrap().unwrap();
-        r.split_once(" · ").unwrap().1.to_owned()
+        let wrote = r.split_once(" · ").unwrap().1;
+        let to = format!(" to {}", dir.display());
+        wrote.strip_suffix(&to).unwrap().to_owned()
     };
     for time in ["first", "again"] {
         assert_eq!(wrote("cu.dat"), "wrote cu_2.xmu", "{time}");
@@ -6915,7 +6924,7 @@ fn a_built_xmu_with_a_number_missing_is_its_scans() {
             let told = told.unwrap();
             let built = told.lines().next().unwrap();
             assert!(
-                built.ends_with(&format!(" · wrote {xmu}")),
+                built.ends_with(&format!(" · wrote {xmu} to {}", dir.display())),
                 "{time}: {told}"
             );
             let text = std::fs::read_to_string(dir.join(xmu)).unwrap();
@@ -6950,8 +6959,9 @@ fn a_built_xmu_passes_over_a_name_it_cannot_read() {
             .handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
         rx.try_recv().unwrap().unwrap()
     };
-    assert!(load("cu.dat").ends_with(" · wrote cu_2.xmu"));
-    assert!(load("low.dat").ends_with(" · wrote low_2.xmu"));
+    let to = dir.display();
+    assert!(load("cu.dat").ends_with(&format!(" · wrote cu_2.xmu to {to}")));
+    assert!(load("low.dat").ends_with(&format!(" · wrote low_2.xmu to {to}")));
     std::fs::remove_file(dir.join("cu_2.xmu")).unwrap();
     mode(".", 0o500);
     let refused = load("cu.dat");
@@ -8035,19 +8045,112 @@ mod output_files {
                 let refused = !["own", "Data", "source"].contains(&set);
                 let want = at(set).filter(|_| !refused);
                 assert_eq!(to, want.iter().map(|p| &**p).collect(), "{kind}, {set}");
-                let told = "no folder to write to; set one in the Folders tab";
-                let said = format!("{said:?}");
-                assert_eq!(said.contains(told), refused, "{kind}, {set}: {said}");
+                let said = said.unwrap_or_else(|e| e);
+                let told = match &want {
+                    Some(to) => format!(" to {}", to.display()),
+                    None => "no folder to write to; set one in the Folders tab".to_owned(),
+                };
+                assert!(said.contains(&told), "{kind}, {set}: {said}");
                 assert_eq!(
                     at("source").unwrap().exists(),
                     !["gone", "no path", "no file"].contains(&set)
                 );
             }
         }
+        // A `.xmu` goes beside its scan first, else to the Data and to the Autobk folder.
+        let all = ["scans", "Data", "Autobk"];
+        for (from, want) in (0..).zip(all.map(Some).into_iter().chain([None])) {
+            let under = dir.join(format!("xmu{from}"));
+            std::fs::create_dir(&under).unwrap();
+            let at = |of: &&str| under.join(of);
+            let there = &all[from.min(3)..];
+            let app = h.state_mut();
+            app.session.folders = Folders {
+                data_dir: there.contains(&"Data").then(|| at(&"Data")),
+                autobk_dir: there.contains(&"Autobk").then(|| at(&"Autobk")),
+                ..Folders::default()
+            };
+            if there.contains(&"scans") {
+                std::fs::create_dir(at(&"scans")).unwrap();
+            }
+            for (i, n) in [(0, "a"), (1, "b")] {
+                let scan = at(&"scans").join(format!("{label}{n}"));
+                app.session.change(i, |g| g.filename = Some(scan));
+            }
+            let said = app.write_text_files().unwrap_or_else(|e| e);
+            let files = files_under(&under);
+            let xmu = files
+                .keys()
+                .filter(|p| p.extension() == Some("xmu".as_ref()));
+            let to: Vec<_> = xmu.map(|p| p.parent().unwrap()).collect();
+            let want = want.map(|want| at(&want));
+            assert_eq!(to, want.iter().flat_map(|p| [&**p; 2]).collect::<Vec<_>>());
+            if let Some(to) = want {
+                assert!(said.contains(&format!(" to {}", to.display())), "{said}");
+            }
+        }
         let here = std::fs::read_dir(".").unwrap();
         let mut here = here.map(|entry| entry.unwrap().file_name());
         assert!(!here.any(|name| name.to_string_lossy().starts_with(&label)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A run names the folder its files are in, and says so when they are in
+    /// others too.
+    #[test]
+    fn a_run_names_the_folder_of_its_files() {
+        use crate::mcp::McpRequest as Ask;
+        for (second, others) in [("x", ""), ("y", " and other folders")] {
+            let scan = format!("{second}/b.dat");
+            let dir = folder("namesfolder", &[]);
+            std::fs::create_dir_all(dir.join("x")).unwrap();
+            std::fs::create_dir_all(dir.join("y")).unwrap();
+            put_files(&dir, &[("x/a.dat", CU_XMU), (&scan, CU_XMU)]);
+            let mut h = harness();
+            h.state_mut().saving = Saving::Text;
+            h.state_mut().session.folders = Folders::default();
+            let one = format!(" to {}", dir.join("x").display());
+            let to = format!("{one}{others}");
+            let open = serde_json::json!({
+                "stage": [dir.join("x/a.dat"), dir.join(&scan)], "start": true
+            });
+            let args = serde_json::from_value(open).unwrap();
+            let said = ask(&mut h, |reply| Ask::OpenData { args, reply }).unwrap();
+            for part in [
+                format!(" wrote 2 .xmu{to} (0 not written),"),
+                format!(", saved 2 χ pair(s){one} (0 not written)"),
+            ] {
+                assert!(said.contains(&part), "{part}: {said}");
+            }
+            // The import has set the Data folder, which goes before a scan's own.
+            h.state_mut().session.folders = Folders::default();
+            let feff = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../feffit/tests/data/feff0001.dat"
+            );
+            let path = serde_json::from_value(serde_json::json!({ "path": feff })).unwrap();
+            h.state_mut().mcp_add_path(path).unwrap();
+            let run_fit = |h: &mut Harness<'static, XafsViewApp>| {
+                let mode = Some("fit".to_owned());
+                ask(h, |reply| Ask::RunFit { mode, reply }).unwrap()
+            };
+            h.state_mut().session.selected = [0, 1].into();
+            let said = ask(&mut h, |reply| Ask::RunMultiAutobk { reply }).unwrap();
+            assert!(said.contains(&format!("; saved 2 χ pair(s){to}")), "{said}");
+            let said = run_fit(&mut h);
+            let sets = format!("; saved 2 .dat/.fit set(s){to}");
+            assert!(said.lines().next().unwrap().ends_with(&sets), "{said}");
+            h.state_mut().session.selected = [0].into();
+            let said = ask(&mut h, |reply| Ask::RunAutobk { reply }).unwrap();
+            assert!(
+                said.contains(&format!("; saved 1 χ pair(s){one}")),
+                "{said}"
+            );
+            let said = run_fit(&mut h);
+            let set = format!(" · saved 6 .dat/.fit files{one}");
+            assert!(said.contains(&set), "{said}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// The files the runs of a session wrote are there again, whatever is checked.
@@ -8217,20 +8320,30 @@ mod output_files {
                 for path in written_under(&dir).keys() {
                     std::fs::remove_file(path).unwrap();
                 }
+                h.state_mut().status.clear();
                 let said = run(&mut h, &dir).unwrap();
                 settle(&mut h);
-                let said = format!("{said}\n{}", h.state().status.line());
+                let status = &h.state().status;
+                let said = [&said, status.line(), &status.text(None)].join("\n");
                 let files: Vec<_> = written_under(&dir)
                     .keys()
                     .map(|path| path.strip_prefix(&dir).unwrap().to_owned())
                     .collect();
-                std::fs::remove_dir_all(dir).unwrap();
-                (files, said)
+                std::fs::remove_dir_all(&dir).unwrap();
+                (files, said, dir)
             };
-            let (text, _) = in_mode(Saving::Text);
+            let (text, said, dir) = in_mode(Saving::Text);
             assert!(!text.is_empty(), "wrote nothing");
+            let named = |file: &std::path::PathBuf| {
+                let file = dir.join(file);
+                let folder = file.parent().unwrap().display();
+                [format!(" to {folder}"), format!(" in {folder}")]
+                    .iter()
+                    .any(|told| said.contains(told))
+            };
+            assert!(text.iter().any(named), "names none of the folders: {said}");
             assert_eq!(in_mode(Saving::Both).0, text);
-            let (files, said) = in_mode(Saving::Project);
+            let (files, said, _) = in_mode(Saving::Project);
             if asked {
                 assert_eq!(files, text);
             } else {
@@ -9538,8 +9651,9 @@ mod output_files {
             let said = run(&mut h, "only_ft", &[0]);
             on_disk.insert("cu_2".to_owned(), of(&data, shown));
             assert_eq!(sets(), on_disk, "other data");
-            let told = " · saved 3 .dat/.fit files as cu_2: cu holds an earlier fit";
-            assert!(said.contains(told), "{said}");
+            let to = format!("to {} as cu_2", out.display());
+            let told = format!(" · saved 3 .dat/.fit files {to}: cu holds an earlier fit");
+            assert!(said.contains(&told), "{said}");
         }
 
         kmax(&mut h, 9.0);
@@ -9547,8 +9661,11 @@ mod output_files {
         on_disk.insert("cu_2".to_owned(), of(&data, "9.00"));
         on_disk.insert(format!("{low}_2"), of(&data, "9.00"));
         assert_eq!(sets(), on_disk, "both groups");
-        let told = "saved 2 .dat/.fit set(s) (2 under the next number, beside an earlier fit)";
-        assert!(said.contains(told), "{said}");
+        let told = format!(
+            "saved 2 .dat/.fit set(s) to {} (2 under the next number, beside an earlier fit)",
+            out.display()
+        );
+        assert!(said.contains(&told), "{said}");
 
         let said = run(&mut h, "fit", &[0]);
         on_disk.insert("cu".to_owned(), of(&fit, "9.00"));

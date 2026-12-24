@@ -185,6 +185,8 @@ versioned independently.
   (Text files, or Both); the choice is remembered. File → Write text
   files writes them at any time. FEFF's files and what a button writes
   are as before. MCP: `saving` of `folders`.
+- The message of an import, AUTOBK and a fit names the folder its files
+  went to.
 
 ### Fixed
 

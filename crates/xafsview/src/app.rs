@@ -2886,7 +2886,9 @@ impl XafsViewApp {
                 });
                 let xmu = match xmu {
                     None => String::new(),
-                    Some(Ok(path)) => format!(" · wrote {}", file_name_of(&path)),
+                    Some(Ok(path)) => {
+                        format!(" · wrote {}{}", file_name_of(&path), to_folders([&path]))
+                    }
                     Some(Err(e)) => format!(" · .xmu not written: {e}"),
                 };
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
@@ -3177,8 +3179,9 @@ impl XafsViewApp {
         } else {
             match (single, current_info, saved.first().map(Vec::as_slice)) {
                 (true, Some(done), Some([kp, rp, ..])) => {
+                    let to = to_folders([kp, rp]);
                     let (kp, rp) = (file_name_of(kp), file_name_of(rp));
-                    format!("{done} · saved {kp} + {rp}{notes}")
+                    format!("{done} · saved {kp} + {rp}{to}{notes}")
                 }
                 (true, Some(done), _) => format!("{done}{fail}{notes}"),
                 _ => format!(
@@ -3442,13 +3445,7 @@ impl XafsViewApp {
                 left_out.len()
             )
         });
-        let mut dirs: Vec<_> = written.paths.iter().filter_map(|p| p.parent()).collect();
-        dirs.dedup();
-        let to = match dirs[..] {
-            [] => String::new(),
-            [dir] => format!(" to {}", dir.display()),
-            [dir, ..] => format!(" to {} and other folders", dir.display()),
-        };
+        let to = to_folders(&written.paths);
         let msg = format!(
             "Saved {what} file(s){to}{extra}{}{without}.",
             beside_fits_note(written.beside.len())
@@ -3696,16 +3693,19 @@ impl XafsViewApp {
             }
         }
         let files = self.run_writes(|app| {
-            let mut xmu_failed: Vec<String> = Vec::new();
+            let (mut xmu_saved, mut xmu_failed) = (Vec::new(), Vec::new());
             let mut places = ScanPlaces::of(&app.session.groups);
             for (idx, number) in added {
-                if let Err(e) = app.write_xmu_output(&mut places, idx, number) {
-                    let label = &app.session.groups[idx].label;
-                    xmu_failed.push(format!("{label}: .xmu not written: {e}"));
+                match app.write_xmu_output(&mut places, idx, number) {
+                    Ok(path) => xmu_saved.push(path),
+                    Err(e) => {
+                        let label = &app.session.groups[idx].label;
+                        xmu_failed.push(format!("{label}: .xmu not written: {e}"));
+                    }
                 }
             }
             let chi = app.save_chi_outputs(start..start + built, Ok(None));
-            (xmu_failed, chi)
+            ((xmu_saved, xmu_failed), chi)
         });
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
@@ -3713,15 +3713,17 @@ impl XafsViewApp {
             self.show_all_groups = true;
         }
         let (mut xmu_note, mut chi_note) = (String::new(), String::new());
-        if let Some((xmu_failed, (chi_saved, chi_failed))) = &files {
-            let not = xmu_failed.len();
-            xmu_note = format!(" wrote {} .xmu ({not} not written),", built - not);
+        if let Some(((xmu_saved, xmu_failed), (chi_saved, chi_failed))) = &files {
+            let (saved, not) = (xmu_saved.len(), xmu_failed.len());
+            let to = to_folders(xmu_saved);
+            xmu_note = format!(" wrote {saved} .xmu{to} ({not} not written),");
             if !reduced.is_empty() {
                 let (saved, not) = (chi_saved.len(), chi_failed.len());
-                chi_note = format!(", saved {saved} χ pair(s) ({not} not written)");
+                let to = to_folders(chi_saved.iter().flatten());
+                chi_note = format!(", saved {saved} χ pair(s){to} ({not} not written)");
             }
         }
-        let (xmu_failed, (_, chi_failed)) = files.unwrap_or_default();
+        let ((_, xmu_failed), (_, chi_failed)) = files.unwrap_or_default();
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let failed_note = failed_note(&failed);
         let msg = format!(
@@ -4482,7 +4484,7 @@ impl XafsViewApp {
         self.feffit.clear_outcome();
         self.feffit_tab_run = TabRunFits::default();
         let mut fit_ok = 0usize;
-        let mut saved = 0usize;
+        let (mut saved, mut paths) = (0usize, Vec::new());
         // The first group that failed, and why.
         let mut first_err: Option<(String, String)> = None;
         // For a single-target run, keep the original detailed status (fit summary
@@ -4532,8 +4534,9 @@ impl XafsViewApp {
                             Some(Ok(written)) => {
                                 saved += 1;
                                 beside += written.beside.len();
-                                let n = written.paths.len();
-                                msg.push_str(&format!(" · saved {n} .dat/.fit files"));
+                                let (n, to) = (written.paths.len(), to_folders(&written.paths));
+                                msg.push_str(&format!(" · saved {n} .dat/.fit files{to}"));
+                                paths.extend(written.paths);
                                 for (stem, fit) in written.beside {
                                     msg.push_str(&format!(
                                         " as {stem}: {fit} holds an earlier fit"
@@ -4589,8 +4592,8 @@ impl XafsViewApp {
         } else {
             let mut m = format!("Feffit: fit {fit_ok}/{targets_len} group(s)");
             if places.is_some() {
-                let beside = beside_fits_note(beside);
-                m.push_str(&format!("; saved {saved} .dat/.fit set(s){beside}"));
+                let (to, beside) = (to_folders(&paths), beside_fits_note(beside));
+                m.push_str(&format!("; saved {saved} .dat/.fit set(s){to}{beside}"));
             }
             if !no_chi.is_empty() {
                 m.push_str(&format!("; {} without χ(k)", no_chi.len()));
@@ -6607,11 +6610,27 @@ fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
     note(xanes, "XANES normalized only") + &note(chi_only, "χ(k) transformed only") + &counts
 }
 
+/// Where the files at `paths` are, for the message that tells of them, or
+/// nothing when there are none.
+fn to_folders<'a>(paths: impl IntoIterator<Item = &'a std::path::PathBuf>) -> String {
+    let mut dirs = paths.into_iter().filter_map(|path| path.parent());
+    let Some(first) = dirs.next() else {
+        return String::new();
+    };
+    let others = if dirs.all(|dir| dir == first) {
+        ""
+    } else {
+        " and other folders"
+    };
+    format!(" to {}{others}", first.display())
+}
+
 /// The status-line part counting the groups whose χ files a run of several
 /// wrote, or nothing when it writes none.
-fn saved_note<P, E>(files: &Option<(Vec<P>, E)>) -> String {
+fn saved_note<E>(files: &Option<(Vec<Vec<std::path::PathBuf>>, E)>) -> String {
     (files.as_ref()).map_or_else(String::new, |(saved, _)| {
-        format!("; saved {} χ pair(s)", saved.len())
+        let to = to_folders(saved.iter().flatten());
+        format!("; saved {} χ pair(s){to}", saved.len())
     })
 }
 
