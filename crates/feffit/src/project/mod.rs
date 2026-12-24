@@ -28,9 +28,9 @@ pub use groups::{place_of_group, put_groups, take_groups};
 pub use record::{Ends, Field, Flat, Number, PlaceInList, Record, Stored, Tag, put, take};
 pub use tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
 
-/// The version of the layout [`save`] writes. It is 0 until the layout is
-/// complete, and no later version reads a file of version 0.
-pub const FORMAT_VERSION: i64 = 0;
+/// The version of the layout [`save`] writes. Files of version 0 are from
+/// before the layout was complete, and are not read.
+pub const FORMAT_VERSION: i64 = 1;
 
 const FORMAT: &str = "xafsview-project";
 

@@ -28,7 +28,7 @@ fn opened(version: i64) -> Group {
 #[test]
 fn a_kept_project_opens_and_is_saved_the_same() {
     with_room(|| {
-        for version in 0..=FORMAT_VERSION {
+        for version in 1..=FORMAT_VERSION {
             let root = opened(version);
             let mut program = Program::started(Folders::default());
             program.open(&root);

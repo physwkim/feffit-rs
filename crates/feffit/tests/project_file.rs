@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 use std::{env, io, thread};
 
 use feffit::project::{
-    self, Attribute, Attributes, Data, FileState, Grid, Group, Link, Member, ProjectError, Value,
-    save,
+    self, Attribute, Attributes, Data, FORMAT_VERSION, FileState, Grid, Group, Link, Member,
+    ProjectError, Value, save,
 };
 use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
@@ -573,11 +573,17 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
     let unknown = |file: &H5File| {
         file.new_dataset::<f32>().shape([3]).create("x").unwrap();
     };
-    foreign(&path, 1, unknown);
+    foreign(&path, 2, unknown);
     assert_eq!(
         open(&path).unwrap_err().to_string(),
-        "the project has format version 1, written by XAFSView 9.8.7; \
-         this program reads up to version 0"
+        "the project has format version 2, written by XAFSView 9.8.7; \
+         this program reads up to version 1"
+    );
+    foreign(&path, 0, unknown);
+    assert_eq!(
+        open(&path).unwrap_err().to_string(),
+        "the project has format version 0, from before the format was \
+         complete; this program reads version 1"
     );
     foreign(&path, -1, unknown);
     assert_eq!(
@@ -592,7 +598,8 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
     assert_eq!(open(&path).unwrap_err().to_string(), not_ours);
     let file = H5File::create(&path).unwrap();
     file.set_attr_string("format", "xafsview-projects").unwrap();
-    file.set_attr_numeric("format_version", &0i64).unwrap();
+    file.set_attr_numeric("format_version", &FORMAT_VERSION)
+        .unwrap();
     file.close().unwrap();
     assert_eq!(open(&path).unwrap_err().to_string(), not_ours);
 
@@ -633,7 +640,7 @@ fn the_attributes_of_the_root_are_read_without_the_rest() {
         file.set_attr_numeric("at", &5i64).unwrap();
         file.set_attr_numeric("of", &0.5f64).unwrap();
     };
-    foreign(&path, 0, unknown);
+    foreign(&path, FORMAT_VERSION, unknown);
     assert!(open(&path).is_err());
     expected.remove("of");
     assert_eq!(read(&path).unwrap(), expected);
@@ -642,7 +649,7 @@ fn the_attributes_of_the_root_are_read_without_the_rest() {
         let refusal = read(path).unwrap_err().to_string();
         assert_eq!(refusal, open(path).unwrap_err().to_string());
     };
-    for version in [1, -1] {
+    for version in [FORMAT_VERSION + 1, 0, -1] {
         foreign(&path, version, unknown);
         same_refusal(&path);
     }
@@ -826,7 +833,7 @@ fn a_foreign_value_is_refused_with_its_place() {
         ),
     ];
     for (what, fill) in cases {
-        foreign(&path, 0, fill);
+        foreign(&path, FORMAT_VERSION, fill);
         let error = open(&path).expect_err(what).to_string();
         assert!(error.starts_with("/x"), "{what}: {error}");
     }
@@ -842,7 +849,7 @@ fn a_size_the_file_does_not_hold_is_refused_before_it_is_asked_for() {
         ("in one piece of a few bytes", 1 << 28, true),
         ("without pieces", 1 << 50, false),
     ] {
-        foreign(&path, 0, |file| {
+        foreign(&path, FORMAT_VERSION, |file| {
             let data = file.new_dataset::<f64>().shape([count]);
             if !piece {
                 data.create("x").unwrap();
@@ -864,7 +871,7 @@ fn a_size_the_file_does_not_hold_is_refused_before_it_is_asked_for() {
 
 /// A file of `links` hard links to what `fill` makes at `/a`.
 fn linked(path: &Path, links: usize, fill: impl FnOnce(&H5File)) {
-    foreign(path, 0, |file| {
+    foreign(path, FORMAT_VERSION, |file| {
         fill(file);
         for n in 0..links {
             file.root_group().link(&format!("b{n}"), "/a").unwrap();
@@ -956,7 +963,7 @@ fn a_list_of_empty_texts_is_no_larger_than_the_file_can_hold() {
             true => format!("[{}\"\"]", "\"\",".repeat(many - 1)).into_bytes(),
             false => vec![0; many],
         };
-        foreign(&path, 0, |file| {
+        foreign(&path, FORMAT_VERSION, |file| {
             let data = file.new_dataset::<u8>();
             let data = match encoded {
                 true => data,
@@ -1119,7 +1126,7 @@ fn a_large_project_comes_back_as_it_was() {
 fn the_first_of_many_wrong_values_in_a_large_file_is_named() {
     let folder = Folder::new("large foreign");
     let path = folder.join("a.h5");
-    foreign(&path, 0, |file| {
+    foreign(&path, FORMAT_VERSION, |file| {
         for n in 0..100 {
             let group = file.root_group().create_group(&format!("g{n:02}")).unwrap();
             if n < 50 {
