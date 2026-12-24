@@ -5619,6 +5619,17 @@ impl XafsViewApp {
                     ui.close();
                     self.save_project_dialog();
                 }
+                if ui
+                    .button("Add groups from project…")
+                    .on_hover_text(
+                        "Add the groups of a project file to those there are, and nothing \
+                         else of it.",
+                    )
+                    .clicked()
+                {
+                    ui.close();
+                    self.add_groups_dialog();
+                }
                 ui.separator();
                 if ui.button("Open Athena project (.prj)…").clicked() {
                     ui.close();

@@ -827,3 +827,35 @@ fn every_call_of_the_tool_project_is_answered() {
     assert!(!user.closed);
     user.gone();
 }
+
+#[test]
+fn the_groups_of_a_project_are_added_to_those_there_are() {
+    let mut user = User::new("askadd");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    let add = |user: &mut User, name: &str| {
+        crate::desktop::PICKED.set(Some(user.dir.join(name)));
+        user.click("Add groups from project…");
+        assert!(crate::desktop::PICKED.take().is_none());
+    };
+    add(&mut user, "a.h5");
+    assert_eq!(user.told(), "a.h5: added 1 group(s).");
+    assert_eq!(user.groups(), 3);
+    add(&mut user, "cu.dat");
+    let told = user.told();
+    let refused = "cu.dat: not opened: not an XAFSView project: ";
+    assert!(told.starts_with(refused), "{told}");
+    let batch = batch(&mut user);
+    add(&mut user, "a.h5");
+    assert_eq!(
+        user.h.state().status.line(),
+        format!("a.h5: not opened: {JOB_BUSY}")
+    );
+    batch.send(()).unwrap();
+    user.wait();
+    // The file of the session is the one it had.
+    user.save();
+    assert_eq!(user.told(), "Saved 4 group(s) to a.h5.");
+    user.gone();
+}

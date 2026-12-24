@@ -131,6 +131,48 @@ impl XafsViewApp {
         }
     }
 
+    /// Add the groups of a project, and nothing else of it, to the session.
+    pub(super) fn add_groups_dialog(&mut self) {
+        let Some(path) = self.project_dialog().pick_file() else {
+            return;
+        };
+        let file = file_name_of(&path);
+        let busy = format!("{file}: not opened: {JOB_BUSY}");
+        let started = self.jobs.start(&format!("Reading {file}"), 0, move |_| {
+            let read = feffit::project::open(path).and_then(|(root, _)| Project::take(root));
+            Box::new(move |app: &mut Self| match read {
+                Ok(project) => app.end_adding(&file, &project),
+                Err(e) => app.status.error(format!("{file}: not opened: {e}.")),
+            })
+        });
+        if !started {
+            self.status.error(busy);
+        }
+    }
+
+    fn end_adding(&mut self, file: &str, project: &Project) {
+        let added = self.add_groups_of(project);
+        let (outcome, notes) = self.told_of(file, "added", added);
+        // The outcome is on the status line.
+        let _ = self.status.report(Ok(outcome), notes);
+    }
+
+    /// What to tell of the `groups` that came from `file`.
+    fn told_of(
+        &self,
+        file: &str,
+        came: &str,
+        groups: std::ops::Range<usize>,
+    ) -> (String, Vec<LogEntry>) {
+        let groups = &self.session.groups[groups];
+        let counts = note_counts(groups.iter());
+        let notes = groups.iter().filter_map(|g| note_line(g, &[]));
+        (
+            format!("{file}: {came} {} group(s){counts}.", groups.len()),
+            notes.map(LogEntry::info).collect(),
+        )
+    }
+
     /// Save to the file of the session; to one asked for where it has none.
     pub(super) fn save_project(&mut self) {
         match self.project_file.target() {
@@ -310,14 +352,7 @@ impl XafsViewApp {
         let gpu = self.gpu.clone();
         self.open_project(project, &gpu, ctx);
         self.project_file.at = Some(path);
-        let groups = &self.session.groups;
-        let opened = format!(
-            "{file}: opened {} group(s){}.",
-            groups.len(),
-            note_counts(groups.iter())
-        );
-        let notes = groups.iter().filter_map(|g| note_line(g, &[]));
-        let notes = notes.map(LogEntry::info).collect();
+        let (opened, notes) = self.told_of(&file, "opened", 0..self.session.groups.len());
         self.tell_outcome(calls, Ok(opened), notes);
     }
 
