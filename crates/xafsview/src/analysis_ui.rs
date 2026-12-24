@@ -372,6 +372,13 @@ struct LcfSeries {
     e0_notes: Vec<KeptE0Note>,
 }
 
+impl LcfSeries {
+    /// How many of the groups have a fit.
+    fn fitted(&self) -> usize {
+        self.rows.iter().filter(|row| row.fit.is_ok()).count()
+    }
+}
+
 impl Computed for LcfSeries {
     fn used(&self) -> Vec<&Input> {
         let fitted = self.rows.iter().map(|row| &row.group);
@@ -468,7 +475,7 @@ impl Work for LcfWindow {
         let fit = self.result.get(groups);
         let fit = fit.map(|_| Made::One("the LCF fit"));
         let series = self.series.get(groups);
-        let series = series.map(|(s, _)| Made::OfGroups("the LCF series", s.rows.len()));
+        let series = series.map(|(s, _)| Made::OfGroups("the LCF series", s.fitted()));
         fit.into_iter().chain(series).collect()
     }
 }
@@ -736,7 +743,7 @@ impl LcfWindow {
                 text.push_str(&saved);
             }
             let series = self.series.get(groups);
-            if series.is_none_or(|(s, _)| s.rows.iter().all(|r| r.fit.is_err())) {
+            if series.is_none_or(|(s, _)| s.fitted() == 0) {
                 return Err(format!("no group was fitted\n{text}"));
             }
             return Ok(text);
@@ -985,11 +992,10 @@ impl LcfWindow {
     }
 
     fn save_series(&self, groups: &Groups, path: &Path) -> Result<String, String> {
-        let fitted = |s: &LcfSeries| s.rows.iter().filter(|r| r.fit.is_ok()).count();
         let series = self
             .series
             .get(groups)
-            .map(|(s, since)| (fitted(s), s, since));
+            .map(|(s, since)| (s.fitted(), s, since));
         let Some((n, s, since)) = series.filter(|(n, ..)| *n > 0) else {
             return Err("no group was fitted: nothing to save".to_owned());
         };

@@ -235,6 +235,27 @@ fn an_athena_save_tells_what_is_not_in_the_file() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// One of four groups, a merged χ(k), has no μ(E) to fit.
+#[test]
+fn an_athena_save_tells_of_the_groups_an_lcf_series_fitted() {
+    let (session, dir) = reduced("athenaseries");
+    let mut bench = holding(&session, &dir);
+    let merge = json!({"space": "chi", "groups": ["cu_000", "cu_001", "cu_002"]});
+    bench.call("merge", &merge).unwrap();
+    bench.call("data", &json!({"check": "all"})).unwrap();
+    let mut series = |emin, emax| {
+        let standards = ["cu_000", "cu_002"];
+        let args = json!({"standards": standards, "series": true, "emin": emin, "emax": emax});
+        let answer = bench.call("lcf", &args);
+        (answer.is_ok(), bench.left_out(4))
+    };
+    let some = " Not in the file: the LCF series of 3 groups.".to_owned();
+    assert_eq!(series(8950, 9050), (true, some));
+    // No point of any group is there.
+    assert_eq!(series(7000, 7050), (false, String::new()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn an_athena_save_tells_of_a_feff_run_and_its_input_apart() {
     let (session, dir) = reduced("athenafeff");
