@@ -2752,6 +2752,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "XasGroup::settings",
             "XasGroup::standard_note",
             "XasGroup::tells_e0_of",
+            "check",
             "entry",
             "place_of_group",
             "put",

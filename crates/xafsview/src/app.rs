@@ -36,6 +36,7 @@ use crate::limit::{self, Given, free};
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
+use crate::nxxas_ui::NxxasWindow;
 use crate::open_data::OpenDataBrowser;
 use crate::outputs::{self, Owner, Places, Saving, ScanPlaces, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
@@ -311,6 +312,7 @@ pub struct XafsViewApp {
     peak_fit: PeakFitWindow,
     watcher: WatcherWindow,
     data_type: DataTypeWindow,
+    nxxas: NxxasWindow,
     set_e0: SetE0Window,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
@@ -700,6 +702,7 @@ impl XafsViewApp {
             peak_fit,
             watcher: WatcherWindow::new(),
             data_type: DataTypeWindow::default(),
+            nxxas: NxxasWindow::default(),
             set_e0: SetE0Window::default(),
             periodic,
             ion_chamber,
@@ -1069,6 +1072,7 @@ impl XafsViewApp {
                     }
                 }
             }
+            mcp::McpRequest::Nxxas { args, reply } => (reply, self.apply_mcp_nxxas(&args)),
             mcp::McpRequest::Project { args, reply } => {
                 return self.mcp_project(args, McpCall { reply, shown }, ctx);
             }
@@ -1432,6 +1436,7 @@ impl XafsViewApp {
             "insitu_map" => (&mut self.insitu.open, "insitu"),
             "plot_sites" => (&mut self.plot_sites.open, "plot_sites"),
             "feffit_batch" => (&mut self.feffit_batch_open, "feffit_batch"),
+            "nxxas" => (&mut self.nxxas.open, "nxxas"),
             "about" => (&mut self.about_open, "about"),
             _ => {
                 return Err(format!(
@@ -2776,22 +2781,55 @@ impl XafsViewApp {
         }
     }
 
-    fn save_athena_dialog(&mut self) {
+    /// Ask for the file to write the groups to, in the Results folder at first.
+    fn ask_export(&self, kind: &str, extension: &str, name: &str) -> Option<std::path::PathBuf> {
         let mut dlg = crate::desktop::FileDialog::new()
-            .add_filter("Athena project", &["prj"])
-            .set_file_name("xafsview.prj");
-        if let Some(dir) = self
-            .session
-            .folders
-            .results_dir
-            .clone()
-            .or_else(|| self.session.folders.data_dir.clone())
-        {
+            .add_filter(kind, &[extension])
+            .set_file_name(name);
+        let folders = &self.session.folders;
+        if let Some(dir) = folders.results_dir.as_ref().or(folders.data_dir.as_ref()) {
             dlg = dlg.set_directory(dir);
         }
-        if let Some(path) = dlg.save_file() {
+        dlg.save_file()
+    }
+
+    fn save_athena_dialog(&mut self) {
+        if let Some(path) = self.ask_export("Athena project", "prj", "xafsview.prj") {
             // The outcome is on the status line.
             let _ = self.save_athena(&path);
+        }
+    }
+
+    fn export_nxxas_dialog(&mut self) {
+        if let Some(path) = self.ask_export("NXxas", "nxs", "xafsview.nxs") {
+            // The outcome is on the status line.
+            let _ = self.export_nxxas(&path);
+        }
+    }
+
+    /// Write the run set to `path` as the window has it, which then closes.
+    fn export_nxxas(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let targets = self.session.run_targets();
+        let outcome = self.nxxas.export(&self.session.groups, &targets, path);
+        if outcome.is_ok() {
+            self.nxxas.open = false;
+        }
+        self.status.report(outcome, Vec::new())
+    }
+
+    fn apply_mcp_nxxas(&mut self, a: &mcp::NxxasArgs) -> Result<String, String> {
+        if let Some(path) = &a.path {
+            path.check_save()?;
+        }
+        let targets = self.session.run_targets();
+        if targets.is_empty() {
+            return Err("No data to export.".to_owned());
+        }
+        self.nxxas.apply_mcp(&self.session.groups, &targets, a)?;
+        let lines = self.nxxas.told_lines(&self.session.groups, &targets);
+        match &a.path {
+            Some(path) => above(self.export_nxxas(path), &lines),
+            None => Ok(lines),
         }
     }
 
@@ -5893,6 +5931,18 @@ impl XafsViewApp {
                     ui.close();
                     self.save_athena_dialog();
                 }
+                if ui
+                    .add_enabled(any, egui::Button::new("Export as NXxas (.nxs)…"))
+                    .on_hover_text(
+                        "Write the spectra to a NeXus file for other programs. A project \
+                         file is the one to go on from.",
+                    )
+                    .on_disabled_hover_text("Load data first.")
+                    .clicked()
+                {
+                    ui.close();
+                    self.nxxas.open = true;
+                }
                 ui.separator();
                 if ui
                     .add_enabled(any, egui::Button::new("Write text files"))
@@ -6556,6 +6606,10 @@ impl eframe::App for XafsViewApp {
         self.watcher
             .show(ui.ctx(), &self.session.groups, self.import.as_ref());
         self.apply_group_changes(changes);
+        let targets = self.session.run_targets();
+        if self.nxxas.show(ui.ctx(), &self.session.groups, &targets) {
+            self.export_nxxas_dialog();
+        }
 
         // The Phase-8 atomic-data calculators are self-contained (no session,
         // no plot) — each is backed by the bundled xraydb database.

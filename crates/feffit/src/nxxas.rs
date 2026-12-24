@@ -31,7 +31,13 @@ pub enum Provenance {
 }
 
 impl Provenance {
-    fn name(self) -> &'static str {
+    pub const ALL: [Provenance; 3] = [
+        Provenance::Measured,
+        Provenance::Calculated,
+        Provenance::Reconstructed,
+    ];
+
+    pub fn name(self) -> &'static str {
         match self {
             Provenance::Measured => "measured",
             Provenance::Calculated => "calculated",
@@ -117,14 +123,18 @@ impl Draft {
         let fields = XdiFields::of(&group.source_header);
         let told = fields.and_then(|fields| fields.reference());
         let absorber = told.map(Known::file).or(edge);
-        let foil = |known: Known<Absorber>| format!("{} foil", known.value.element());
         let is_counted = (group.columns_read.as_ref()).is_some_and(|read| read.reference.is_some());
         Some(Draft {
             absorber,
-            sample: absorber.map(foil).map(Known::guess),
+            sample: absorber.map(|known| sample_of_foil(known.value)),
             provenance: is_counted.then_some(Known::file(Provenance::Measured)),
         })
     }
+}
+
+/// The name of a foil of `absorber`, which no file tells: a guess.
+pub fn sample_of_foil(absorber: Absorber) -> Known<String> {
+    Known::guess(format!("{} foil", absorber.element()))
 }
 
 /// The program that writes the entries.
@@ -464,6 +474,17 @@ fn beamline(fields: &XdiFields) -> Vec<(&'static str, Member)> {
     source.into_iter().chain(monochromator).collect()
 }
 
+/// Whether `group` can be an entry, once it is told what an [`About`] tells.
+pub fn check(group: &XasGroup) -> Result<(), NotExported> {
+    if group.mu.is_empty() {
+        return Err(NotExported::NoMu);
+    }
+    if group.is_difference() {
+        return Err(NotExported::Difference);
+    }
+    Ok(())
+}
+
 /// `group` as an entry, NXxas_trans where its μ(E) was made here of two beams
 /// and NXxas else, with its foil where there is one and `foil` tells of it.
 /// The beamline and the times are those of the file it was read from; the
@@ -474,12 +495,7 @@ pub fn entry(
     foil: Option<&About>,
     program: Program,
 ) -> Result<Group, NotExported> {
-    if group.mu.is_empty() {
-        return Err(NotExported::NoMu);
-    }
-    if group.is_difference() {
-        return Err(NotExported::Difference);
-    }
+    check(group)?;
     let foil = group.reference.as_ref().zip(foil);
     let mut told = std::iter::once(about).chain(foil.map(|(_, about)| about));
     if told.any(|about| about.sample.value.trim().is_empty()) {

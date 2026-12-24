@@ -3,9 +3,10 @@
 
 use std::fmt;
 
-use feffit::xasdata::XasGroup;
+use feffit::nxxas::{Known, KnownBy};
 use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::e0::recorded_edge;
+use feffit::xasdata::{Absorber, XasGroup};
 use rmcp::schemars::Schema;
 use xraydb::XrayDb;
 
@@ -119,20 +120,41 @@ pub fn nearest(db: &XrayDb, e0: f64) -> Option<Edge> {
 /// The edge `g`'s spectrum is of.
 pub fn of_group(db: &XrayDb, g: &XasGroup) -> Result<Edge, String> {
     let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
-    told(db, recorded_edge(g), e0, &g.energy)
+    told(db, record(g, AlignWith::Mu), e0, &g.energy)
         .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))
 }
 
 /// The edge of the spectrum `with` reads off `g`: a foil has a record of its
 /// own, and may be of another element than its group.
 pub fn of_spectrum(db: &XrayDb, g: &XasGroup, with: AlignWith) -> Result<Edge, String> {
-    let record = match with {
-        AlignWith::Mu => return of_group(db, g),
-        AlignWith::Reference => g.reference.as_ref().and_then(|r| r.athena.as_ref()),
-    };
+    if with == AlignWith::Mu {
+        return of_group(db, g);
+    }
     let (_, e0) = with.edge(g).map_err(|e| e.to_string())?;
-    told(db, record.and_then(|r| r.absorber()), e0, &g.energy)
+    told(db, record(g, with), e0, &g.energy)
         .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))
+}
+
+/// The absorber and edge in the Athena record of the spectrum `with` reads.
+fn record(g: &XasGroup, with: AlignWith) -> Option<(String, String)> {
+    match with {
+        AlignWith::Mu => recorded_edge(g),
+        AlignWith::Reference => g.reference.as_ref()?.athena.as_ref()?.absorber(),
+    }
+}
+
+/// [`of_spectrum`], a guess unless the Athena record names that very edge.
+pub fn known(db: &XrayDb, g: &XasGroup, with: AlignWith) -> Option<Known<Absorber>> {
+    let edge = of_spectrum(db, g, with).ok()?;
+    let named = record(g, with).and_then(|(element, label)| Edge::of(db, &element, &label));
+    Some(Known {
+        value: Absorber::named(&edge.element, edge.label)?,
+        by: if named.as_ref() == Some(&edge) {
+            KnownBy::File
+        } else {
+            KnownBy::Guess
+        },
+    })
 }
 
 /// The edge of a spectrum over `energy` with its edge at `e0`, whose Athena

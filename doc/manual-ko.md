@@ -24,9 +24,9 @@ XAFSView 0.4.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
 
 ![메인 창](images/xv-main-folders.png)
 
-- **메뉴**: File(프로젝트 열기·저장, Athena 프로젝트 열기·저장, 모든 결과의
-  텍스트 저장), Periodic table(주기율표), Tools(도구 모음), Settings(글꼴·테마·MCP),
-  Help(About).
+- **메뉴**: File(프로젝트 열기·저장, Athena 프로젝트 열기·저장, NXxas로
+  내보내기, 모든 결과의 텍스트 저장), Periodic table(주기율표), Tools(도구
+  모음), Settings(글꼴·테마·MCP), Help(About).
 - **탭**: Folders → Autobk → Feffit → Fit report → Atoms → Feff. 왼쪽부터
   일상적인 작업 순서입니다. 오른쪽의 **Plot Data…** 버튼은 파일 겹쳐 보기 창을
   엽니다.
@@ -243,6 +243,32 @@ MCP로는 도구 `project`가 같은 일을 합니다(`save`, `open`, `add`,
   "Not in the file: …"로 적습니다.
 - JSON 형식으로 저장된 `.prj`도 엽니다. LCF·PCA 같은 분석 설정은 읽지 않고,
   저장은 늘 Perl 형식으로 합니다.
+
+### NXxas로 내보내기 (.nxs)
+
+**File → Export as NXxas (.nxs)…**는 Run 체크된 group들(체크가 없으면 현재
+group)의 μ(E)를 다른 프로그램이 읽을 수 있는 NeXus 파일 하나로 저장합니다.
+group에 기준 포일이 있으면 포일의 스펙트럼도 함께 들어갑니다. χ(k), 피팅
+결과, 처리 설정은 들어가지 않으므로, 나중에 이어서 작업하려면 프로젝트
+파일로 저장하십시오.
+
+먼저 창이 열려 스펙트럼마다 원소, 흡수단, 시료 이름, 출처(provenance)를 한
+줄로 보여 줍니다. 데이터 파일에 적혀 있는 값은 그대로 채워집니다. 적혀 있지
+않으면 원소와 흡수단은 흡수단 에너지로, 시료 이름은 group 이름으로 추정해
+채우고, 줄 끝에 "guess: …"로 표시합니다. 모두 칸에서 바로 고칠 수 있습니다.
+출처는 추정하지 않습니다. 파일로 알 수 없는 스펙트럼이 있으면 창 위쪽에서
+measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나를
+고르고, 이 선택은 그런 스펙트럼 모두에 적용됩니다.
+
+**Export…**를 누르면 저장할 파일을 고릅니다. 추정한 값은 파일에도 추정이라고
+적힙니다. 추정이 모두 맞으면 먼저 **Accept the guesses**를 한 번 누르십시오.
+그러면 사용자가 확인한 값으로 적힙니다. 창에 적은 내용은 프로젝트 파일에
+저장되지 않습니다.
+
+μ(E)가 없는 group, 차이 스펙트럼(difference), 네 가지 가운데 하나라도 비어
+있는 group은 저장하지 않으며, 상태 표시줄에 그 이름과 이유가 나옵니다. 이미
+있는 파일은 비어 있거나 XAFSView가 만든 NXxas 파일일 때만 바꿉니다. MCP로는
+도구 `nxxas`가 같은 일을 합니다.
 
 ## 5. 배경 제거 (Autobk 탭)
 

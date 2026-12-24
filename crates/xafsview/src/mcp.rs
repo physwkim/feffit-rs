@@ -248,6 +248,10 @@ pub enum McpRequest {
         args: AthenaProjectArgs,
         reply: TextReply,
     },
+    Nxxas {
+        args: NxxasArgs,
+        reply: TextReply,
+    },
     Project {
         args: ProjectArgs,
         reply: TextReply,
@@ -271,7 +275,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 29] = [
+pub const WINDOW_NAMES: [&str; 30] = [
     "open_data",
     "data",
     "log",
@@ -300,6 +304,7 @@ pub const WINDOW_NAMES: [&str; 29] = [
     "insitu_map",
     "plot_sites",
     "feffit_batch",
+    "nxxas",
     "about",
 ];
 
@@ -659,7 +664,7 @@ pub struct WindowArgs {
     /// "set_e0", "peak_fit", "watcher", "group_values", "time_resolved",
     /// "insitu_map",
     /// "plot_sites",
-    /// "feffit_batch", "about".
+    /// "feffit_batch", "nxxas", "about".
     pub name: String,
 }
 
@@ -1418,6 +1423,36 @@ pub struct AthenaProjectArgs {
     pub action: String,
     /// The `.prj` file.
     pub path: McpPath,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct NxxasSpectrumArg {
+    /// Its group, one of those to export.
+    pub group: GroupRef,
+    /// true: the group's reference foil, not its μ(E).
+    pub foil: Option<bool>,
+    /// Symbol of the absorbing element, as "Fe".
+    pub element: Option<String>,
+    /// "K", "L1", "L2", "L3", "M1" … "P5".
+    pub edge: Option<String>,
+    /// Name of the sample.
+    pub sample: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct NxxasArgs {
+    /// The `.nxs` file to write. Without it nothing is written, and the answer
+    /// is what the window shows.
+    pub path: Option<McpPath>,
+    /// What to put in place of what the window shows of these spectra; what is
+    /// left out of one stays.
+    pub spectra: Option<Vec<NxxasSpectrumArg>>,
+    /// "measured", "calculated" or "reconstructed": all the spectra whose file
+    /// does not tell.
+    pub provenance: Option<String>,
+    /// true: the guesses that are left are right, and the file is to say that
+    /// the user told them.
+    pub accept_guesses: Option<bool>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -2205,6 +2240,17 @@ impl XafsMcp {
         Parameters(a): Parameters<AthenaProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Athena { args: a, reply })
+            .await
+    }
+
+    #[tool(
+        description = "File menu's Export as NXxas: write the spectra of the checked groups (else the current one), each μ(E) with its reference foil, to a NeXus file (.nxs) for other programs. NeXus wants the element, the edge, the name of the sample and the provenance of each: they are filled in where the file of the group tells them, else guessed from the edge energy and the label, and a guess is written as one unless accept_guesses is true. Provenance is never guessed. A group without one of them, one without μ(E) and a difference spectrum are not exported. Without path the call fills in the window and writes nothing. Returns what was written and which groups were not and why, then a line for each spectrum with what is told of it and which of that is a guess. χ(k), fits and settings are not in the file; a project file has them."
+    )]
+    async fn nxxas(
+        &self,
+        Parameters(a): Parameters<NxxasArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Nxxas { args: a, reply })
             .await
     }
 

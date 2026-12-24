@@ -31,6 +31,7 @@ mod limit;
 mod mback_ui;
 mod mcp;
 mod merge_ui;
+mod nxxas_ui;
 mod open_data;
 mod outputs;
 mod peak_fit_ui;

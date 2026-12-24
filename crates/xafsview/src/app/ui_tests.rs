@@ -549,6 +549,7 @@ mod range_cases;
 
 mod athena_save;
 mod feffit_inp;
+mod nxxas;
 mod project_file;
 mod project_menu;
 
@@ -7815,6 +7816,11 @@ mod output_files {
                 let args = from_value(json!({ "action": "save", "path": path })).unwrap();
                 ask(h, |reply| Ask::Athena { args, reply })
             }),
+            "nxxas" => Writes::Named(|h, path| {
+                let args = json!({ "path": path, "provenance": "measured" });
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::Nxxas { args, reply })
+            }),
             "project" => Writes::Named(|h, path| {
                 let args = from_value(json!({ "action": "save", "path": path })).unwrap();
                 ask(h, |reply| Ask::Project { args, reply })
@@ -7987,7 +7993,8 @@ mod output_files {
     }
 
     /// Each tool writes over the file it was given, and touches no other. A
-    /// project replaces only an empty file or another project.
+    /// project replaces only an empty file or another project, and so an NXxas
+    /// file.
     fn sweep_named(tools: &[(String, NamedRun)]) {
         let dir = sweep_folder("named");
         let mut h = app_on(&dir, "project", fitted);
@@ -7995,9 +8002,14 @@ mod output_files {
             let target = dir.join("named.txt");
             std::fs::write(&target, THEIRS).unwrap();
             let mut before = files_under(&dir);
-            if tool == "project" {
+            let only = match tool.as_str() {
+                "project" => Some("not an XAFSView project"),
+                "nxxas" => Some("not an NXxas file of this program"),
+                _ => None,
+            };
+            if let Some(why) = only {
                 let refusal = run(&mut h, target.to_str().unwrap()).unwrap_err();
-                assert!(refusal.contains("not an XAFSView project"), "{refusal}");
+                assert!(refusal.contains(why), "{refusal}");
                 assert!(files_under(&dir) == before, "{tool} touched a file");
                 std::fs::write(&target, "").unwrap();
             }
@@ -9761,9 +9773,9 @@ mod output_files {
             for _ in ["first", "again"] {
                 load(&mut harness(), std::slice::from_ref(&scan));
             }
-            // An Athena project quotes its strings as Perl does, and the other
-            // has no lines.
-            for name in ["athena", "project"] {
+            // An Athena project quotes its strings as Perl does, and the others
+            // have no lines.
+            for name in ["athena", "nxxas", "project"] {
                 std::fs::remove_file(results.join(name)).unwrap();
             }
             let files = files_under(&dir.join("project"));
@@ -16039,6 +16051,7 @@ mod held_results {
             "its curves are copies taken when they were added",
         ),
         ("athena", "it writes the groups as it is asked"),
+        ("nxxas", "its lines are those of the groups as they are"),
         (
             "project",
             "it writes or takes the place of all the others hold",
@@ -16105,6 +16118,7 @@ mod held_results {
         "run_feff": feff_tab, feff_inp;
         "plot_sites": plot_sites;
         "folders": folder_draft, saving;
+        "nxxas": nxxas;
         "about": about_open;
         "log": status;
         _: jobs, project_file, recovery, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
@@ -18303,6 +18317,7 @@ mod held_results {
         "time_resolved",
         "insitu_map",
         "plot_sites",
+        "nxxas",
         "about",
     ];
 
@@ -23601,7 +23616,7 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 28] = [
+    let windows: [fn(&mut XafsViewApp); 29] = [
         |a| a.set_e0.open = true,
         |a| a.group_values.open = true,
         |a| a.watcher.open = true,
@@ -23630,6 +23645,7 @@ fn every_tab_and_window_names_its_inputs() {
         |a| a.open_edit_xmu(),
         |a| a.data_window_open = true,
         |a| a.feffit_batch_open = true,
+        |a| a.nxxas.open = true,
     ];
     for open in windows {
         open(h.state_mut());
@@ -24453,6 +24469,7 @@ const FREE: &[(&str, &[&str], &str)] = {
         ("ion_chamber", &["volts"], "its field takes any voltage"),
         ("ke_convert", &["e0", "energy"], ENERGY),
         ("lcf", &["emin", "emax"], ENERGY),
+        ("nxxas", &["spectra[].sample"], "the user's name for it"),
         ("pca", &["emin", "emax"], ENERGY),
         ("peak_fit", &["emin", "emax"], ENERGY),
         (
@@ -24857,6 +24874,16 @@ impl ToolBench {
                 json!({
                     "space": "mu", "weight": "importance",
                     "groups": ["cu_000", "cu_001", "cu_002"], "standard": "cu_001",
+                }),
+            ),
+            (
+                "nxxas",
+                json!({
+                    "path": at("spectra.nxs"), "provenance": "measured", "accept_guesses": true,
+                    "spectra": [{
+                        "group": "cu_000", "foil": false, "element": "Cu", "edge": "K",
+                        "sample": "copper",
+                    }],
                 }),
             ),
             (
@@ -25825,6 +25852,7 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
     &[
         ("add_path", &[], ACTS),
         ("athena", &[], ACTS),
+        ("nxxas", &[], ACTS),
         ("project", &[], ACTS),
         ("close_window", &[], SHOWS),
         ("data", &[], ACTS),
@@ -26493,6 +26521,10 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
                 vec!["'cu_000': bkg_clamp1 2.5"],
             ),
         ]),
+        "nxxas" => Items(vec![(
+            json!({"path": at("spectra.nxs"), "provenance": "measured"}),
+            vec!["chi_only: not exported: it has no μ(E)"],
+        )]),
         "project" => Items(vec![(
             json!({"action": "open", "path": at("notes.h5"), "drop_unsaved": true}),
             vec!["cu_000: E0 1"],
@@ -26732,6 +26764,10 @@ fn later_step(tool: &str, dir: &std::path::Path) -> Later {
         }))]),
         "xanes" => Fails(vec![(
             json!({"spectrum": "cu_000", "arctan": true, "cursor": "x_at_y", "y": 5}),
+            json!({}),
+        )]),
+        "nxxas" => Fails(vec![(
+            json!({"path": no_file, "provenance": "measured"}),
             json!({}),
         )]),
         "folders" => Fails(vec![(json!({"sub_base": dir.join("project")}), json!({}))]),

@@ -4,12 +4,6 @@ use std::fmt;
 
 use crate::feffinp::{symbol_to_z, z_to_symbol};
 
-/// The edges NeXus has names for, in IUPAC's notation (NXabsorption_edge).
-const EDGES: [&str; 28] = [
-    "K", "L1", "L2", "L3", "M1", "M2", "M3", "M4", "M5", "N1", "N2", "N3", "N4", "N5", "N6", "N7",
-    "O1", "O2", "O3", "O4", "O5", "O6", "O7", "P1", "P2", "P3", "P4", "P5",
-];
-
 /// An element of the periodic table and one of its edges, each as it is
 /// written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,13 +13,21 @@ pub struct Absorber {
 }
 
 impl Absorber {
+    /// The edges NeXus has names for, in IUPAC's notation (NXabsorption_edge).
+    pub const EDGES: [&str; 28] = [
+        "K", "L1", "L2", "L3", "M1", "M2", "M3", "M4", "M5", "N1", "N2", "N3", "N4", "N5", "N6",
+        "N7", "O1", "O2", "O3", "O4", "O5", "O6", "O7", "P1", "P2", "P3", "P4", "P5",
+    ];
+
     /// The one of these names, in any case. `None` where one of them is no
     /// element's or no single edge's, as `L` is not.
     pub fn named(element: &str, edge: &str) -> Option<Absorber> {
         let edge = edge.trim();
         Some(Absorber {
             element: symbol_to_z(element).and_then(z_to_symbol)?,
-            edge: EDGES.into_iter().find(|e| e.eq_ignore_ascii_case(edge))?,
+            edge: Self::EDGES
+                .into_iter()
+                .find(|e| e.eq_ignore_ascii_case(edge))?,
         })
     }
 

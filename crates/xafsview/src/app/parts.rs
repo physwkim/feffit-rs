@@ -79,6 +79,9 @@ impl XafsViewApp {
             powder: _,
             ke_convert: _,
 
+            // What is typed into it is for the file it exports.
+            nxxas: _,
+
             // How the screen looks.
             tab: _,
             plot: _,

@@ -164,6 +164,18 @@ versioned independently.
   times), each only where the field has a value that can be one.
 - The header of an `.xmu` file lists what was done to its μ(E) since it
   was read, such as smoothing or an alignment, one line each.
+- **NXxas export**: File → Export as NXxas writes the μ(E) of the
+  checked groups, else of the current one, to a NeXus file (`.nxs`) for
+  other programs, each with its reference foil. A window shows the
+  element, the edge, the sample name and the provenance of each
+  spectrum: as the data file tells them, else guessed from the edge
+  energy and the label and marked as a guess, in the file too unless
+  "Accept the guesses" is pressed. The provenance is never guessed; one
+  choice of measured, calculated or reconstructed serves all whose file
+  does not tell it. A group without μ(E), a difference spectrum and a
+  group that lacks one of the four are left out, and the status line
+  names them and why. The MCP tool `nxxas` does the same. The NXxas
+  definition is still a proposal to NeXus and may change.
 
 ### Changed
 

@@ -63,7 +63,8 @@ set; the Feffit tab's *Batch…* runs one fit setup per group, with Save Items.
 
 **Menu bar**
 
-- **File** — open or save an Athena project (`.prj`).
+- **File** — open or save a project (`.h5`) or an Athena project (`.prj`);
+  export the spectra as NXxas (`.nxs`); write the text files.
 - **Periodic table** — element + atom-data browser.
 - **Tools** — Edit μ(E); ion-chamber / gas absorption; powder weight; XANES tools
   (peak / cursors / arctangent subtraction); MBACK / NEXAFS normalization;
