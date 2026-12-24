@@ -6,13 +6,13 @@ use std::fmt::Display;
 use std::io::Read;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
 use feffit::params::Parameters;
 use feffit::params::expr::{self, Expr};
-use feffit::project::{self, Attributes, Group, Value};
+use feffit::project::{self, Attributes, FileState, Group, Value};
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
 use feffit::{DataSet, FitDataSet, FitError, PathSpec, Spec, Transform, feffit_eval};
 
@@ -192,6 +192,13 @@ fn readers() -> Vec<Reader> {
         reader("mod.rs head", &[Kind::Saved], |g| {
             project::head(&g.path, &["creator"]).outcome()
         }),
+        reader("file.rs is_at", &[Kind::Saved], |g| {
+            match saved().1.is_at(&g.path) {
+                Ok(true) => Ok(1),
+                Ok(false) => Err("it holds something else".to_owned()),
+                Err(e) => Err(e.to_string()),
+            }
+        }),
     ]
 }
 
@@ -221,16 +228,22 @@ const JSON: &str = r##"{"_____header1": "# Athena project file -- Demeter versio
 const NOTES: &str = "Notes of the run\n\n  2 scans of the foil, 3 of the film.\n\
     Beam lost at 14:30.\n---- night shift ----\nk of it is in the log.\n";
 
-fn saved() -> Vec<u8> {
+/// A saved project, and the state its file is in.
+fn saved() -> &'static (Vec<u8>, FileState) {
+    static SAVED: OnceLock<(Vec<u8>, FileState)> = OnceLock::new();
+    SAVED.get_or_init(save)
+}
+
+fn save() -> (Vec<u8>, FileState) {
     let name = format!("feffit_file_readers_{}.h5", std::process::id());
     let path = std::env::temp_dir().join(name);
     let mut root = Group::default();
     root.members
         .insert("energy".to_owned(), Value::Reals(vec![1.0, 2.0]).into());
-    project::save(&path, &root, "feffit", "0", None).unwrap();
+    let (state, _) = project::save(&path, &root, "feffit", "0", None).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    bytes
+    (bytes, state)
 }
 
 fn good() -> Vec<(Kind, Vec<u8>)> {
@@ -250,7 +263,7 @@ fn good() -> Vec<(Kind, Vec<u8>)> {
         (Kind::Project, project),
         (Kind::PlainProject, plain),
         (Kind::JsonProject, JSON.as_bytes().to_vec()),
-        (Kind::Saved, saved()),
+        (Kind::Saved, saved().0.clone()),
         (Kind::Notes, NOTES.as_bytes().to_vec()),
     ]
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
-use std::{env, thread};
+use std::{env, io, thread};
 
 use feffit::project::{
     self, Attribute, Attributes, Data, FileState, Grid, Group, Link, Member, ProjectError, Value,
@@ -1347,8 +1347,16 @@ fn a_file_is_replaced_only_as_it_was_last_seen() {
             if is_read {
                 state = project::open(&path).unwrap().1;
             }
+            assert!(state.is_at(&path).unwrap());
             happens();
             let changed = fs::read(&path).ok();
+            match state.is_at(&path) {
+                Ok(is_there) => assert_eq!(is_there, !is_conflict, "{what}"),
+                Err(e) => {
+                    let gone = io::ErrorKind::NotFound;
+                    assert_eq!((what, e.kind()), ("deleted", gone));
+                }
+            }
             let saved = write_over(&path, &new, Some(state));
             if !is_conflict {
                 let (state, _) = saved.unwrap();
@@ -1452,17 +1460,21 @@ fn a_file_that_must_not_be_written_is_not_replaced() {
 fn a_file_another_program_writes_is_not_read() {
     let folder = Folder::new("held");
     let path = folder.join("a.h5");
-    write(&path, &small()).unwrap();
+    let (state, _) = write_over(&path, &small(), None).unwrap();
     let held = fs::File::options()
         .read(true)
         .write(true)
         .open(&path)
         .unwrap();
     held.lock().unwrap();
-    let error = open(&path).unwrap_err().to_string();
-    assert_eq!(error, "another program is writing the file");
+    let errors = [
+        open(&path).unwrap_err().to_string(),
+        state.is_at(&path).unwrap_err().to_string(),
+    ];
+    assert_eq!(errors, ["another program is writing the file"; 2]);
     held.unlock().unwrap();
     open(&path).unwrap();
+    assert!(state.is_at(&path).unwrap());
 }
 
 #[test]
@@ -1692,16 +1704,22 @@ mod unix {
         let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
         assert!(made.success());
         fs::create_dir(&inner).unwrap();
+        let known = folder.join("known.h5");
+        let (state, _) = write_over(&known, &small(), None).unwrap();
+        fs::remove_file(known).unwrap();
         for path in [pipe, inner] {
             let (told, hears) = mpsc::channel();
             let of = path.clone();
             // To open a pipe waits for another program to write into it.
             thread::spawn(move || {
-                let errors = [write(&of, &small()).err(), open(&of).err()];
-                told.send(errors.map(|error| error.unwrap().to_string()))
+                told.send([
+                    write(&of, &small()).unwrap_err().to_string(),
+                    open(&of).unwrap_err().to_string(),
+                    state.is_at(&of).unwrap_err().to_string(),
+                ])
             });
             let errors = hears.recv_timeout(Duration::from_secs(5));
-            assert_eq!(errors.unwrap(), ["not a file"; 2], "{}", path.display());
+            assert_eq!(errors.unwrap(), ["not a file"; 3], "{}", path.display());
         }
         assert_eq!(beside(&folder.join("a.h5")), ["folder.h5", "pipe.h5"]);
     }
@@ -1773,9 +1791,16 @@ mod unix {
         let link = folder.join("a.h5");
         symlink("b.h5", &link).unwrap();
         symlink("there/a.h5", folder.join("b.h5")).unwrap();
+        let known = folder.join("known.h5");
+        let (state, _) = write_over(&known, &small(), None).unwrap();
+        fs::remove_file(known).unwrap();
+        let error = state.is_at(&link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
         // First to nothing yet, then to a file.
         for n in [1, 2] {
-            write(&link, &group([("a", Value::Whole(n).into())])).unwrap();
+            let root = group([("a", Value::Whole(n).into())]);
+            let (state, _) = write_over(&link, &root, None).unwrap();
+            assert!(state.is_at(&link).unwrap());
             assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
             assert!(fs::symlink_metadata(&there).unwrap().is_file());
             let root = open(&there).unwrap();

@@ -598,6 +598,18 @@ impl FileState {
     pub(super) fn is_of(self, file: &fs::File) -> io::Result<bool> {
         Ok(file.metadata()?.len() == self.length && FileState::of(file)? == self)
     }
+
+    /// Whether the file at `path` holds what one in this state does. An error of
+    /// the kind `NotFound` says that nothing is there, or a link to nothing. A
+    /// folder is an error too, and so is a file that cannot be read or that
+    /// another program is writing.
+    pub fn is_at(self, path: impl AsRef<Path>) -> io::Result<bool> {
+        let path = path.as_ref();
+        is_regular(path)?;
+        let file = fs::File::open(path)?;
+        hold(&file)?;
+        self.is_of(&file)
+    }
 }
 
 /// Whether `file` can be one that a save left when it was stopped. HDF5 writes
