@@ -460,10 +460,11 @@ impl XafsViewApp {
     fn end_session(&mut self, mut then: Then, answered: Option<u64>, ctx: &egui::Context) {
         self.apply_ended(ctx);
         let lost = self.lost(then.closes());
-        if answered == Some(lost.digest) {
+        let answered = answered == Some(lost.digest);
+        if answered {
             *then.let_go() = LetGo::all_of(&lost);
         }
-        let agreed = then.let_go().covers(&lost);
+        let agreed = answered || then.let_go().covers(&lost);
         match then {
             Then::Open(opening) if self.jobs.busy() => self.refuse_opening(opening, JOB_BUSY),
             then if !agreed => self.ask_first(then, lost, ctx),
@@ -495,10 +496,19 @@ impl XafsViewApp {
                     None => "",
                 };
                 let work = lost.work.join(", ");
-                let why = format!(
-                    "the session has unsaved work{since}: {work}. Save it first, or set \
-                     drop_unsaved to lose it."
-                );
+                let why = if lost.left_out.is_empty() {
+                    format!(
+                        "the session has unsaved work{since}: {work}. Save it first, or set \
+                         drop_unsaved to lose it."
+                    )
+                } else {
+                    // What it is to let go of cannot be told from what comes after.
+                    format!(
+                        "the session has unsaved work: {work}. Its user alone can lose it, in \
+                         the window, for no file can hold all of it: {}.",
+                        lost.left_out.join(", ")
+                    )
+                };
                 self.refuse_opening(opening, &why);
             }
             then => {

@@ -1237,6 +1237,41 @@ fn a_part_no_file_holds_is_asked_about() {
     user.gone();
 }
 
+/// It is not in what a session is known again by.
+#[test]
+fn a_part_no_file_holds_is_let_go_of_as_it_is_at_the_answer() {
+    let mut user = User::new("askleftread");
+    user.h.state_mut().show_all_groups = false;
+    user.two_paths_of_one_number();
+    user.save_as("a.h5");
+    user.wait();
+    user.copy("b.h5");
+    let word = User::hold();
+    user.open("b.h5");
+    user.answer("Don't save");
+    user.two_paths_of_one_number();
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question()[3..], ["1 group", "4 FEFF paths"]);
+
+    // Nor does a client know what it is to lose.
+    user.answer("Cancel");
+    let answer = user.call_open_dropping("b.h5").text().unwrap_err();
+    let why = "b.h5: not opened: the session has unsaved work: 1 group, 4 FEFF paths. Its user \
+               alone can lose it, in the window, for no file can hold all of it: feffit: /project/";
+    assert!(answer.starts_with(why), "{answer}");
+    assert!(!user.under_way());
+
+    user.open("b.h5");
+    user.answer("Don't save");
+    user.wait();
+    std::fs::remove_file(user.dir.join("b.h5")).unwrap();
+    user.answer("Don't save");
+    assert_eq!(user.line(), "b.h5: opened 1 group(s).");
+    assert!(user.question().is_empty() && !user.under_way());
+    user.gone();
+}
+
 #[test]
 fn the_tool_project_drops_work_in_no_file_only_when_told_to() {
     let mut user = User::new("askmcp");

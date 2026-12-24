@@ -17,8 +17,18 @@ pub(super) struct Lost {
     pub(super) work: Vec<String>,
     /// What has yet to bring a result, which nobody would get.
     under_way: Vec<String>,
-    /// The session's [`digest`], by which it is known again.
+    /// The session's [`digest`], by which it is known again but for what is
+    /// `left_out` of it.
     pub(super) digest: u64,
+    /// What no file can hold of it, and why.
+    pub(super) left_out: Vec<String>,
+}
+
+impl Lost {
+    /// Whether the session is known to be as it was at `digest`.
+    fn is_still(&self, digest: Option<u64>) -> bool {
+        self.left_out.is_empty() && digest == Some(self.digest)
+    }
 }
 
 /// What may be lost, by the word of the one whose action ends the session, and
@@ -47,7 +57,7 @@ impl LetGo {
     }
 
     pub(super) fn covers(&self, lost: &Lost) -> bool {
-        (lost.work.is_empty() || self.work == Some(lost.digest))
+        (lost.work.is_empty() || lost.is_still(self.work))
             && (lost.under_way.is_empty() || self.runs == Some(runs_started()))
     }
 }
@@ -202,16 +212,20 @@ impl Question {
 }
 
 impl XafsViewApp {
-    /// The [`digest`] of the session as it is, and whether a file can hold all
-    /// of it.
-    pub(super) fn state(&mut self) -> (u64, bool) {
+    /// The [`digest`] of the session as it is, and what no file can hold of it.
+    pub(super) fn state(&mut self) -> (u64, Vec<String>) {
         self.end_edits();
         match self.put_project() {
-            Ok(Saved { root, left_out }) => (digest(&root), left_out.is_empty()),
+            Ok(Saved { root, left_out }) => {
+                let left_out = left_out.iter();
+                let left_out = left_out.map(|(name, e)| format!("{}: {e}", name.replace('_', " ")));
+                (digest(&root), left_out.collect())
+            }
             Err(e) => {
+                let e = e.to_string();
                 let mut hasher = DefaultHasher::new();
-                e.to_string().hash(&mut hasher);
-                (hasher.finish(), false)
+                e.hash(&mut hasher);
+                (hasher.finish(), vec![e])
             }
         }
     }
@@ -220,15 +234,15 @@ impl XafsViewApp {
     /// `closes`. That is nothing where the user keeps no project files and the
     /// session has none.
     pub(super) fn lost(&mut self, closes: bool) -> Lost {
-        let (digest, whole) = self.state();
-        let kept = whole && self.project_file.kept() == Some(digest);
+        let (digest, left_out) = self.state();
         let asks = self.saving.keeps_project() || self.project_file.target().is_some();
         let mut lost = Lost {
             work: Vec::new(),
             under_way: Vec::new(),
             digest,
+            left_out,
         };
-        if asks && !kept {
+        if asks && !lost.is_still(self.project_file.kept()) {
             lost.work = self.work();
         }
         if asks && closes {

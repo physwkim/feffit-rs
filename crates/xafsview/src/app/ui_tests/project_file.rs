@@ -662,7 +662,7 @@ fn whatever_differs_in_a_project_makes_it_another() {
         let whole = digest(&root);
         assert_eq!(digest(&feffit::project::open(path).unwrap().0), whole);
         program.open(&root);
-        assert_eq!(program.bench.h.state_mut().state(), (whole, true));
+        assert_eq!(program.bench.h.state_mut().state(), (whole, vec![]));
 
         let mut found = Vec::new();
         places(&root, "", &mut found);
