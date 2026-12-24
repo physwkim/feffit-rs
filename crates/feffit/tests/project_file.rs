@@ -1040,6 +1040,9 @@ fn large(seed: u64) -> Group {
         ]);
         root.members.insert(format!("g{n:03}"), of.into());
     }
+    let map = (0..160_000).map(|_| rng.next() as f64).collect();
+    let map = Value::Grid(Grid::new(400, 400, map).unwrap());
+    root.members.insert("g100 map".to_owned(), map.into());
     root
 }
 
@@ -1092,11 +1095,16 @@ fn a_failed_save_leaves_the_folder_as_it_was() {
     let path = folder.join("a.h5");
     write(&path, &small()).unwrap();
     let old = fs::read(&path).unwrap();
-    let bad = group([
+    let mut bad = group([
         ("a", Value::Reals(vec![1.0; 100_000]).into()),
         ("b/c", Value::Whole(1).into()),
     ]);
-    assert!(write(&path, &bad).is_err());
+    for n in 0..500 {
+        let numbers = Value::Reals(vec![1.0; 100]);
+        bad.members.insert(format!("c{n}"), numbers.into());
+    }
+    let error = write(&path, &bad).unwrap_err().to_string();
+    assert!(error.contains(r#""b/c""#), "{error}");
     assert_eq!(fs::read(&path).unwrap(), old);
     assert_eq!(beside(&path), ["a.h5"]);
 

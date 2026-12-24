@@ -16,11 +16,14 @@ use std::num::NonZero;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::thread::Builder;
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
+use rust_hdf5::format::FormatResult;
 use rust_hdf5::format::messages::filter::{
-    FILTER_DEFLATE, FILTER_FLETCHER32, FILTER_SHUFFLE, Filter, FilterPipeline,
+    FILTER_DEFLATE, FILTER_FLETCHER32, FILTER_SHUFFLE, Filter, FilterPipeline, apply_filters_masked,
 };
 use rust_hdf5::format::superblock::HDF5_SIGNATURE;
 use rust_hdf5::{
@@ -77,6 +80,17 @@ const MOST_THREADS: usize = 4;
 /// The length of a file for which one more thread reads it. Each keeps a list
 /// of its own of what the file has, so that a small one is left to one.
 const FOR_A_THREAD: u64 = 4 << 20;
+
+/// The most arrays that wait for the writing once they are packed.
+const MOST_AHEAD: usize = 32;
+
+/// The most bytes of an array that is packed ahead. So much, for each that
+/// waits, is what the memory has to hold beside the project.
+const LARGEST_AHEAD: usize = 1 << 20;
+
+fn goes_ahead(values: &[f64]) -> bool {
+    size_of_val(values) <= LARGEST_AHEAD
+}
 
 /// As many threads as the machine has for them, up to `most`.
 fn threads(most: usize) -> usize {
@@ -151,16 +165,84 @@ pub(super) fn write(path: &Path, made: &fs::File, head: &Attributes, root: &Grou
     for (name, attribute) in head {
         write_attribute(&top, "/", name, attribute)?;
     }
-    let mut written = Written {
-        root,
-        bytes_at: HashMap::new(),
+    let mut reals = Vec::new();
+    add_reals(root, &mut reals);
+    reals.retain(|values| !values.is_empty() && goes_ahead(values));
+    let (ahead, packed) = mpsc::sync_channel(MOST_AHEAD);
+    let pack_all = move || {
+        for values in reals {
+            if ahead.send(pack(values)).is_err() {
+                return;
+            }
+        }
     };
-    write_group(&top, "/", root, 0, &mut written)?;
+    thread::scope(|scope| {
+        // Without the thread, the writing packs every array itself.
+        let packing = (threads(2) > 1).then(|| Builder::new().spawn_scoped(scope, pack_all));
+        let done = {
+            let mut written = Written {
+                root,
+                ahead: Ahead(packed),
+                bytes_at: HashMap::new(),
+            };
+            write_group(&top, "/", root, 0, &mut written)
+        };
+        if let Some(Ok(packing)) = packing {
+            // What it cannot pack was left to the writing.
+            _ = packing.join();
+        }
+        done
+    })?;
     file.close().at("/", "written")
+}
+
+/// An array of reals, its bytes as they are stored and the filters that were
+/// left out of them.
+type Packed<'a> = (&'a [f64], FormatResult<(Vec<u8>, u32)>);
+
+fn pack(values: &[f64]) -> Packed<'_> {
+    let mut filters = with_sum(for_numbers());
+    for filter in &mut filters.filters {
+        // HDF5 adds this itself where it does the packing.
+        if filter.id == FILTER_SHUFFLE {
+            filter.cd_values = vec![size_of::<f64>() as u32];
+        }
+    }
+    let bytes: Vec<u8> = values.iter().flat_map(|x| x.to_le_bytes()).collect();
+    (values, apply_filters_masked(&filters, &bytes))
+}
+
+/// Adds the arrays of reals within `group` in the order they are written in.
+fn add_reals<'a>(group: &'a Group, reals: &mut Vec<&'a [f64]>) {
+    for member in group.members.values() {
+        match member {
+            Member::Group(group) => add_reals(group, reals),
+            Member::Data(data) => match &data.value {
+                Value::Reals(values) => reals.push(values),
+                Value::Grid(grid) => reals.push(grid.values()),
+                _ => {}
+            },
+            Member::Link(_) => {}
+        }
+    }
+}
+
+/// The arrays of reals that another thread packs, in the order they are
+/// written in.
+struct Ahead<'a>(Receiver<Packed<'a>>);
+
+impl Ahead<'_> {
+    fn packed(&self, values: &[f64]) -> FormatResult<(Vec<u8>, u32)> {
+        match goes_ahead(values).then(|| self.0.recv()) {
+            Some(Ok((of, packed))) if std::ptr::eq(of, values) => packed,
+            _ => pack(values).1,
+        }
+    }
 }
 
 struct Written<'a> {
     root: &'a Group,
+    ahead: Ahead<'a>,
     /// The place of each array of bytes that is written.
     bytes_at: HashMap<&'a [u8], String>,
 }
@@ -199,7 +281,7 @@ fn write_group<'a>(
                         to.link(name, first.get()).at(&place, "written")?;
                     }
                     first => {
-                        write_data(to, &place, name, data)?;
+                        write_data(to, &place, name, data, &written.ahead)?;
                         if let Some(Entry::Vacant(first)) = first {
                             first.insert(place);
                         }
@@ -288,7 +370,7 @@ fn write_attribute(to: &impl Named, place: &str, name: &str, attribute: &Attribu
     .at(&at, "written")
 }
 
-fn write_data(to: &H5Group, place: &str, name: &str, data: &Data) -> Done<()> {
+fn write_data(to: &H5Group, place: &str, name: &str, data: &Data, ahead: &Ahead) -> Done<()> {
     if data.attributes.contains_key(ENCODING) {
         return Err(ProjectError::at(
             format!("{place}@{ENCODING}"),
@@ -300,11 +382,11 @@ fn write_data(to: &H5Group, place: &str, name: &str, data: &Data) -> Done<()> {
         Value::Whole(whole) => (single(to, name, *whole), None),
         Value::Real(real) => (single(to, name, *real), None),
         Value::Wholes(values) => (array(to, name, &[values.len()], values), None),
-        Value::Reals(values) => (array(to, name, &[values.len()], values), None),
-        Value::Grid(grid) => (
-            array(to, name, &[grid.rows(), grid.columns()], grid.values()),
-            None,
-        ),
+        Value::Reals(values) => (reals(to, name, &[values.len()], values, ahead), None),
+        Value::Grid(grid) => {
+            let shape = [grid.rows(), grid.columns()];
+            (reals(to, name, &shape, grid.values(), ahead), None)
+        }
         Value::Bytes(bytes) => (array(to, name, &[bytes.len()], bytes), None),
         Value::Text(value) if value.contains('\0') => text(to, name, &json(value), Some(JSON), 1),
         Value::Text(value) => text(to, name, value, None, 1),
@@ -344,9 +426,27 @@ fn array<T: H5Type>(
     shape: &[usize],
     values: &[T],
 ) -> rust_hdf5::Result<H5Dataset> {
-    // Higher levels take much longer and leave hardly less of numbers.
-    let filters = FilterPipeline::shuffle_deflate(1);
-    array_through(filters, to, name, shape, values)
+    array_through(for_numbers(), to, name, shape, values)
+}
+
+fn reals(
+    to: &H5Group,
+    name: &str,
+    shape: &[usize],
+    values: &[f64],
+    ahead: &Ahead,
+) -> rust_hdf5::Result<H5Dataset> {
+    let made = one_piece(to.new_dataset::<f64>(), shape, for_numbers()).create(name)?;
+    if !values.is_empty() {
+        let (bytes, left_out) = ahead.packed(values)?;
+        made.write_chunk_raw(0, &bytes, left_out)?;
+    }
+    Ok(made)
+}
+
+/// What packs numbers. Higher levels take much longer and leave hardly less.
+fn for_numbers() -> FilterPipeline {
+    FilterPipeline::shuffle_deflate(1)
 }
 
 fn array_through<T: H5Type>(
@@ -368,19 +468,25 @@ fn array_through<T: H5Type>(
 fn one_piece<T: H5Type>(
     made: rust_hdf5::dataset::DatasetBuilder<T>,
     shape: &[usize],
-    mut filters: FilterPipeline,
+    filters: FilterPipeline,
 ) -> rust_hdf5::dataset::DatasetBuilder<T> {
     let shape: Vec<u64> = shape.iter().map(|&n| n as u64).collect();
     if shape.contains(&0) {
         return made.shape(shape);
     }
+    made.shape(&shape)
+        .chunk(&shape)
+        .filter_pipeline(with_sum(filters))
+}
+
+fn with_sum(mut filters: FilterPipeline) -> FilterPipeline {
     filters.filters.push(Filter {
         id: FILTER_FLETCHER32,
         flags: 0,
         cd_values: Vec::new(),
         name: None,
     });
-    made.shape(&shape).chunk(&shape).filter_pipeline(filters)
+    filters
 }
 
 /// The type of a text of `length` bytes, padded with NUL characters.
