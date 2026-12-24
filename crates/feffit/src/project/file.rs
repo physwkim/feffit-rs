@@ -33,7 +33,7 @@ use rust_hdf5::{
 
 use super::ProjectError;
 use super::tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
-use crate::newfile::{SOON, busy, hold, is_at, own};
+use crate::newfile::{SOON, busy, hold, is_at, is_regular, own};
 
 type Done<T> = Result<T, ProjectError>;
 
@@ -559,15 +559,6 @@ fn texts(to: &H5Group, name: &str, texts: &[String]) -> rust_hdf5::Result<H5Data
         made.write_raw_bytes(&bytes)?;
     }
     Ok(made)
-}
-
-/// Refuses what is not a regular file, such as a named pipe, where opening can
-/// wait for ever.
-pub(super) fn is_regular(path: &Path) -> io::Result<()> {
-    match fs::metadata(path)?.is_file() {
-        true => Ok(()),
-        false => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file")),
-    }
 }
 
 /// What a file holds, for a program to tell whether another one has changed it

@@ -213,6 +213,77 @@ impl Drop for NewFile {
     }
 }
 
+/// Puts a file that `write` writes in the place of the one at `path`, or at the
+/// end of the link that is there, and returns what `seen` says of it and what
+/// to say where it is not open to those the old one was open to. Where this
+/// fails, the old one is as it was and nothing is left beside it.
+///
+/// `may_go` is asked before the writing and again after it, with the place
+/// `path` leads to and the old file there, which no other program writes until
+/// then, if the file system has locks.
+pub(crate) fn replace<T, E: From<io::Error>>(
+    path: &Path,
+    is_left: IsLeft,
+    may_go: impl Fn(&Path, &fs::File) -> Result<(), E>,
+    write: impl FnOnce(&NewFile) -> Result<(), E>,
+    seen: impl FnOnce(&fs::File) -> io::Result<T>,
+) -> Result<(T, Option<String>), E> {
+    let target = followed(path)?;
+    let before = replaceable(&target, &may_go)?;
+    let mut new = NewFile::beside(&target, before.is_some(), SOON, is_left)?;
+    let written = write(&new);
+    // From here on no other save takes its place. A program that is being started
+    // here shares the lock until it runs.
+    if let Err(lost) = new.own(Duration::from_secs(5)) {
+        return written.and(Err(lost.into()));
+    }
+    let arrived = written.and_then(|()| {
+        let seen = seen(new.file())?;
+        // Another save can have been first, and not every program knows locks.
+        let old = replaceable(&target, &may_go)?;
+        let note = old.as_ref().and_then(|_| new.share());
+        drop((before, old));
+        new.take_place()?;
+        Ok((seen, note))
+    });
+    drop(new);
+    if arrived.is_ok() {
+        // The disk can take its time: others may open the file by now.
+        sync_names_beside(&target);
+    }
+    arrived
+}
+
+/// The file at `target`, if there is one, once it `may_go`. No other program
+/// writes it for as long as it is open, if the file system has locks.
+fn replaceable<E: From<io::Error>>(
+    target: &Path,
+    may_go: impl Fn(&Path, &fs::File) -> Result<(), E>,
+) -> Result<Option<fs::File>, E> {
+    // Only the folder has to allow a rename: ask the file as well.
+    let open = |()| fs::File::options().read(true).write(true).open(target);
+    let old = match is_regular(target).and_then(open) {
+        Ok(old) => old,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    hold(&old)?;
+    may_go(target, &old)?;
+    match is_at(&old, target)? {
+        true => Ok(Some(old)),
+        false => Err(busy().into()),
+    }
+}
+
+/// Refuses what is not a regular file, such as a named pipe, where opening can
+/// wait for ever.
+pub(crate) fn is_regular(path: &Path) -> io::Result<()> {
+    match fs::metadata(path)?.is_file() {
+        true => Ok(()),
+        false => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file")),
+    }
+}
+
 /// What the system says of `file` at a close, which a [`fs::File`] does not tell.
 #[cfg(target_os = "linux")]
 fn closed(file: &fs::File) -> io::Result<()> {
@@ -232,13 +303,13 @@ fn closed(_: &fs::File) -> io::Result<()> {
 /// Has the new file at `target` still be the one there after a power cut. The
 /// save is done without that, and not every file system can do it.
 #[cfg(unix)]
-pub(crate) fn sync_names_beside(target: &Path) {
+fn sync_names_beside(target: &Path) {
     let folder = Path::new(".").join(target.parent().unwrap_or(Path::new("")));
     let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
 }
 
 #[cfg(not(unix))]
-pub(crate) fn sync_names_beside(_: &Path) {}
+fn sync_names_beside(_: &Path) {}
 
 /// Whether `file` is the one at `path`, where another can have come since it
 /// was opened.

@@ -18,9 +18,9 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::newfile::{self, NewFile, SOON};
+use crate::newfile;
 
 pub use crate::record;
 pub use file::FileState;
@@ -188,64 +188,32 @@ pub fn save(
             text(&utc(now)),
         ])
         .collect();
-    let target = newfile::followed(path.as_ref())?;
-    let before = replaceable(&target, expected)?;
-    let mut new = NewFile::beside(&target, before.is_some(), SOON, file::is_left)?;
-    let written = file::write(new.path(), new.file(), &head, root);
-    // From here on no other save takes its place. A program that is being started
-    // here shares the lock until it runs.
-    if let Err(lost) = new.own(Duration::from_secs(5)) {
-        return written.and(Err(lost.into()));
-    }
-    let arrived = written.and_then(|()| {
-        let state = FileState::of(new.file())?;
-        // Another save can have been first, and not every program knows locks.
-        let old = replaceable(&target, expected)?;
-        let note = old.as_ref().and_then(|_| new.share());
-        drop((before, old));
-        new.take_place()?;
-        Ok((state, note))
-    });
-    drop(new);
-    if arrived.is_ok() {
-        // The disk can take its time: others may open the file by now.
-        newfile::sync_names_beside(&target);
-    }
-    arrived
+    newfile::replace(
+        path.as_ref(),
+        file::is_left,
+        |target, old| may_go(target, old, expected),
+        |new| file::write(new.path(), new.file(), &head, root),
+        FileState::of,
+    )
 }
 
-/// The file at `target`, if there is one, once a project may take its place: one
-/// as `expected` or, without that, any project. No other program writes it for as
-/// long as it is open, if the file system has locks.
-fn replaceable(
-    target: &Path,
-    expected: Option<FileState>,
-) -> Result<Option<fs::File>, ProjectError> {
-    // Only the folder has to allow a rename: ask the file as well.
-    let open = |()| fs::File::options().read(true).write(true).open(target);
-    let old = match file::is_regular(target).and_then(open) {
-        Ok(old) => old,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    newfile::hold(&old)?;
-    let is_known = expected.map_or(Ok(false), |state| state.is_of(&old))?;
-    if !is_known {
-        if old.metadata()?.len() > 0 {
-            let file = file::Project::open(target);
-            let is_ours = file.and_then(|file| is_project(&file.head(&HEAD)));
-            is_ours.map_err(|e| match e {
-                ProjectError::NotAProject(why) => ProjectError::Foreign(why),
-                e => e,
-            })?;
-        }
-        if expected.is_some() {
-            return Err(ProjectError::Changed);
-        }
+/// Refuses that a project takes the place of `old`, the file at `target`, unless
+/// that is one as `expected` or, without that, any project.
+fn may_go(target: &Path, old: &fs::File, expected: Option<FileState>) -> Result<(), ProjectError> {
+    if expected.map_or(Ok(false), |state| state.is_of(old))? {
+        return Ok(());
     }
-    match newfile::is_at(&old, target)? {
-        true => Ok(Some(old)),
-        false => Err(newfile::busy().into()),
+    if old.metadata()?.len() > 0 {
+        let file = file::Project::open(target);
+        let is_ours = file.and_then(|file| is_project(&file.head(&HEAD)));
+        is_ours.map_err(|e| match e {
+            ProjectError::NotAProject(why) => ProjectError::Foreign(why),
+            e => e,
+        })?;
+    }
+    match expected {
+        Some(_) => Err(ProjectError::Changed),
+        None => Ok(()),
     }
 }
 
