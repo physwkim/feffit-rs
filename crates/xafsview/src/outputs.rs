@@ -198,7 +198,7 @@ pub(crate) enum Owner {
     Group(String),
     /// The [`made_id`] and the [`provenance_identity`] of a group without one.
     Made(u64, String),
-    /// The name of the scan a `.xmu` was built from.
+    /// The scan a `.xmu` was built from, by its name alone if that is beside it.
     Scan(Option<String>),
     /// The groups of a Save Items table.
     Table(Vec<Row>),

@@ -3078,13 +3078,16 @@ impl XafsViewApp {
         let g = &self.session.groups[idx];
         let input = g.filename.as_deref();
         let folders = &self.session.folders;
-        let dir = source_dir(g)
+        let beside = source_dir(g);
+        let dir = beside
             .or(folders.data_dir.as_deref())
             .or(folders.autobk_dir.as_deref())
             .map(std::path::Path::to_path_buf);
-        let source = input
-            .and_then(std::path::Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned());
+        // The scans of several folders come together elsewhere, under one name.
+        let source = input.map(|path| match path.file_name() {
+            Some(name) if beside.is_some() => name.to_string_lossy().into_owned(),
+            _ => path.display().to_string(),
+        });
         let mut stem = input
             .and_then(feffit::xasdata::group_name_from_path)
             .unwrap_or_else(|| g.label.clone());

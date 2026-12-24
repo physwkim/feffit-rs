@@ -8777,6 +8777,46 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Two scans of one name, whose folders are not here, have a `.xmu` each in
+    /// the Data folder.
+    #[test]
+    fn scans_of_one_name_keep_an_xmu_each() {
+        let days = [("one", CU_XMU.to_owned()), ("two", shifted(-2.0))];
+        let dir = folder("xmudays", &[]);
+        let mut h = harness();
+        for (day, scan) in &days {
+            let day = dir.join(day);
+            std::fs::create_dir(&day).unwrap();
+            std::fs::write(day.join("cu.dat"), scan).unwrap();
+            load(&mut h, &[day.join("cu.dat")]);
+        }
+        for (day, _) in &days {
+            std::fs::remove_dir_all(dir.join(day)).unwrap();
+        }
+        h.state_mut().session.folders.data_dir = Some(dir.clone());
+        let mut first = None;
+        for _ in 0..2 {
+            let said = h.state_mut().write_text_files().unwrap();
+            assert!(said.starts_with("Saved 2 .xmu, "), "{said}");
+            let files = files_under(&dir);
+            let of = |name: &str, day: &str| {
+                let text = String::from_utf8_lossy(&files[&dir.join(name)]);
+                let scan = dir.join(day).join("cu.dat");
+                let head = format!("\n# source: {}\n", scan.display());
+                assert!(text.contains(&head), "{name}: {}", &text[..200]);
+            };
+            of("cu.xmu", "one");
+            of("cu_2.xmu", "two");
+            assert!(*first.get_or_insert_with(|| files.clone()) == files);
+            // The second alone goes over its own.
+            let app = h.state_mut();
+            let mut places = ScanPlaces::of(&app.session.groups);
+            let alone = app.write_xmu_output(&mut places, 1);
+            assert_eq!(alone, Ok(dir.join("cu_2.xmu")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A name typed into Output file goes over what XAFSView wrote for any group,
     /// and over no file of the user's nor one that a group was read from.
     #[test]

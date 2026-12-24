@@ -234,7 +234,7 @@ pub(crate) const XMU_SOURCE: &str = "# source: ";
 pub(crate) const XMU_COLUMNS: &str = "#  energy            xmu";
 
 /// A μ(E) as a two-column `.xmu` text file, in the format the column reader
-/// reads back, with the name of the scan it was built from.
+/// reads back, with the scan it was built from.
 pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: &[f64]) -> String {
     use std::fmt::Write as _;
     let mut s = String::with_capacity(energy.len() * 32 + 96);
