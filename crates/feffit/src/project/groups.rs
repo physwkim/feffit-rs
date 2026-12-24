@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::ProjectError;
 use super::record::{DEFAULT, PlaceInList, Stored, numbered, put, take};
-use super::tree::{Group, Link, Member};
+use super::tree::{Attribute, Group, Link, Member};
 use crate::record;
 use crate::xafsft::Window;
 use crate::xasdata::athena::{AthenaArgs, AthenaStatement, PerlValue, reading};
@@ -67,7 +67,7 @@ record! {
         flat,
         pre_edge,
         post_edge,
-        dmude,
+        dmude in "1/eV",
     }
     "background": "NXdata" {
         bkg,
@@ -282,6 +282,7 @@ impl Stored for (Vec<f64>, Vec<f64>) {
     fn store(&self) -> Result<Member, ProjectError> {
         let mut group = Group::of_class("NXcollection");
         group.members.insert("k".to_owned(), self.0.store()?);
+        group.describe("k", "units", "1/angstrom");
         group.members.insert("chi".to_owned(), self.1.store()?);
         Ok(group.into())
     }
@@ -379,6 +380,22 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
             entry.check_length(&place, axis)?;
         }
         entry.plot(section, axis, drawn);
+    }
+    // What of k its χ is multiplied by. Without the settings, a transform's is
+    // not known.
+    let transformed = group.reduced_with.as_ref().map(|used| used.ft.kweight);
+    for (section, kweight) in [
+        ("chi_k", Some(0)),
+        ("chi_r", transformed),
+        ("chi_q", transformed),
+    ] {
+        let plot = entry.members.get_mut(section).zip(kweight);
+        if let Some((Member::Group(plot), kweight)) = plot
+            && plot.attributes.contains_key("signal")
+        {
+            let kweight = Attribute::Whole(kweight.into());
+            plot.attributes.insert("kweight".to_owned(), kweight);
+        }
     }
     if group
         .stddev

@@ -170,7 +170,8 @@ pub fn a_member_gone_is_missed(root: &Group, bare: &[Group], through: Through) {
             assert_eq!(contents(&back), contents(&cut), "{place}");
         } else {
             // A curve goes with its axis, and what draws it with the curve, as
-            // does a link that leads to it.
+            // does a link that leads to it. The settings are said again by the
+            // k-weight of what they made.
             let (at, problem) = refused(through, cut.clone());
             let led_to = match cut.member(&at) {
                 Some(Member::Link(link)) => link.target(&at),
@@ -179,7 +180,8 @@ pub fn a_member_gone_is_missed(root: &Group, bare: &[Group], through: Through) {
             assert!(
                 at.starts_with(&format!("{group}@"))
                     || at.starts_with(group) && problem.starts_with("is there without ")
-                    || led_to.as_ref() == Some(&place),
+                    || led_to.as_ref() == Some(&place)
+                    || at.ends_with("@kweight"),
                 "{place}: {at}: {problem}"
             );
         }
@@ -321,12 +323,11 @@ pub fn a_value_that_stands_for_nothing_is_refused(root: &Group, through: Through
                 assert!(attributes.is_empty(), "{place}");
                 // A count is not below 0, a place not below 1, and an `i32`
                 // not beyond its own.
-                let below = with(Value::Whole(-1));
-                let (at, problem) = if through(below.clone()).is_err() {
-                    refused(through, below)
-                } else {
-                    refused(through, with(Value::Whole(i64::MAX)))
-                };
+                let mut said = with(Value::Whole(-1));
+                if through(said.clone()).is_ok() || refused(through, said.clone()).0 != place {
+                    said = with(Value::Whole(i64::MAX));
+                }
+                let (at, problem) = refused(through, said);
                 assert_eq!(at, place);
                 if problem.ends_with("counted from 1") {
                     let (at, problem) = refused(through, with(Value::Whole(0)));

@@ -777,6 +777,41 @@ fn the_readings_of_athena_projects_are_counted_from_1() {
     }
 }
 
+/// What a curve is of and is not said by its name.
+#[test]
+fn a_curve_says_its_unit_and_its_k_weight() {
+    let mut no_settings = full();
+    no_settings.reduced_with = None;
+    let root = tree_of(&[full(), only_chi(), no_settings]);
+    let said = |place: &str, name: &str| {
+        let attributes = match root.member(place) {
+            Some(Member::Group(group)) => &group.attributes,
+            Some(Member::Data(data)) => &data.attributes,
+            other => panic!("{place}: {other:?}"),
+        };
+        attributes.get(name).cloned()
+    };
+    for (place, unit) in [
+        ("g00001/normalization/dmude", "1/eV"),
+        ("g00001/athena/standard/k", "1/angstrom"),
+    ] {
+        assert_eq!(said(place, "units"), Some(Attribute::Text(unit.into())));
+    }
+    let used = full().reduced_with.unwrap().ft.kweight;
+    assert_ne!(used, 0);
+    for (section, kweight) in [
+        ("g00001/chi_k", Some(0)),
+        ("g00001/chi_r", Some(used)),
+        ("g00001/chi_q", Some(used)),
+        ("g00002/chi_k", Some(0)),
+        ("g00003/chi_k", Some(0)),
+        ("g00003/chi_r", None),
+    ] {
+        let kweight = kweight.map(|kweight| Attribute::Whole(kweight.into()));
+        assert_eq!(said(section, "kweight"), kweight, "{section}");
+    }
+}
+
 /// As the lists of a project number their members.
 #[test]
 fn the_columns_of_a_group_are_counted_from_1() {
