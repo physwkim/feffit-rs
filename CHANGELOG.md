@@ -187,6 +187,11 @@ versioned independently.
   are as before. MCP: `saving` of `folders`.
 - The message of an import, AUTOBK and a fit names the folder its files
   went to.
+- The χ, background and FEFFIT files of a group, and those of one Save
+  Items, are written together or not at all: where one of them cannot be
+  written the earlier files stay as they were, and the message names the
+  one in the way. The others were replaced before, which left files of
+  two runs under one name.
 
 ### Fixed
 

@@ -4,12 +4,13 @@
 //! only when it is ours to replace ([`Owner`]); anything else keeps its name and
 //! the output takes the first free `_2`, `_3`, …. The files of a group that share
 //! a name are those of one run ([`Places::write`]). A program that names its
-//! files itself runs in a folder of its own first ([`run_into`]).
+//! files itself runs in a folder of its own first ([`run_into`]). The names of a set
+//! are taken together or not at all ([`Taken`], [`put`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Read as _};
+use std::fs::{File, TryLockError};
+use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::XasGroup;
@@ -232,7 +233,7 @@ mod record {
     /// with it, and whom it is for is known once it is whole.
     pub(super) fn fill(
         path: &Path,
-        mut file: File,
+        mut file: &File,
         content: &[u8],
         made: Vec<u64>,
     ) -> io::Result<()> {
@@ -246,7 +247,7 @@ mod record {
     }
 }
 
-fn starts_with(file: File, start: &str) -> bool {
+fn starts_with(file: &File, start: &str) -> bool {
     let mut head = Vec::new();
     (file.take(start.len() as u64).read_to_end(&mut head)).is_ok_and(|_| head == start.as_bytes())
 }
@@ -268,12 +269,9 @@ impl Owner {
         }
     }
 
-    /// Whether the file at `path` was written for this owner. One that cannot be
-    /// read was not.
-    fn wrote(&self, path: &Path) -> bool {
-        let Ok(file) = File::open(path) else {
-            return false;
-        };
+    /// Whether the `file` at `path`, just opened, was written for this owner. One
+    /// that cannot be read was not.
+    fn wrote(&self, path: &Path, file: &File) -> bool {
         match self {
             Self::Group(identity) => starts_with(file, identity),
             // Somebody may have put another file there since.
@@ -358,11 +356,35 @@ impl ScanPlaces {
         label: &str,
         dir: Option<PathBuf>,
         scan: Option<String>,
-    ) -> Place<1> {
-        let used = self.used.entry(dir.clone()).or_default();
-        let place = (XMU.under(label, dir, Owner::Scan(scan))).free(&self.sources, used);
-        used.insert(place.stem().folded());
-        place
+    ) -> FirstFree<'_, 1> {
+        FirstFree {
+            used: Some(self.used.entry(dir.clone()).or_default()),
+            from: XMU.under(label, dir, Owner::Scan(scan)),
+            sources: &self.sources,
+        }
+    }
+}
+
+/// The first place where one set of files can go, which the write finds.
+pub(crate) struct FirstFree<'a, const N: usize> {
+    from: Place<N>,
+    sources: &'a Sources,
+    /// The [`Stem::folded`] of the sets written beside this one.
+    used: Option<&'a mut HashSet<String>>,
+}
+
+impl<const N: usize> FirstFree<'_, N> {
+    pub(crate) fn write(self, contents: [Option<String>; N]) -> Written {
+        let mut lost = HashSet::new();
+        let used = self.used.unwrap_or(&mut lost);
+        let mut place = self.from;
+        loop {
+            place = place.free(self.sources, used);
+            used.insert(place.stem().folded());
+            if let Some(written) = place.write(self.sources, &contents, |_| true) {
+                return written;
+            }
+        }
     }
 }
 
@@ -386,7 +408,7 @@ pub(crate) struct Places<const N: usize> {
     /// Each group's places after the first, up to one that holds no other file
     /// of the set than those told, which are the ones a run makes.
     further: Option<([bool; N], ByGroup<Vec<Place<N>>>)>,
-    /// The [`Stem::folded`] of the `first`.
+    /// The [`Stem::folded`] of the `first`, and of the places lost to somebody else.
     used: HashSet<String>,
     sources: Sources,
 }
@@ -468,14 +490,18 @@ impl<const N: usize> Outputs<N> {
     /// Where the files of what is called `label` go in `dir`, written for
     /// `owner`. Each of them stands for itself: Save Items are saved one after
     /// another, so what this write leaves out says nothing of a file there.
-    pub(crate) fn place(
+    pub(crate) fn place<'a>(
         &self,
-        sources: &Sources,
+        sources: &'a Sources,
         label: &str,
         dir: Option<PathBuf>,
         owner: Owner,
-    ) -> Place<N> {
-        self.under(label, dir, owner).free(sources, &HashSet::new())
+    ) -> FirstFree<'a, N> {
+        FirstFree {
+            from: self.under(label, dir, owner),
+            sources,
+            used: None,
+        }
     }
 
     /// The stem of a file name the user typed, which is taken as it is, but for
@@ -518,7 +544,22 @@ impl<const N: usize> Outputs<N> {
             .map(|suffix| dir.join(format!("{stem}{suffix}")))
     }
 
-    /// Write the files of a `stem` the user typed, over whatever has the names.
+    /// The name of each file that has contents, in the order of the suffixes.
+    fn named<'a>(
+        &self,
+        Stem(stem): &Stem,
+        contents: &'a [Option<String>; N],
+    ) -> Vec<(String, &'a [u8])> {
+        let files = self.suffixes.iter().zip(contents);
+        files
+            .filter_map(|(suffix, content)| {
+                Some((format!("{stem}{suffix}"), content.as_ref()?.as_bytes()))
+            })
+            .collect()
+    }
+
+    /// Write the files of a `stem` the user typed, over whatever has the names. A
+    /// configured output folder that is missing is made on demand.
     pub(crate) fn write_typed(
         &self,
         dir: Option<&Path>,
@@ -526,31 +567,15 @@ impl<const N: usize> Outputs<N> {
         owner: &Owner,
         contents: [Option<String>; N],
     ) -> Written {
-        self.write_set(dir, stem, owner, contents, |path| File::create(path))
-    }
-
-    /// A configured output folder that is missing is made on demand. `open` says
-    /// what a file may replace.
-    fn write_set(
-        &self,
-        dir: Option<&Path>,
-        Stem(stem): &Stem,
-        owner: &Owner,
-        contents: [Option<String>; N],
-        open: impl Fn(&Path) -> io::Result<File>,
-    ) -> Written {
         let mut written = Written::default();
-        for (suffix, content) in self.suffixes.iter().zip(contents) {
-            let Some(content) = content else { continue };
-            let name = format!("{stem}{suffix}");
+        for (name, content) in self.named(stem, &contents) {
             let Some(dir) = dir else {
                 written.failed.push(format!("{name}: {NO_FOLDER}"));
                 continue;
             };
             let path = dir.join(&name);
-            let write = |file| record::fill(&path, file, content.as_bytes(), owner.made());
-            let made = std::fs::create_dir_all(dir).and_then(|()| open(&path));
-            match made.and_then(write) {
+            let made = std::fs::create_dir_all(dir).and_then(|()| File::create(&path));
+            match made.and_then(|file| record::fill(&path, &file, content, owner.made())) {
                 Ok(()) => written.paths.push(path),
                 Err(e) => written.failed.push(format!("{name}: {e}")),
             }
@@ -573,16 +598,44 @@ impl<const N: usize> Places<N> {
         let made = contents.each_ref().map(Option::is_some);
         let of_one_run =
             |place: &&Place<N>| !place.holds_others(made) || place.holds_already(&contents);
-        let first = &self.first[&i];
-        if of_one_run(&first) {
-            return first.write(contents);
+        loop {
+            let first = self.first[&i].clone();
+            let place = if of_one_run(&&first) {
+                first.clone()
+            } else {
+                let places = &self.further(made)[&i];
+                let place = places.iter().find(of_one_run).or(places.last());
+                place.unwrap().clone()
+            };
+            let still = |taken: &Taken| !place.holds_others(made) || taken.hold_already();
+            if let Some(mut written) = place.write(&self.sources, &contents, still) {
+                if place.number != first.number {
+                    written.beside.push((place.stem().0, first.stem().0));
+                }
+                return written;
+            }
+            self.lose(i, &place);
         }
-        let beside = first.stem();
-        let places = &self.further(made)[&i];
-        let place = places.iter().find(of_one_run).or(places.last()).unwrap();
-        Written {
-            beside: vec![(place.stem().0, beside.0)],
-            ..place.write(contents)
+    }
+
+    /// Have the group at `i` go elsewhere than to `place`, past the places of the
+    /// others.
+    fn lose(&mut self, i: usize, place: &Place<N>) {
+        self.used.insert(place.stem().folded());
+        let mut used = self.used.clone();
+        let further = self
+            .further
+            .iter()
+            .flat_map(|(_, further)| further.values());
+        used.extend(further.filter_map(|places| Some(places.last()?.stem().folded())));
+        let first = self.first.get_mut(&i).unwrap();
+        if place.number == first.number {
+            *first = place.clone().free(&self.sources, &used);
+            self.used.insert(first.stem().folded());
+        } else if let Some((made, further)) = &mut self.further {
+            let places = further.get_mut(&i).unwrap();
+            places.retain(|other| other.number != place.number);
+            first.add_further(places, *made, &self.sources, &used);
         }
     }
 
@@ -593,12 +646,8 @@ impl<const N: usize> Places<N> {
             let mut used = self.used.clone();
             let mut further = ByGroup::new();
             for (&i, first) in &self.first {
-                let mut places: Vec<Place<N>> = Vec::new();
-                while places.last().is_none_or(|place| place.holds_others(made)) {
-                    let mut next = places.last().unwrap_or(first).clone();
-                    next.number += 1;
-                    places.push(next.free(&self.sources, &used));
-                }
+                let mut places = Vec::new();
+                first.add_further(&mut places, made, &self.sources, &used);
                 used.extend(places.last().map(|place| place.stem().folded()));
                 further.insert(i, places);
             }
@@ -624,12 +673,29 @@ impl<const N: usize> Place<N> {
         loop {
             // A path that cannot be looked at is left to the write, which says why.
             let free = |path: &PathBuf| {
-                path.symlink_metadata().is_err() || (self.owner.wrote(path) && !sources.hold(path))
+                path.symlink_metadata().is_err()
+                    || File::open(path).is_ok_and(|file| self.may_replace(path, &file, sources))
             };
             if !used.contains(&self.stem().folded()) && self.paths().iter().flatten().all(free) {
                 return self;
             }
             self.number += 1;
+        }
+    }
+
+    /// Add to the `places` after this first one, up to one that holds no file of
+    /// the set but those `made`.
+    fn add_further(
+        &self,
+        places: &mut Vec<Self>,
+        made: [bool; N],
+        sources: &Sources,
+        used: &HashSet<String>,
+    ) {
+        while places.last().is_none_or(|place| place.holds_others(made)) {
+            let mut next = places.last().unwrap_or(self).clone();
+            next.number += 1;
+            places.push(next.free(sources, used));
         }
     }
 
@@ -646,17 +712,66 @@ impl<const N: usize> Place<N> {
         (self.paths()).is_some_and(|paths| paths.iter().zip(contents).all(there))
     }
 
-    /// Write the files of the set that have contents, in the order of its
-    /// suffixes.
-    pub(crate) fn write(&self, contents: [Option<String>; N]) -> Written {
-        let (dir, stem) = (self.dir.as_deref(), self.stem());
-        let open = |path: &Path| match File::create_new(path) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
-                File::create(path)
-            }
-            file => file,
+    fn may_replace(&self, path: &Path, mut file: &File, sources: &Sources) -> bool {
+        file.rewind().is_ok() && self.owner.wrote(path, file) && !sources.hold(path)
+    }
+
+    /// Write the files of the set that have contents, all or none, in a folder
+    /// that is made if it is missing. `None` if a name is another's by now, or the
+    /// place is not `still` the one for them with their names taken.
+    fn write(
+        &self,
+        sources: &Sources,
+        contents: &[Option<String>; N],
+        still: impl Fn(&Taken) -> bool,
+    ) -> Option<Written> {
+        let files = self.set.named(&self.stem(), contents);
+        let mut written = Written::default();
+        if files.is_empty() {
+            return Some(written);
+        }
+        let Some(dir) = &self.dir else {
+            let failed = files.iter().map(|(name, _)| format!("{name}: {NO_FOLDER}"));
+            written.failed.extend(failed);
+            return Some(written);
         };
-        self.set.write_set(dir, &stem, &self.owner, contents, open)
+        let path = |(name, content)| (dir.join(name), content);
+        let files: Vec<(PathBuf, &[u8])> = files.into_iter().map(path).collect();
+        let ours = |path: &Path| {
+            let ours = |file: &File| self.may_replace(path, file, sources);
+            match File::options().read(true).write(true).open(path) {
+                // Looked at before as well: a lock on another's file could be in
+                // the way of who just made it.
+                Ok(file) if ours(&file) && lock(&file) && ours(&file) => Ok(Some(file)),
+                Err(e) if File::open(path).is_ok_and(|file| ours(&file)) => Err(e),
+                _ => Ok(None),
+            }
+        };
+        let put = || {
+            std::fs::create_dir_all(dir).map_err(|e| (dir.as_path(), e))?;
+            match Taken::of(&files, ours)?.filter(still) {
+                Some(taken) => taken.write(&self.owner.made()).map(|()| true),
+                None => Ok(false),
+            }
+        };
+        match put() {
+            Ok(false) => return None,
+            Ok(true) => written.paths = files.into_iter().map(|(path, _)| path).collect(),
+            Err((at, e)) => {
+                let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+                for (path, _) in &files {
+                    let why = if path == at || dir == at {
+                        e.to_string()
+                    } else {
+                        format!("not written without {}", name(at))
+                    };
+                    // The reason comes first.
+                    let slot = if path == at { 0 } else { written.failed.len() };
+                    (written.failed).insert(slot, format!("{}: {why}", name(path)));
+                }
+            }
+        }
+        Some(written)
     }
 }
 
@@ -665,6 +780,124 @@ fn holds(path: &Path, content: &[u8]) -> bool {
     path.metadata()
         .is_ok_and(|m| m.is_file() && m.len() == content.len() as u64)
         && std::fs::read(path).is_ok_and(|now| now == content)
+}
+
+/// Whether the `file` is in no set that another XAFSView is writing, and from now
+/// on in none but this one's. Not known on a file system without locks.
+fn lock(file: &File) -> bool {
+    !matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+/// Whether `e`, of making a new file at `path`, says that something is there.
+fn is_there(path: &Path, e: &io::Error) -> bool {
+    // Windows has another error for a folder.
+    e.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok()
+}
+
+/// The names of one set of files, each locked. Unless [`Taken::write`] ends well,
+/// what they stood for before is put back.
+struct Taken<'a>(Vec<Name<'a>>);
+
+struct Name<'a> {
+    path: &'a Path,
+    content: &'a [u8],
+    file: File,
+    was: Was,
+}
+
+/// What a [`Name`] stood for before it was taken.
+enum Was {
+    Nothing,
+    /// The file as it is.
+    Whole,
+    /// A file of this content, for these made groups, which is written over.
+    Replaced(Vec<u8>, Vec<u64>),
+}
+
+impl<'a> Taken<'a> {
+    /// Take the paths of `files`, each with what goes there, or none if one is
+    /// another's. `ours` opens and locks a file that is there and may be replaced.
+    fn of(
+        files: &'a [(PathBuf, &'a [u8])],
+        ours: impl Fn(&Path) -> io::Result<Option<File>>,
+    ) -> Result<Option<Self>, (&'a Path, io::Error)> {
+        let mut taken = Self(Vec::new());
+        for &(ref path, content) in files {
+            let (file, was) = match File::create_new(path) {
+                Ok(file) => {
+                    lock(&file);
+                    (file, Was::Nothing)
+                }
+                Err(e) if is_there(path, &e) => match ours(path).map_err(|e| (&**path, e))? {
+                    Some(file) => (file, Was::Whole),
+                    None => return Ok(None),
+                },
+                Err(e) => return Err((path, e)),
+            };
+            taken.0.push(Name {
+                path,
+                content,
+                file,
+                was,
+            });
+        }
+        Ok(Some(taken))
+    }
+
+    /// Whether each file has the content already that goes there.
+    fn hold_already(&self) -> bool {
+        self.0.iter().all(|name| {
+            let (mut file, mut now) = (&name.file, Vec::new());
+            (file.rewind())
+                .and_then(|()| file.read_to_end(&mut now))
+                .is_ok_and(|_| now == name.content)
+        })
+    }
+
+    /// Write every file, for the groups `made`.
+    fn write(mut self, made: &[u64]) -> Result<(), (&'a Path, io::Error)> {
+        for name in &mut self.0 {
+            name.write(made).map_err(|e| (name.path, e))?;
+        }
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Name<'_> {
+    fn write(&mut self, made: &[u64]) -> io::Result<()> {
+        if let Was::Whole = self.was {
+            let mut content = Vec::new();
+            self.file.rewind()?;
+            self.file.read_to_end(&mut content)?;
+            self.was = Was::Replaced(content, record::made(self.path));
+            self.empty()?;
+        }
+        record::fill(self.path, &self.file, self.content, made.to_vec())
+    }
+
+    fn empty(&mut self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.rewind()
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        self.0.retain(|name| !matches!(name.was, Was::Whole));
+        // All of them first: a full disk has no room for a file of each set.
+        for name in &mut self.0 {
+            let _ = name.empty();
+        }
+        for name in &self.0 {
+            let Name { path, file, .. } = name;
+            let _ = match &name.was {
+                Was::Replaced(content, made) => record::fill(path, file, content, made.clone()),
+                Was::Nothing | Was::Whole => record::fill(path, file, &[], Vec::new())
+                    .and_then(|()| std::fs::remove_file(path)),
+            };
+        }
+    }
 }
 
 fn numbered(base: &str, n: u32) -> String {
@@ -803,39 +1036,75 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
         let entry = entry?;
         Ok((entry.file_name(), std::fs::read(entry.path())?))
     };
-    let files: Vec<(OsString, Vec<u8>)> = std::fs::read_dir(made)
+    let mut files: Vec<(OsString, Vec<u8>)> = std::fs::read_dir(made)
         .and_then(|entries| entries.map(read).collect())
         .map_err(|e| format!("read {}: {e}", made.display()))?;
+    // In one order for all runs, for [`put`]. An empty file comes last: it looks
+    // the same whole as just made.
+    files.sort_by(|(a, x), (b, y)| (x.is_empty(), a).cmp(&(y.is_empty(), b)));
     let mut n = 1;
-    let folder = loop {
+    loop {
         let folder = run_folder(dir, name, n);
-        let free = |path: &Path| path.symlink_metadata().is_err();
-        if (free(&folder) || folder.is_dir())
-            && files.iter().all(|(file, content)| {
-                let path = folder.join(file);
-                free(&path) || holds(&path, content)
-            })
-        {
-            break folder;
-        }
         n += 1;
-    };
-    std::fs::create_dir_all(&folder).map_err(|e| format!("create {}: {e}", folder.display()))?;
-    for (file, content) in files {
-        let path = folder.join(file);
-        if !holds(&path, &content) {
-            File::create_new(&path)
-                .and_then(|file| record::fill(&path, file, &content, Vec::new()))
-                .map_err(|e| format!("write {}: {e}", path.display()))?;
+        match std::fs::create_dir_all(&folder) {
+            Ok(()) if put(&files, &folder)? => return Ok(folder),
+            Ok(()) => {}
+            // A file has its name.
+            Err(_) if folder.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(format!("create {}: {e}", folder.display())),
         }
     }
-    Ok(folder)
+}
+
+/// Put the `files` of a run in `folder`: all of them or, where one of the names is
+/// another file's, none, which is `false`. A run can have more files than a
+/// program may hold open, so no lock says whose set is not whole yet: of two runs
+/// the first name they share goes to one, and the other takes none after it.
+fn put(files: &[(OsString, Vec<u8>)], folder: &Path) -> Result<bool, String> {
+    let failed = |path: &Path, e| format!("write {}: {e}", path.display());
+    let (mut begun, mut there) = (Begun(Vec::new()), Vec::new());
+    for (name, content) in files {
+        let path = folder.join(name);
+        match File::create_new(&path) {
+            Ok(_) => begun.0.push((path, content)),
+            Err(_) if holds(&path, content) => there.push((path, content)),
+            Err(e) if is_there(&path, &e) => return Ok(false),
+            Err(e) => return Err(failed(&path, e)),
+        }
+    }
+    // Those of a set that was given up meanwhile are gone or empty by now.
+    if !begun.0.is_empty() && !there.iter().all(|(path, content)| holds(path, content)) {
+        return Ok(false);
+    }
+    for (path, content) in begun.0.iter().filter(|(_, content)| !content.is_empty()) {
+        let file = File::options().write(true).open(path);
+        file.and_then(|file| record::fill(path, &file, content, Vec::new()))
+            .map_err(|e| failed(path, e))?;
+    }
+    begun.0.clear();
+    Ok(true)
+}
+
+/// The files made for a run, which go again unless all of them are written.
+struct Begun<'a>(Vec<(PathBuf, &'a Vec<u8>)>);
+
+impl Drop for Begun<'_> {
+    fn drop(&mut self) {
+        // None may look whole once the first name is free for another run, whose
+        // files these could be too.
+        for (path, _) in &self.0 {
+            let _ = File::options().write(true).truncate(true).open(path);
+        }
+        for (path, _) in self.0.iter().rev() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Write to a path the user named, in a folder that exists: a Save dialog's or
 /// an MCP argument's.
 pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
-    record::fill(path, File::create(path)?, content.as_bytes(), Vec::new())
+    record::fill(path, &File::create(path)?, content.as_bytes(), Vec::new())
 }
 
 /// An error where [`write_named`] can write no file: in a folder that does not
@@ -1093,6 +1362,16 @@ mod tests {
         places.write(i, std::array::from_fn(|_| Some(identity.clone())))
     }
 
+    /// What each file in `dir` holds.
+    fn texts(dir: &Path) -> BTreeMap<String, String> {
+        let entries = std::fs::read_dir(dir).unwrap();
+        let paths = entries.map(|entry| entry.unwrap().path());
+        let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+        paths
+            .map(|path| (name(&path), std::fs::read_to_string(path).unwrap()))
+            .collect()
+    }
+
     /// A file that was not written does not become the group's, and those beside
     /// it stay so.
     #[test]
@@ -1106,7 +1385,10 @@ mod tests {
         let theirs = dir.join("ar.chi");
         std::fs::write(&theirs, provenance_identity(&groups[0])).unwrap();
         let written = write(&mut places, &groups, 0);
-        assert_eq!((written.paths.len(), written.failed.len()), (3, 1));
+        assert_eq!(written.failed, [""; 0]);
+        assert_eq!(written.beside, [], "the file is of no earlier run");
+        let files = ["a_2e.bkg", "a_2k.bkg", "a_2k.chi", "a_2r.chi", "ar.chi"];
+        assert!(texts(&dir).keys().eq(files));
         assert_eq!(stem(), "a_2");
         std::fs::remove_file(&theirs).unwrap();
         assert_eq!(stem(), "a");
@@ -1116,12 +1398,155 @@ mod tests {
         // A disk that fills up.
         #[cfg(target_os = "linux")]
         {
-            let full = File::options().write(true).open("/dev/full").unwrap();
             let owner = Owner::of_group(&groups, 0);
-            assert!(owner.wrote(&theirs));
-            record::fill(&theirs, full, b"a", owner.made()).unwrap_err();
-            assert_eq!(stem(), "a_2");
+            let ours = |path: &Path| {
+                let file = File::options().read(true).write(true).open(path)?;
+                Ok(owner.wrote(path, &file).then_some(file))
+            };
+            let before = texts(&dir);
+            let names = ["ak.chi", "a_3k.chi", "ar.chi"];
+            let files = names.map(|name| (dir.join(name), &b"a longer text"[..]));
+            let mut taken = Taken::of(&files, ours).unwrap().unwrap();
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            taken.0.push(Name {
+                path: Path::new("/none/there"),
+                content: b"a",
+                file: full,
+                was: Was::Nothing,
+            });
+            assert!(dir.join("a_3k.chi").exists());
+            let (path, e) = taken.write(&[]).unwrap_err();
+            assert_eq!(path, "/none/there");
+            assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+            assert_eq!(texts(&dir), before);
+            assert_eq!(stem(), "a");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The name may be taken since the place was asked for.
+    #[test]
+    fn a_file_made_before_the_write_is_passed_over() {
+        let dir = std::env::temp_dir().join(format!("xafsview_before_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = |name: &str| std::fs::write(dir.join(name), "theirs").unwrap();
+        let of = |stem: &str, written: Written, theirs: &str| {
+            assert_eq!(written.failed, [""; 0]);
+            for path in &written.paths {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with(stem), "{name}");
+            }
+            assert_eq!(texts(&dir)[theirs], "theirs");
+            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+        };
+        let text = || Some("text".to_owned());
+
+        let mut scans = ScanPlaces::of(&[]);
+        let place = scans.place("cu", Some(dir.clone()), None);
+        theirs("cu.xmu");
+        of("cu_2.xmu", place.write([text()]), "cu.xmu");
+
+        let sources = Sources::of(&[]);
+        let owner = Owner::Table(Vec::new());
+        let place = SAVE_ITEMS.place(&sources, "", Some(dir.clone()), owner);
+        theirs("save_items_ei.txt");
+        let written = place.write(std::array::from_fn(|_| text()));
+        of("save_items_2_", written, "save_items_ei.txt");
+
+        // Fits without the model beside earlier ones with it: the places of both
+        // are looked for with the first.
+        let groups = groups_of(&["cu", "cu"], |_| Some("cu.dat".into()));
+        let mut places = FEFFIT.session_places(&groups, &[0, 1], |_| Some(dir.clone()));
+        let mut write = |i, full| {
+            let text = format!("{}\n{full}", provenance_identity(&groups[i]));
+            places.write(
+                i,
+                std::array::from_fn(|n| (full || n < 3).then(|| text.clone())),
+            )
+        };
+        write(0, true);
+        write(1, true);
+        assert_eq!(
+            write(0, false).beside,
+            [("cu_3".to_owned(), "cu".to_owned())]
+        );
+        theirs("cu_4q.dat");
+        let written = write(1, false);
+        assert_eq!(written.beside, [("cu_5".to_owned(), "cu_2".to_owned())]);
+        of("cu_5", written, "cu_4q.dat");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two windows write a set for one group at a time, one of them without a part
+    /// of it: the files under one stem are still of one run.
+    #[test]
+    fn sets_written_at_the_same_time_do_not_mix() {
+        let dir = std::env::temp_dir().join(format!("xafsview_mix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let groups = groups_of(&["cu"], |_| Some("cu.dat".into()));
+        let identity = provenance_identity(&groups[0]);
+        std::fs::create_dir_all(&dir).unwrap();
+        for round in 0..300 {
+            if round % 3 == 0 {
+                std::fs::remove_dir_all(&dir).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            let at_once = std::sync::Barrier::new(2);
+            let write = |window: usize| {
+                let mut places = FEFFIT.session_places(&groups, &[0], |_| Some(dir.clone()));
+                let text = format!("{identity}\n{}", format!("{round} {window}\n").repeat(500));
+                let contents = |i| (window == 0 || i < 3).then(|| text.clone());
+                at_once.wait();
+                let written = places.write(0, std::array::from_fn(contents));
+                assert_eq!(written.failed, [""; 0]);
+                (written.paths.len(), window)
+            };
+            std::thread::scope(|s| {
+                let windows = [0, 1].map(|window| s.spawn(move || write(window)));
+                let written = windows.map(|window| window.join().unwrap());
+                assert_eq!(written, [(6, 0), (3, 1)]);
+            });
+            let mut runs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+            for (name, text) in texts(&dir) {
+                let stem = name.rsplit_once('.').unwrap().0;
+                let stem = stem[..stem.len() - 1].to_owned();
+                runs.entry(stem).or_default().insert(text);
+            }
+            assert!(runs.values().all(|of| of.len() == 1), "{:?}", runs.keys());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file of the set that cannot be replaced: those beside it stay as they
+    /// are, and no new one is left there.
+    #[cfg(unix)]
+    #[test]
+    fn a_set_that_cannot_be_written_changes_no_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("xafsview_set_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let groups = groups_of(&["cu"], |_| Some("cu.dat".into()));
+        let text = |run: &str| format!("{}{run}", provenance_identity(&groups[0]));
+        for name in ["cur.chi", "cue.bkg"] {
+            std::fs::write(dir.join(name), text("earlier")).unwrap();
+        }
+        let locked = std::fs::Permissions::from_mode(0o400);
+        std::fs::set_permissions(dir.join("cue.bkg"), locked).unwrap();
+        let before = texts(&dir);
+        let mut places = CHI.session_places(&groups, &[0], |_| Some(dir.clone()));
+        let written = places.write(0, std::array::from_fn(|_| Some(text("now"))));
+        assert_eq!(written.paths, [""; 0].map(PathBuf::from));
+        let failed = [
+            "cue.bkg: Permission denied (os error 13)",
+            "cuk.chi: not written without cue.bkg",
+            "cur.chi: not written without cue.bkg",
+            "cuk.bkg: not written without cue.bkg",
+        ];
+        assert_eq!(written.failed, failed);
+        assert_eq!(texts(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1147,16 +1572,12 @@ mod tests {
                 "{ITEMS_TITLE}n\n{}",
                 rows.iter().map(row).collect::<String>()
             );
-            let place = SAVE_ITEMS.place(
-                &Sources::of(&[]),
-                "",
-                Some(dir.to_owned()),
-                Owner::Table(rows),
-            );
-            let number = place.number;
+            let no_sources = Sources::of(&[]);
+            let place = SAVE_ITEMS.place(&no_sources, "", Some(dir.to_owned()), Owner::Table(rows));
             let written = place.write([(); 8].map(|()| Some(text.clone())));
             assert_eq!(written.failed, [""; 0]);
-            number
+            let first = |n: &u32| dir.join(format!("{}_e0.txt", numbered("save_items", *n)));
+            (1..).find(|n| written.paths[0] == first(n)).unwrap()
         };
         assert_eq!(save(&dir, &[0]), 1);
         assert_eq!(save(&dir, &[0, 1]), 1, "a made group more");
@@ -1215,6 +1636,10 @@ mod tests {
     fn a_missing_output_folder_is_created() {
         let root = std::env::temp_dir().join(format!("xafsview_missing_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let sources = Sources::of(&[]);
+        XMU.place(&sources, "out", Some(root.clone()), Owner::Scan(None))
+            .write([None]);
+        assert!(!root.exists(), "there is no output");
         for (dir, typed) in [("Feffit/own", false), ("Autobk/typed", true)] {
             let dir = root.join(dir);
             let content = [Some("e mu\n".to_owned())];
@@ -1222,7 +1647,6 @@ mod tests {
                 let stem = XMU.typed_stem("out.xmu").unwrap();
                 XMU.write_typed(Some(&dir), &stem, &Owner::Scan(None), content)
             } else {
-                let sources = Sources::of(&[]);
                 XMU.place(&sources, "out", Some(dir.clone()), Owner::Scan(None))
                     .write(content)
             };

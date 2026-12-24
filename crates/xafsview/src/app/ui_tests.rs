@@ -7860,6 +7860,140 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Neither fails, and no folder holds a part of one of them.
+    #[test]
+    fn two_feff_runs_that_end_together_are_both_whole() {
+        type Run = [(&'static str, &'static str); 4];
+        const CU: Run = [
+            ("feff.inp", "Cu"),
+            ("feff0001.dat", "a path of Cu"),
+            ("files.dat", "a list of Cu"),
+            ("log.dat", ""),
+        ];
+        let same_names = CU.map(|(name, text)| (name, if text.is_empty() { "" } else { "Fe" }));
+        let mut one_name = CU.map(|(name, _)| (name, "Fe"));
+        (one_name[0].0, one_name[1].0, one_name[3].0) = ("a.inp", "feff0009.dat", "z.dat");
+        let mut no_name = one_name;
+        no_name[2].0 = "g.dat";
+        let dir = folder("feffboth", &[]);
+        let next = dir.join("feff_2");
+        for (names, other, together) in [
+            ("the same", same_names, Some(false)),
+            ("one in common", one_name, Some(false)),
+            ("none in common", no_name, Some(true)),
+            ("the same run", CU, None),
+        ] {
+            for _ in 0..100 {
+                std::fs::remove_dir_all(&dir).unwrap();
+                let end = std::sync::Barrier::new(2);
+                let run = |files: Run| {
+                    let ran = crate::outputs::run_into(&dir, "feff", |made| {
+                        put_files(made, &files);
+                        end.wait();
+                        Ok(())
+                    });
+                    ran.map_or_else(|e| panic!("{names}: {e}"), |(folder, ())| folder)
+                };
+                let runs = [CU, other];
+                let folders = std::thread::scope(|s| {
+                    let threads = runs.map(|files| s.spawn(move || run(files)));
+                    threads.map(|thread| thread.join().unwrap())
+                });
+                let mut expected = std::collections::BTreeMap::new();
+                for (folder, files) in folders.iter().zip(runs) {
+                    expected.extend(files.map(|(name, text)| (folder.join(name), text.into())));
+                }
+                assert_eq!(files_under(&dir), expected, "{names}");
+                let mut folders = folders.to_vec();
+                folders.sort();
+                folders.dedup();
+                if let Some(together) = together {
+                    assert_eq!(folders.len(), if together { 1 } else { 2 }, "{names}");
+                }
+                assert_eq!(
+                    folders,
+                    [dir.clone(), next.clone()][..folders.len()],
+                    "{names}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Another program makes a file of a name that a run is about to have, or
+    /// removes one of the run's before it is written.
+    #[test]
+    fn a_feff_run_that_somebody_comes_between_leaves_no_part_of_itself() {
+        let names: Vec<String> = (1..=400).map(|n| format!("feff{n:04}.dat")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|name| (&**name, "a path")).collect();
+        let dir = folder("feffbetween", &[]);
+        let whole = |folder: &std::path::Path| -> std::collections::BTreeMap<_, Vec<u8>> {
+            let file = |(name, text): &(&str, &str)| (folder.join(name), (*text).into());
+            files.iter().map(file).collect()
+        };
+        let last = dir.join(&names[399]);
+        type Between<'a> = (&'a (dyn Fn() -> bool + Sync), &'a (dyn Fn() + Sync));
+        // Do the second of `between` as soon as the first is true.
+        let run = |between: Between| {
+            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            let over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !between.0() && !over.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
+                    between.1();
+                });
+                let ran = crate::outputs::run_into(&dir, "feff", |made| {
+                    put_files(made, &files);
+                    Ok(())
+                });
+                over.store(true, std::sync::atomic::Ordering::Relaxed);
+                ran
+            })
+        };
+
+        let theirs = std::sync::Mutex::new(None);
+        let begun = || dir.read_dir().unwrap().next().is_some();
+        let make = || {
+            let mut paths = names.iter().rev().map(|name| dir.join(name));
+            *theirs.lock().unwrap() = paths.find(|path| std::fs::File::create_new(path).is_ok());
+        };
+        let (mut rounds, mut came_between) = (0, 0);
+        while came_between < 10 {
+            rounds += 1;
+            assert!(rounds < 1000, "{came_between} times");
+            let ran = run((&begun, &make));
+            let (folder, ()) = ran.unwrap_or_else(|e| panic!("{e}"));
+            let mut expected = whole(&folder);
+            if let Some(theirs) = theirs.lock().unwrap().take() {
+                came_between += 1;
+                assert_eq!(folder, dir.join("feff_2"));
+                expected.insert(theirs, Vec::new());
+            } else {
+                assert_eq!(folder, dir);
+            }
+            assert_eq!(files_under(&dir), expected);
+        }
+
+        let remove = || drop(std::fs::remove_file(&last));
+        let (mut rounds, mut came_between) = (0, 0);
+        while came_between < 10 {
+            rounds += 1;
+            assert!(rounds < 1000, "{came_between} times");
+            let Err(failed) = run((&|| last.exists(), &remove)) else {
+                continue; // It was written.
+            };
+            came_between += 1;
+            let failure = format!("write {}: ", last.display());
+            assert!(failed.to_string().starts_with(&failure), "{failed}");
+            assert_eq!(files_under(&dir).len(), 0);
+            failed.clear();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn view_path(h: &mut Harness<'static, XafsViewApp>) -> Result<String, String> {
         let args = serde_json::from_value(serde_json::json!({"view_path": true})).unwrap();
         ask(h, |reply| crate::mcp::McpRequest::PlotSites { args, reply })
