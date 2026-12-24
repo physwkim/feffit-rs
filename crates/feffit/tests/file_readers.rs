@@ -12,7 +12,7 @@ use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
 use feffit::params::Parameters;
 use feffit::params::expr::{self, Expr};
-use feffit::project::{self, Group, Value};
+use feffit::project::{self, Attributes, Group, Value};
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
 use feffit::{DataSet, FitDataSet, FitError, PathSpec, Spec, Transform, feffit_eval};
 
@@ -66,6 +66,12 @@ impl Found for Session {
 impl Found for AthenaProject {
     fn found(&self) -> usize {
         self.records.len()
+    }
+}
+
+impl Found for Attributes {
+    fn found(&self) -> usize {
+        self.len()
     }
 }
 
@@ -182,6 +188,9 @@ fn readers() -> Vec<Reader> {
         }),
         reader("mod.rs open", &[Kind::Saved], |g| {
             project::open(&g.path).map(|(root, _)| root).outcome()
+        }),
+        reader("mod.rs head", &[Kind::Saved], |g| {
+            project::head(&g.path, &["creator"]).outcome()
         }),
     ]
 }
