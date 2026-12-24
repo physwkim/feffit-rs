@@ -614,13 +614,16 @@ const WORDS: &[(&str, Word)] = &[
     ("sigma2 ss2", Word::Param(|p| &mut p.sigma2)),
     ("third 3rd cubic", Word::Param(|p| &mut p.third)),
     ("fourth 4th quartic", Word::Param(|p| &mut p.fourth)),
-    ("kmin", Word::Number(KMIN, |i| &mut i.kmin)),
-    ("kmax", Word::Number(KMAX, |i| &mut i.kmax)),
+    ("kmin qmin", Word::Number(KMIN, |i| &mut i.kmin)),
+    ("kmax qmax", Word::Number(KMAX, |i| &mut i.kmax)),
     ("dk dk1 dk2 dq dq1 dq2", Word::Number(DK, |i| &mut i.dk)),
     ("rmin", Word::Number(RMIN, |i| &mut i.rmin)),
     ("rmax", Word::Number(RMAX, |i| &mut i.rmax)),
     ("dr dr1 dr2", Word::Number(DR, |i| &mut i.dr)),
-    ("kweight kw", Word::Setting(FeffitInp::set_kweight)),
+    (
+        "kweight kw qweight qw",
+        Word::Setting(FeffitInp::set_kweight),
+    ),
     ("iwindo", Word::Setting(FeffitInp::set_iwindo)),
     ("fit_space", Word::Setting(FeffitInp::set_fit_space)),
     ("kspfit", Word::Flag(|i, on| i.fit_in(FitSpace::K, on))),
@@ -721,6 +724,21 @@ fn split_word(line: &str, apart: impl Fn(char) -> bool) -> (&str, bool, &str) {
     )
 }
 
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '.'
+}
+
+/// Whether `text` can be the value of a path's parameter, and is not more
+/// settings: a word of an expression has an operator or a bracket before the
+/// next one, the name of a setting has its value.
+fn can_be_value(text: &str) -> bool {
+    let (word, equals, rest) = next_word(text);
+    let says_yes = || matches!(word_of(word), Some(Word::Flag(_) | Word::Idle));
+    let setting =
+        word.chars().all(in_name) && (rest.starts_with(in_name) || rest.is_empty() && says_yes());
+    !(equals || setting)
+}
+
 /// `expr` with its names spelled as `defined` spells them, and those it does
 /// not have in lower case, as the names of the tab's own symbols are: FEFFIT
 /// does not tell `Amp` from `amp`, and calls `debye` and `eins` what larch, and
@@ -728,7 +746,6 @@ fn split_word(line: &str, apart: impl Fn(char) -> bool) -> (&str, bool, &str) {
 /// each.
 fn respell(expr: &str, defined: &[String]) -> String {
     let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
-    let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
     let mut out = String::new();
     let mut rest = expr.as_str();
     while let Some(c) = rest.chars().next() {
@@ -955,7 +972,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             (Some(Word::File | Word::Param(_)), None) => {
                 refuse(false, "a path is numbered by a whole number");
             }
-            (None, Some(_)) if !equals && !value.is_empty() => {
+            (None, Some(_)) if !equals && !value.is_empty() && can_be_value(value) => {
                 refuse(false, &format!("a path has no \"{}\"", one_line(word)));
             }
             _ => {

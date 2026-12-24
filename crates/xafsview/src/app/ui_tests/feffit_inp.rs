@@ -189,6 +189,76 @@ fn a_line_of_a_feffit_inp_reads_the_same_in_every_spelling() {
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 
+/// The words Demeter's `Fit/Feffit.pm` reads, copied from it: `all_re`,
+/// `flag_re`, `kop_re`, `rop_re`, `ignore_re`, `opparam_re`, `pathparam_re`,
+/// `%SYNONYMS` and those `parse_line` looks for.
+const OF_DEMETER: [&str; 9] = [
+    "format formin formout rspout kspout qspout allout bkgfile out output bkg data kmin kmax \
+     rmin rmax dk dk1 dk2 dr dr1 dr2 rlast kw kweight nodegen noout nofit norun kspfit rspfit \
+     qspfit fit_space",
+    "nodegen noout nofit norun kspfit rspfit qspfit",
+    "kmin kmax dk dk1 dk2 kw kweight qmin qmax dq dq1 dq2 qw qweight",
+    "rmin rmax dr dr1 dr2 rlast",
+    "form format formin formout rspout kspout qspout allout prmout pcout kfull fullk nerstp \
+     bkgfile out output mftwrt mftfit mdocxx comment asccmt",
+    "bkg data kmin kmax rmin rmax dk dk1 dk2 dr dr1 dr2 kw kweight nodegen fit_space",
+    "path feff id e0 esh ee e0s s02 so2 amp sigma2 ss2 delr deltar ei third 3rd cubic fourth 4th \
+     quartic",
+    "path file feff id e0 esh ee e0s s02 so2 amp sigma2 ss2 delr deltar ei third 3rd cubic \
+     fourth 4th quartic",
+    "next title guess local set end quit include",
+];
+
+/// A word Demeter reads is known, whatever is made of it.
+#[test]
+fn a_feffit_inp_may_have_every_word_of_demeters() {
+    let mut tab = Inp::new("inpwords");
+    for word in OF_DEMETER.iter().flat_map(|list| list.split_whitespace()) {
+        for line in [format!("{word} 1 dr 0.3"), format!("{word} = 1 dr = 0.3")] {
+            let (Ok(said) | Err(said)) = tab.load(&format!("{PLAIN}{line}\n"));
+            for unknown in [
+                format!("a path has no \"{word}\""),
+                format!("{word} is not read."),
+                format!("{word} is not read;"),
+            ] {
+                assert!(!said.contains(&unknown), "{line}: {said}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// Of a line of settings without a `=`, the first is no path's parameter for
+/// having a whole number.
+#[test]
+fn a_setting_before_others_is_no_parameter_of_a_path() {
+    let mut tab = Inp::new("inpblanks");
+    let bare = PLAIN.replace("kmin = 3.5 kmax = 11.5\ndk = 0.5\n", "");
+    let bare = bare.replace("kweight = 3\n", "");
+    for (line, told, held) in [
+        ("qmin 2 qmax 12", "", (2.0, 12.0, 1.0, 2)),
+        ("qweight 3 dq 2", "", (3.0, 14.0, 2.0, 3)),
+        ("qw 3 QMAX, 12", "", (3.0, 12.0, 1.0, 3)),
+        ("mkw 2 kw 1", "mkw is not read", (3.0, 14.0, 1.0, 1)),
+        ("mkw 2 kw = 1", "mkw is not read", (3.0, 14.0, 1.0, 1)),
+        (
+            "nerrs 3 iter 5",
+            "nerrs is not read; iter is not read",
+            (3.0, 14.0, 1.0, 2),
+        ),
+        ("nerrs 3 noout", "nerrs is not read", (3.0, 14.0, 1.0, 2)),
+    ] {
+        *tab.0.h.state_mut().feffit.ft_mut() = FtSettings::default();
+        let said = tab.load(&format!("{bare}{line}\n")).expect(line);
+        let ft = tab.0.h.state_mut().feffit.ft_mut();
+        assert_eq!((ft.kmin, ft.kmax, ft.dk, ft.kweight), held, "{line}");
+        let named = said.lines().find(|l| l.starts_with("The line "));
+        let want = format!("The line \"{line}\": {told}.");
+        assert_eq!(named, (!told.is_empty()).then_some(&*want), "{said}");
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
 /// The templates of Demeter write the lines so.
 #[test]
 fn a_feffit_inp_of_demeter_gives_the_fit_that_xafsviews_gives() {
@@ -399,6 +469,10 @@ fn a_feffit_inp_of_a_model_the_tab_cannot_hold_is_refused_with_its_line() {
         ("e0 one enot", of_all),
         ("dphase 1 0.1", "a path has no \"dphase\""),
         ("dphase 0 0.1", "a path has no \"dphase\""),
+        ("dphase 1 amp", "a path has no \"dphase\""),
+        ("dphase 1 1.0d-3", "a path has no \"dphase\""),
+        ("dphase 1 0.1 * enot", "a path has no \"dphase\""),
+        ("dphase 1 debye(300, 315)", "a path has no \"dphase\""),
     ] {
         // Of two such lines the first is the one that is named.
         let text = format!("kmin = 1\n{PLAIN}{line} ! more\nnext\n");
