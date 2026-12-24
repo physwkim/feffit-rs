@@ -56,7 +56,7 @@ const CJK_CANDIDATES: &[(&str, u32)] = &[
 ];
 
 /// Load the first available [`CJK_CANDIDATES`] face.
-fn system_cjk_font() -> Option<egui::FontData> {
+pub(crate) fn system_cjk_font() -> Option<egui::FontData> {
     for &(path, index) in CJK_CANDIDATES {
         if let Ok(bytes) = std::fs::read(path) {
             let mut data = egui::FontData::from_owned(bytes);

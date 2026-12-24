@@ -7,10 +7,13 @@ const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
 const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
 
 fn harness() -> Harness<'static, XafsViewApp> {
-    Harness::builder()
+    let mut builder = Harness::builder()
         .wgpu()
-        .with_size(egui::vec2(1400.0, 1600.0))
-        .build_eframe(|cc| XafsViewApp::new(cc, None))
+        .with_size(egui::vec2(1400.0, 1600.0));
+    if crate::fonts::system_cjk_font().is_none() {
+        builder = builder.allow_missing_glyphs();
+    }
+    builder.build_eframe(|cc| XafsViewApp::new(cc, None))
 }
 
 /// A fresh folder holding `files`, since the app writes its outputs beside them.
