@@ -664,7 +664,9 @@ fn next_word(line: &str) -> (&str, bool, &str) {
 
 /// `expr` with its names spelled as `defined` spells them, and those it does
 /// not have in lower case, as the names of the tab's own symbols are: FEFFIT
-/// does not tell `Amp` from `amp`. Its blanks become one each.
+/// does not tell `Amp` from `amp`, and calls `debye` and `eins` what larch, and
+/// so the tab, calls `sigma2_debye` and `sigma2_eins`. Its blanks become one
+/// each.
 fn respell(expr: &str, defined: &[String]) -> String {
     let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
     let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
@@ -679,7 +681,12 @@ fn respell(expr: &str, defined: &[String]) -> String {
         } else if let Some(d) = defined.iter().find(same) {
             out.push_str(d);
         } else {
-            out.push_str(&name.to_lowercase());
+            let name = name.to_lowercase();
+            let called = after.trim_start().starts_with('(');
+            if called && matches!(name.as_str(), "debye" | "eins") {
+                out.push_str("sigma2_");
+            }
+            out.push_str(&name);
         }
         rest = after;
     }

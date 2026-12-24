@@ -803,6 +803,9 @@ versioned independently.
   of the import without a word.
 - Feff tab: a run that stopped unexpectedly ends as failed instead of
   showing as running for good.
+- A feffit.inp whose sigma2 uses `debye(t, theta)` or `eins(t, theta)`
+  now fits: they are read as `sigma2_debye` and `sigma2_eins`; before,
+  the fit stopped at an unknown function.
 
 ## [0.4.1] - 2026-12-17
 

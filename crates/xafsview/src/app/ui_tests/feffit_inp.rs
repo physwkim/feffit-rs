@@ -232,6 +232,43 @@ sigma2 1 ss + 1E-4
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 
+/// FEFFIT and Artemis write `debye(temp, theta)` and `eins(temp, theta)` for
+/// the functions that have another name in larch and in the tab.
+#[test]
+fn the_sigma2_functions_of_a_feffit_inp_are_those_of_the_tab() {
+    let mut tab = Inp::new("inpdebye");
+    let mut held = |sets: &str, sigma2: &str| {
+        let text = PLAIN
+            .replace("0.003 * amp", sets)
+            .replace("ss + 1E-4", sigma2);
+        tab.load(&text).unwrap();
+        let params = tab.0.call("set_params", &json!({})).unwrap();
+        let ran = tab.0.call("run_fit", &json!({}));
+        (params, tab.paths(), ran)
+    };
+    for name in ["debye", "eins"] {
+        let ours = format!("sigma2_{name}(300, 315)");
+        let want = held(&ours, &format!("ss + {ours}"));
+        assert!(want.2.is_ok(), "{want:?}");
+        let upper = name.to_uppercase();
+        for call in [format!("{name}(300, 315)"), format!("{upper}(300,  315)")] {
+            assert_eq!(held(&call, &format!("ss + {call}")), want, "{call}");
+        }
+        // A name of the file is what the file says it is.
+        for of_file in ["set", "%set"] {
+            let sets = format!("0.003\n{of_file} {name} = 0.004");
+            for (sigma2, runs) in [("* (1)", true), ("(300, 315)", false)] {
+                let sigma2 = format!("{name}{sigma2}");
+                let (_, paths, ran) = held(&sets, &sigma2);
+                assert_eq!(ran.is_ok(), runs, "{sets}, {sigma2}: {ran:?}");
+                assert!(paths[0].contains(&sigma2), "{paths:?}");
+                assert!(!paths[0].contains("sigma2_"), "{paths:?}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
 /// The tab holds one sill for both ends of a window and a whole k-weight.
 #[test]
 fn a_setting_the_tab_holds_in_part_is_told() {
