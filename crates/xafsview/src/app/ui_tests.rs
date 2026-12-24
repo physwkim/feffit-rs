@@ -4756,7 +4756,7 @@ fn a_plotted_scan_has_the_points_of_its_group() {
             ("raw_dwelt.dat", &raw_dwelt),
         ],
     );
-    let plotted = |name: &str, item| load_trace(&dir.join(name), item, 0, policy).unwrap();
+    let plotted = |name: &str, item| load_trace(&dir.join(name), item, policy).unwrap();
 
     let mut h = harness();
     load(&mut h, &[dir.join("dwelt.dat")]);
@@ -4972,7 +4972,7 @@ fn a_loaded_groups_derivative_has_gaps_in_plot_data_and_names_them() {
         about.map(|(a, b)| (y[b] - y[a]) / (x[b] - x[a])).collect()
     };
     let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-    let read = |item| load_trace(&dir.join("cu.dat"), item, 0, policy).unwrap();
+    let read = |item| load_trace(&dir.join("cu.dat"), item, policy).unwrap();
     let mu = read(GraphItem::XmuF);
     let d1 = slopes(&mu.x, &mu.y);
     let d2 = slopes(&mu.x, &d1);
@@ -6810,7 +6810,7 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     let start = |name: &str| {
         let item = crate::plot_files::GraphItem::XmuF;
         let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-        crate::plot_files::load_trace(&dir.join(name), item, 0, policy)
+        crate::plot_files::load_trace(&dir.join(name), item, policy)
             .unwrap()
             .x[0]
     };
@@ -10752,10 +10752,25 @@ fn a_plotted_file_read_in_part_is_told() {
     let few = "; the data end at line 3 (blank): 1 row after it not read";
     assert!(refused[0].ends_with(few) && refused.len() == 1, "{log}");
 
-    // A changed k weight reads the file again.
-    std::fs::write(dir.join("cutk.chi"), CUT.replace("\n\n", "\n")).unwrap();
-    let reply = ask(&mut h, json!({"kweight": 1}));
-    assert!(told_of(&reply, &dir.join("cutk.chi")).is_empty(), "{reply}");
+    // A changed k weight says the same of the file as it was read. Removed and
+    // added, the file is read again.
+    let cutk = dir.join("cutk.chi");
+    std::fs::write(&cutk, CUT.replace("\n\n", "\n")).unwrap();
+    let reply = ask(&mut h, json!({"kweight": 1, "graph_item": "k.chi"}));
+    assert_eq!(told_of(&reply.replace("; ", "\n"), &cutk), [cut], "{reply}");
+    h.get_all_by_label("Remove")
+        .nth(2)
+        .unwrap()
+        .click_accesskit();
+    h.run();
+    h.get_by_label("3 file(s) (5 curves) loaded:");
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["cutk.chi", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    h.get_by_label("4 file(s) (6 curves) loaded:");
+    let reply = ask(&mut h, json!({}));
+    assert!(told_of(&reply, &cutk).is_empty(), "{reply}");
     assert!(h.query_by_label(cut).is_none());
     h.get_by_label(&it);
     std::fs::remove_dir_all(dir).unwrap();
@@ -10804,7 +10819,7 @@ fn a_file_in_kev_is_plotted_as_the_same_file_in_ev() {
             let dir = folder("kevcurves", &files);
             let falls = ev != scan && ev != mu;
             for &item in items {
-                let read = |name: &str| load_trace(&dir.join(name), item, 0, policy);
+                let read = |name: &str| load_trace(&dir.join(name), item, policy);
                 let of = |name: &str| {
                     let t = read(name).unwrap();
                     ((t.x, t.y), t.left_out)
@@ -15470,7 +15485,7 @@ mod held_results {
             let groups = energies(h, &file);
             let item = crate::plot_files::GraphItem::XmuF;
             let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
-            let trace = crate::plot_files::load_trace(&file, item, 0, policy);
+            let trace = crate::plot_files::load_trace(&file, item, policy);
             (groups, trace.map(|t| (t.x, t.y, t.left_out)))
         };
         let plain = read("edge", "plain.peak");
@@ -17327,6 +17342,17 @@ mod held_results {
 
     type Change<'a> = &'a dyn Fn(&mut App) -> Result<String, String>;
 
+    /// The box of each file in Plot Data's list, pressed by no pointer or key.
+    fn take_off(h: &mut App, files: &[&str]) -> Result<String, String> {
+        for file in files {
+            let id = controls(h)[&format!("Plot Data: Button Remove {file}")];
+            let row = h.query_all_by(|n| n.locate().0 == id).next().unwrap();
+            row.click_accesskit();
+            h.step();
+        }
+        Ok(String::new())
+    }
+
     /// A request that changes what a window or a tab lists leaves the keyboard
     /// on the control it is on.
     #[test]
@@ -17399,14 +17425,9 @@ mod held_results {
                 "scans to plot",
                 &|h| ask!(h, PlotData, {"graph_item": "Transmission"}),
             ),
-            ("Plot Data", "a file gone", &|h| {
-                std::fs::remove_file(dir.join("p_k.chi")).unwrap();
-                ask!(h, PlotData, {"kweight": 3})
-            }),
+            ("Plot Data", "a file gone", &|h| take_off(h, &["p_k.chi"])),
             ("Plot Data", "two files gone", &|h| {
-                std::fs::remove_file(dir.join("q_k.chi")).unwrap();
-                std::fs::remove_file(dir.join("r_k.chi")).unwrap();
-                ask!(h, PlotData, {"kweight": 1})
+                take_off(h, &["q_k.chi", "r_k.chi"])
             }),
             (
                 "Plot Data",
@@ -17482,7 +17503,10 @@ mod held_results {
         let h = &mut h;
         click(h, "Average of loaded");
         let flat = "# k chi\n1.0 0.1\n2.0 0.1\n3.0 0.1\n";
-        std::fs::write(dir.join("p_k.chi"), flat).unwrap();
+        std::fs::write(dir.join("flat_k.chi"), flat).unwrap();
+        for button in ["ADD or DEL Data Files…", "flat_k.chi", "=>", "OK"] {
+            click(h, button);
+        }
         let send = |h: &mut App| {
             let x = vec![1.0, 2.0, 3.0];
             let item = crate::plot_files::GraphItem::FitK;
@@ -17653,7 +17677,7 @@ mod held_results {
     }
 
     /// A click on a row of a legend is for the curve it was pressed on, whatever
-    /// a request takes away before the button is let go.
+    /// goes before the button is let go.
     #[test]
     fn a_legend_click_is_for_the_curve_it_was_pressed_on() {
         let (mut h, dir) = files_listed("legendrow");
@@ -17669,18 +17693,17 @@ mod held_results {
             shown(h)
         };
         click_in_legend(h, "16 curves");
-        for (pressed_on, goes, kweight, what) in [
-            ("q_k.chi", "n12_k.chi", 1, "the header"),
-            ("q_k.chi", "p_k.chi", 2, "the row above"),
-            ("q_k.chi", "r_k.chi", 1, "the row below"),
+        for (pressed_on, goes, what) in [
+            ("q_k.chi", "n12_k.chi", "the header"),
+            ("q_k.chi", "p_k.chi", "the row above"),
+            ("q_k.chi", "r_k.chi", "the row below"),
         ] {
             let pos = in_legend(h, pressed_on);
             h.event(egui::Event::PointerMoved(pos));
             h.step();
             h.event(primary(pos, true));
             h.step();
-            std::fs::remove_file(dir.join(goes)).unwrap();
-            ask!(h, PlotData, {"kweight": kweight}).unwrap();
+            take_off(h, &[goes]).unwrap();
             h.step();
             assert_eq!(h.query_all_by_label(goes).count(), 0, "{goes}");
             h.event(primary(pos, false));
@@ -18140,7 +18163,7 @@ mod held_results {
     }
 
     /// A key pressed on the row of a file or a curve acts on that one, also
-    /// when a request took the one above it out of the list since.
+    /// when the one above it went out of the list since.
     #[test]
     fn a_key_on_the_row_of_a_file_acts_on_that_file() {
         let (mut h, dir) = files_listed("rowoffile");
@@ -18165,11 +18188,12 @@ mod held_results {
             ["b", "p_k.chi", "q_k.chi", "r_k.chi"],
             "the ✕ of a"
         );
-        let gone: Change = &|h| {
-            std::fs::remove_file(dir.join("p_k.chi")).unwrap();
-            ask!(h, PlotData, {"kweight": 3})
-        };
-        type_on(h, "Plot Data: Button Remove q_k.chi", gone, None);
+        type_on(
+            h,
+            "Plot Data: Button Remove q_k.chi",
+            &|h| take_off(h, &["p_k.chi"]),
+            None,
+        );
         assert_eq!(curves(h), ["b", "r_k.chi"], "the ✕ of q");
 
         only(h, None);
@@ -22306,20 +22330,15 @@ fn the_watch_stops_after_the_scans_it_imported() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A setting that re-reads a plotted file removes and names one that is gone;
-/// a curve the setting does not affect stays.
+/// G_kweight weights the curve of a file that is gone as any other. The clamp
+/// has to read its scans again, and removes and names one that is gone.
 #[test]
-fn a_plotted_file_that_is_gone_is_removed_and_named() {
+fn a_plotted_file_that_is_gone_is_removed_only_to_be_read_again() {
     use crate::mcp::{McpRequest, PlotDataArgs};
     use egui::accesskit::Role;
     const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
     const SCAN: &str = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t0\t50\n8902\t100\t50\n";
-    let files = [
-        ("ak.chi", CHI),
-        ("bk.chi", CHI),
-        ("ck.chi", CHI),
-        ("scan.000", SCAN),
-    ];
+    let files = [("ak.chi", CHI), ("scan.000", SCAN)];
     let dir = folder("plotgone", &files);
     let mut h = harness();
     let ctx = h.ctx.clone();
@@ -22335,34 +22354,34 @@ fn a_plotted_file_that_is_gone_is_removed_and_named() {
     h.state_mut().session.folders.data_dir = Some(dir.clone());
     call(&mut h, serde_json::json!({"graph_item": "k.chi"}));
     click(&mut h, "ADD or DEL Data Files…");
-    for name in ["ak.chi", "bk.chi", "ck.chi", "=>"] {
+    for name in ["ak.chi", "=>"] {
         click(&mut h, name);
     }
     call(&mut h, serde_json::json!({"graph_item": "Transmission"}));
     for name in ["scan.000", "=>", "OK"] {
         click(&mut h, name);
     }
-    h.get_all_by_label("Showing 4 file(s).").next().unwrap();
+    h.get_all_by_label("Showing 2 file(s).").next().unwrap();
+    peaks_up_to(&mut h, "10");
 
     gone("ak.chi");
     gone("scan.000");
+    let peak = |h: &mut Harness<'static, XafsViewApp>, told: &str| {
+        h.get_by_label("Catch peaks (loaded)").click_accesskit();
+        h.run();
+        h.get_by_label(told);
+        h.get_by_label("2 file(s) loaded:");
+    };
+    peak(&mut h, "ak.chi:  x = 3.0000, y = 0.90000");
     let reply = call(&mut h, serde_json::json!({"kweight": 3}));
-    assert!(
-        reply.contains("1 file(s) could not be read again and were removed: ak.chi: "),
-        "{reply}"
-    );
-    assert!(reply.contains(": 3 file(s), "), "{reply}");
-    h.get_by_label_contains("were removed: ak.chi: ");
-
-    gone("bk.chi");
+    assert!(reply.contains(": 2 file(s), "), "{reply}");
+    peak(&mut h, "ak.chi:  x = 3.0000, y = 2.70000");
     h.get_by_role_and_label(Role::Slider, "G_kweight").focus();
     h.run();
     h.key_press(egui::Key::ArrowLeft);
     h.run();
-    h.get_by_label_contains("were removed: bk.chi: ");
-    h.get_by_label("2 file(s) loaded:");
+    peak(&mut h, "ak.chi:  x = 3.0000, y = 0.90000");
 
-    gone("ck.chi");
     click(&mut h, "Clamp non-positive counts to 1");
     h.get_by_label_contains("were removed: scan.000: ");
     h.get_by_label("1 file(s) loaded:");

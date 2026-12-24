@@ -485,7 +485,8 @@ pub struct LoadedTrace {
     pub y_label: String,
     /// x grid (energy / k / R / q).
     pub x: Vec<f64>,
-    /// y curve, with k-weighting / derivative already applied.
+    /// y curve, with the derivative already applied; χ(k) as in the file,
+    /// unweighted.
     pub y: Vec<f64>,
     /// What of the file did not reach the curve, and a unit guessed for its
     /// energies.
@@ -505,8 +506,7 @@ impl LoadedTrace {
     }
 }
 
-/// Read `path` as `item`, applying `kweight` to k-space items and reading raw
-/// scans' monitors under `monitors`. The x grid is column 0, sorted, and the
+/// Read `path` as `item`, a raw scan's monitors under `monitors`. The x grid is column 0, sorted, and the
 /// value is [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
 /// five-column R/q-space files); `*.xmu` `f'`/`f''` differentiate the value
 /// against the energy grid. A `*.xmu` item has one point at an energy, as the
@@ -516,7 +516,6 @@ impl LoadedTrace {
 pub fn load_trace(
     path: &Path,
     item: GraphItem,
-    kweight: i32,
     monitors: MonitorPolicy,
 ) -> Result<LoadedTrace, String> {
     let name = file_name(path);
@@ -535,7 +534,7 @@ pub fn load_trace(
         _ if FileType::Xmu.items().contains(&item) => Cow::Borrowed(&cf),
         _ => cf.sorted_by(0),
     };
-    match curve(&cf, item, kweight, monitors) {
+    match curve(&cf, item, monitors) {
         Ok((x, y, told)) => Ok(LoadedTrace {
             path: path.to_path_buf(),
             label: name,
@@ -566,12 +565,7 @@ fn energy_col(cf: &ColumnFile) -> usize {
 type Curve = (Vec<f64>, Vec<f64>, Option<String>);
 
 /// What [`load_trace`] draws of `cf`.
-fn curve(
-    cf: &ColumnFile,
-    item: GraphItem,
-    kweight: i32,
-    monitors: MonitorPolicy,
-) -> Result<Curve, String> {
+fn curve(cf: &ColumnFile, item: GraphItem, monitors: MonitorPolicy) -> Result<Curve, String> {
     if let GraphItem::Raw(ch) = item {
         let energy = EnergyColumn::guessed(energy_col(cf));
         let (energy, told) = energy.read(cf).map_err(|e| e.to_string())?;
@@ -598,11 +592,7 @@ fn curve(
         let pe = pre_edge(&x, &v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
         return Ok((pe.energy, pe.norm, told));
     }
-    let y = if item.applies_kweight() {
-        x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect()
-    } else {
-        item.differentiated(&x, v)
-    };
+    let y = item.differentiated(&x, v);
     Ok((x, y, told))
 }
 
@@ -787,7 +777,6 @@ mod tests {
         let trans = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Transmission),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .expect("transmission");
@@ -797,7 +786,6 @@ mod tests {
         let refr = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Reference),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .expect("reference");
@@ -806,7 +794,6 @@ mod tests {
         let flu = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Fluorescence),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .expect("fluorescence");
@@ -815,7 +802,6 @@ mod tests {
         let sdd = load_trace(
             &p,
             GraphItem::Raw(RawChannel::FluorescenceSdd),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .expect("sdd fluorescence");
@@ -839,7 +825,7 @@ mod tests {
             (RawChannel::SddElement(1), 1000.0),
             (RawChannel::SddElement(4), 1300.0),
         ] {
-            let t = load_trace(&p, GraphItem::Raw(ch), 0, MonitorPolicy::AsRecorded)
+            let t = load_trace(&p, GraphItem::Raw(ch), MonitorPolicy::AsRecorded)
                 .unwrap_or_else(|e| panic!("{}: {e}", ch.label()));
             assert_eq!(t.y[0], want, "{}", ch.label());
         }
@@ -855,7 +841,6 @@ mod tests {
         let recorded = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Transmission),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .expect("transmission");
@@ -864,7 +849,6 @@ mod tests {
         let clamped = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Transmission),
-            0,
             MonitorPolicy::ClampNonPositive,
         )
         .expect("transmission clamped");
@@ -876,7 +860,6 @@ mod tests {
         let bare = load_trace(
             &p,
             GraphItem::Raw(RawChannel::Monitor(Monitor::I0)),
-            0,
             MonitorPolicy::ClampNonPositive,
         )
         .expect("i0");
@@ -893,7 +876,6 @@ mod tests {
         let err = load_trace(
             &p,
             GraphItem::Raw(RawChannel::SddSum),
-            0,
             MonitorPolicy::AsRecorded,
         )
         .err()
@@ -916,7 +898,7 @@ mod tests {
         )
         .expect("write r.dat");
 
-        let t = load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load r.dat");
+        let t = load_trace(&p, GraphItem::DatR, MonitorPolicy::AsRecorded).expect("load r.dat");
         assert_eq!(t.x, r);
         assert_eq!(
             t.y, mag,
@@ -934,7 +916,7 @@ mod tests {
             "# t\n# r |chi(r)| re im\n0.0 1.0 1.0 0.0\n0.1 2.0 0.0 -2.0\n",
         )
         .expect("write");
-        let t = load_trace(&p, GraphItem::ChiR, 2, MonitorPolicy::AsRecorded).expect("load");
+        let t = load_trace(&p, GraphItem::ChiR, MonitorPolicy::AsRecorded).expect("load");
         assert_eq!(t.y, [1.0, 2.0]);
         let _ = std::fs::remove_file(&p);
     }
@@ -978,24 +960,21 @@ mod tests {
         .expect("write prov_r.dat");
 
         let t =
-            load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load prov_r.dat");
+            load_trace(&p, GraphItem::DatR, MonitorPolicy::AsRecorded).expect("load prov_r.dat");
         assert_eq!(t.x, r, "axis column read past the provenance block");
         assert_eq!(t.y, mag, "ampl column read past the provenance block");
         let _ = std::fs::remove_file(&p);
     }
 
     #[test]
-    fn load_k_chi_applies_kweight() {
+    fn load_k_chi_leaves_chi_unweighted() {
         let p = tmp("k.chi");
         let k = [1.0, 2.0, 4.0];
         let chi = [1.0, 1.0, 1.0];
         std::fs::write(&p, chik_string("# t\r\n", &k, &chi).unwrap()).expect("write k.chi");
 
-        let t = load_trace(&p, GraphItem::ChiK, 2, MonitorPolicy::AsRecorded).expect("load k.chi");
-        // k²·χ with χ ≡ 1 ⇒ y = k².
-        assert!((t.y[0] - 1.0).abs() < 1e-9);
-        assert!((t.y[1] - 4.0).abs() < 1e-9);
-        assert!((t.y[2] - 16.0).abs() < 1e-9);
+        let t = load_trace(&p, GraphItem::ChiK, MonitorPolicy::AsRecorded).expect("load k.chi");
+        assert_eq!((t.x, t.y), (k.to_vec(), chi.to_vec()));
         let _ = std::fs::remove_file(&p);
     }
 
@@ -1012,9 +991,9 @@ mod tests {
         let k = [1.0, 2.0, 4.0];
         let bkg = [0.5, 0.4, 0.3];
         std::fs::write(&p, chik_string("# t\r\n", &k, &bkg).unwrap()).expect("write k.bkg");
-        let t = load_trace(&p, GraphItem::BkgK, 3, MonitorPolicy::AsRecorded).expect("load k.bkg");
+        let t = load_trace(&p, GraphItem::BkgK, MonitorPolicy::AsRecorded).expect("load k.bkg");
         assert_eq!(t.x, k);
-        assert_eq!(t.y, bkg, "k.bkg plots μ₀−μ as written, ignoring G_kweight");
+        assert_eq!(t.y, bkg, "k.bkg plots μ₀−μ as written");
         let _ = std::fs::remove_file(&p);
     }
 
@@ -1031,8 +1010,8 @@ mod tests {
             .collect();
         std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
-        let t = load_trace(&p, GraphItem::XmuNorm, 0, MonitorPolicy::AsRecorded)
-            .expect("load xmu norm");
+        let t =
+            load_trace(&p, GraphItem::XmuNorm, MonitorPolicy::AsRecorded).expect("load xmu norm");
         assert_eq!(t.item, GraphItem::XmuNorm);
         assert_eq!(t.x.len(), e.len());
         assert!(t.y[0] < 0.2, "pre-edge norm ≈0, got {}", t.y[0]);
@@ -1049,8 +1028,7 @@ mod tests {
         let mu = [0.0, 3.0, 6.0, 9.0];
         std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
-        let t =
-            load_trace(&p, GraphItem::XmuD1, 0, MonitorPolicy::AsRecorded).expect("load xmu f'");
+        let t = load_trace(&p, GraphItem::XmuD1, MonitorPolicy::AsRecorded).expect("load xmu f'");
         for d in &t.y {
             assert!((d - 3.0).abs() < 1e-9, "slope 3, got {d}");
         }
@@ -1063,7 +1041,7 @@ mod tests {
         let read = |rows: &[(f64, f64)], item| {
             let (x, y): (Vec<f64>, Vec<f64>) = rows.iter().copied().unzip();
             std::fs::write(&p, chik_string("# t\r\n", &x, &y).unwrap()).expect("write");
-            let t = load_trace(&p, item, 2, MonitorPolicy::AsRecorded).expect("load");
+            let t = load_trace(&p, item, MonitorPolicy::AsRecorded).expect("load");
             (t.x, t.y)
         };
         let edge: Vec<(f64, f64)> = (0..200)
@@ -1108,7 +1086,7 @@ mod tests {
                     3\t8901.0\t130\t53\n4\t8900.0\t140\t54\n";
         std::fs::write(&p, text).expect("write scan");
         let item = GraphItem::Raw(RawChannel::Monitor(Monitor::I0));
-        let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect("I0");
+        let t = load_trace(&p, item, MonitorPolicy::AsRecorded).expect("I0");
         assert_eq!(t.x, [8900.0, 8901.0, 8902.0, 8901.0, 8900.0]);
         assert_eq!(t.y, [100.0, 110.0, 120.0, 130.0, 140.0]);
         std::fs::remove_file(&p).ok();
@@ -1129,7 +1107,7 @@ mod tests {
             let text = format!("{labels}\n{}", rows.collect::<String>());
             std::fs::write(&p, text).expect("write scan");
             let item = GraphItem::Raw(RawChannel::Monitor(Monitor::It));
-            let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect(labels);
+            let t = load_trace(&p, item, MonitorPolicy::AsRecorded).expect(labels);
             assert_eq!((t.x[1], t.y[1]), (8901.0, 3.0), "{labels}");
         }
         std::fs::remove_file(&p).ok();

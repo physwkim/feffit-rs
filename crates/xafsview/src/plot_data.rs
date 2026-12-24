@@ -153,10 +153,8 @@ fn overlay_off_axis(ov: &FitOverlay, x_label: &str, y_label: &str) -> Option<Str
     ))
 }
 
-/// A session group's curve added via "Add loaded groups": its y is kept
-/// unweighted so the G_kweight slider re-derives k-space traces at build time
-/// (a loaded file is re-read from disk instead; a group has no file to
-/// re-read).
+/// A session group's curve added via "Add loaded groups", its χ(k) unweighted
+/// as in a file.
 struct GroupTrace {
     /// The [`Stamp::id`](crate::session::Stamp::id) of the group.
     of: u64,
@@ -606,14 +604,14 @@ impl PlotDataWindow {
         });
 
         // G_kweight is shown always (like the original), even with no k-space
-        // file loaded; a change re-reads any loaded k-space file (their χ is
-        // stored unweighted) so the overlay tracks the slider.
+        // file loaded.
         let mut kw = self.loaded.kweight();
         if ui
             .add(crate::widgets::slider(&mut kw, KWEIGHT.range).text("G_kweight"))
             .changed()
         {
-            self.set_kweight(kw);
+            self.loaded.set_kweight(kw);
+            self.dirty = true;
         }
         let rail = if self.same_height {
             STACK_RAIL
@@ -847,7 +845,7 @@ impl PlotDataWindow {
                 )
                 .changed()
             {
-                self.reload_loaded(GraphItem::applies_monitor_policy);
+                self.read_clamped();
                 self.dirty = true;
             }
         });
@@ -1154,7 +1152,8 @@ impl PlotDataWindow {
         if let Some(kw) = call.kweight {
             done.push(format!("kweight {kw}"));
             if self.loaded.kweight() != kw {
-                done.extend(self.set_kweight(kw));
+                self.loaded.set_kweight(kw);
+                self.dirty = true;
             }
         }
         if let Some(stack) = call.stack {
@@ -1305,14 +1304,14 @@ impl PlotDataWindow {
     /// `log` and `pick_status` name the files that failed to load, and `log`
     /// what was not read of the others, which the file list shows.
     fn load_staged(&mut self, log: &mut StatusLog) {
-        let (kw, mon) = (self.loaded.kweight(), self.monitor_policy());
+        let mon = self.monitor_policy();
         let staged = self.browser.take_staged();
         let mut items = Vec::new();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
             let (traces, failed) = if item == GraphItem::Result {
                 load_result(path)
             } else {
-                match load_trace(path, item, kw, mon) {
+                match load_trace(path, item, mon) {
                     Ok(trace) => (vec![trace], Vec::new()),
                     Err(e) => (Vec::new(), vec![e]),
                 }
@@ -1359,26 +1358,16 @@ impl PlotDataWindow {
         }
     }
 
-    /// Set G_kweight and re-read the k-space files under it; returns the status
-    /// line naming those that could not be.
-    fn set_kweight(&mut self, kweight: i32) -> Option<String> {
-        self.loaded.set_kweight(kweight);
-        self.dirty = true;
-        self.reload_loaded(GraphItem::applies_kweight)
-    }
-
-    /// Re-read the loaded files whose item a changed setting `affects`: k-space
-    /// files store unweighted χ, raw scans the recorded counts. One that can no
-    /// longer be read is dropped, as its curve would show the old setting;
-    /// returns the status line that names them.
-    fn reload_loaded(&mut self, affects: impl Fn(GraphItem) -> bool) -> Option<String> {
-        let kw = self.loaded.kweight();
+    /// Re-read the raw scans whose ratio "Clamp non-positive counts to 1"
+    /// changes. One that can no longer be read is dropped, as its curve would
+    /// show the old setting, and the status line names it.
+    fn read_clamped(&mut self) {
         let mon = self.monitor_policy();
-        let failures = self
-            .loaded
-            .reload_files(|t| affects(t.item).then(|| load_trace(&t.path, t.item, kw, mon)));
+        let failures = self.loaded.reload_files(|t| {
+            (t.item.applies_monitor_policy()).then(|| load_trace(&t.path, t.item, mon))
+        });
         if failures.is_empty() {
-            return None;
+            return;
         }
         self.traces_changed();
         self.pick_status = format!(
@@ -1386,7 +1375,6 @@ impl PlotDataWindow {
             failures.len(),
             failures.join("; ")
         );
-        Some(self.pick_status.clone())
     }
 
     /// The current x/y axis labels — the first loaded file's, else those of the
@@ -2032,13 +2020,12 @@ fn reconcile(
 mod loaded {
     use super::{GroupTrace, smooth5, staged_files};
     use crate::plot::unique_label;
-    use crate::plot_files::LoadedTrace;
+    use crate::plot_files::{GraphItem, LoadedTrace};
 
     pub(super) struct Loaded {
         files: Vec<LoadedTrace>,
         groups: Vec<GroupTrace>,
-        /// G_kweight: applied to a k-space file as it is read and to a group's
-        /// k-space curve in [`curves`](Self::curves).
+        /// G_kweight, which [`curves`](Self::curves) weights χ(k) with.
         kweight: i32,
         /// "Average (5 points)": display-smooth each curve (5-point moving average).
         smooth5: bool,
@@ -2061,19 +2048,15 @@ mod loaded {
         /// Every curve as `(label, x, y)`, the files then the groups: what is
         /// drawn, before Same height and stacking, and what peaks are caught on.
         pub(super) fn curves(&self) -> impl Iterator<Item = (&str, &[f64], Vec<f64>)> {
-            let files = self.files.iter().map(|t| (&t.label, &t.x, t.y.clone()));
-            let groups = self.groups.iter().map(|t| {
-                let y = if t.item.applies_kweight() {
-                    t.x.iter()
-                        .zip(&t.y)
-                        .map(|(&k, &c)| c * k.powi(self.kweight))
-                        .collect()
+            let files = (self.files.iter()).map(|t| (&t.label, t.item, &t.x, &t.y));
+            let groups = (self.groups.iter()).map(|t| (&t.label, t.item, &t.x, &t.y));
+            files.chain(groups).map(|(label, item, x, y)| {
+                let y = if item.applies_kweight() {
+                    let weighted = |(&k, &c): (&f64, &f64)| c * k.powi(self.kweight);
+                    x.iter().zip(y).map(weighted).collect()
                 } else {
-                    t.y.clone()
+                    y.clone()
                 };
-                (&t.label, &t.x, y)
-            });
-            files.chain(groups).map(|(label, x, y)| {
                 let y = if self.smooth5 { smooth5(&y) } else { y };
                 (label.as_str(), x.as_slice(), y)
             })
@@ -2083,11 +2066,11 @@ mod loaded {
             self.kweight
         }
 
-        /// The groups' curves follow at once; the files' once
-        /// [`reload_files`](Self::reload_files) has read them again.
         pub(super) fn set_kweight(&mut self, kweight: i32) {
             self.kweight = kweight;
-            if self.groups.iter().any(|t| t.item.applies_kweight()) {
+            let files = self.files.iter().map(|t| t.item);
+            let mut items = files.chain(self.groups.iter().map(|t| t.item));
+            if items.any(GraphItem::applies_kweight) {
                 self.peaks.clear();
             }
         }

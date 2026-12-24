@@ -203,9 +203,6 @@ versioned independently.
 - A variable used only through a definition that depends on the path
   (`%set drcorr = alpha*reff`) is fitted; the fit was refused, naming the
   variable as not used by any path.
-- Plot Data removes and names a plotted file that can no longer be read
-  when G_kweight or the monitor clamp changes; it kept the curve at the
-  old setting, without saying so.
 - Plot Data drops the caught peaks when G_kweight changes the curve of
   an added group or "Average (5 points)" is switched; it went on listing
   and marking the peaks of the earlier curves.
@@ -797,6 +794,9 @@ versioned independently.
   (`epsdat`, `bkg = yes`, a number that is none, lines after `end`) is
   named in the Log. A path with parameters but no file line is named as
   that.
+- Plot Data applies G_kweight and the monitor clamp to a plotted file as
+  it was read; one that could no longer be read kept its curve at the
+  old setting, without saying so.
 
 ## [0.4.1] - 2026-12-17
 
