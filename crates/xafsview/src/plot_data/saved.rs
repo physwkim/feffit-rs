@@ -1,14 +1,15 @@
 //! The Plot Data window in a project file. A curve is saved as it was read or
 //! sent: its file, its group and its fit may be gone, or another by now.
 
-use feffit::project::{Attribute, Group, Member, PlaceInList, ProjectError, Stored, record};
+use feffit::project::{Group, Member, PlaceInList, ProjectError, Stored, record};
 
 use super::{
-    FitOverlay, GroupTrace, Loaded, PeakMode, PlotDataWindow, STACK, View, item_derivable,
+    FitOverlay, GroupTrace, Loaded, PeakMode, PlotDataWindow, STACK, View, displayed_item,
+    item_derivable,
 };
 use crate::file_browser::FileBrowser;
 use crate::plot::CurveOf;
-use crate::plot_files::{FileType, GraphItem, LoadedTrace};
+use crate::plot_files::{FileType, GraphItem, LoadedTrace, Monitor, RawChannel};
 use crate::project::{Part, within};
 
 pub struct PlotDataSaved {
@@ -60,11 +61,11 @@ record! {
 }
 
 record! {
-    enum View { Flat = "2D", Lines = "3D lines", Surface = "3D surface" }
+    enum View { Flat = "lines_2d", Lines = "lines_3d", Surface = "surface_3d" }
 }
 
 record! {
-    enum PeakMode { Max = "max", Min = "min", AtY = "x at y" }
+    enum PeakMode { Max = "max", Min = "min", AtY = "x_at_y" }
 }
 
 record! {
@@ -89,24 +90,59 @@ record! {
 
 impl Stored for GraphItem {
     fn store(&self) -> Result<Member, ProjectError> {
-        self.label().store()
+        word(*self).store()
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
-        let word = String::read(member)?;
-        let item = items().find(|item| item.label() == word);
-        item.ok_or_else(|| not_of(&word, items()))
+        let found = String::read(member)?;
+        let item = items().find(|&item| word(item) == found);
+        item.ok_or_else(|| not_of(&found, items()))
     }
+}
+
+/// What a graph is of. The screen has the ends of file names for it.
+fn word(item: GraphItem) -> String {
+    let word = match item {
+        GraphItem::XmuF => "mu",
+        GraphItem::XmuNorm => "norm",
+        GraphItem::XmuD1 => "dmude",
+        GraphItem::XmuD2 => "d2mude",
+        GraphItem::ChiK => "chi_k",
+        GraphItem::ChiR => "chi_r",
+        GraphItem::DatK => "data_chi_k",
+        GraphItem::DatR => "data_chi_r",
+        GraphItem::DatQ => "data_chi_q",
+        GraphItem::FitK => "model_chi_k",
+        GraphItem::FitR => "model_chi_r",
+        GraphItem::FitQ => "model_chi_q",
+        GraphItem::BkgE => "bkg",
+        GraphItem::BkgK => "bkg_k",
+        GraphItem::Result => "result",
+        GraphItem::Raw(channel) => match channel {
+            RawChannel::Transmission => "mu_transmission",
+            RawChannel::Fluorescence => "mu_fluorescence",
+            RawChannel::Reference => "mu_reference",
+            RawChannel::FluorescenceSdd => "mu_fluorescence_sdd",
+            RawChannel::Monitor(Monitor::I0) => "i0",
+            RawChannel::Monitor(Monitor::It) => "it",
+            RawChannel::Monitor(Monitor::If) => "fluorescence",
+            RawChannel::Monitor(Monitor::Ir) => "iref",
+            RawChannel::Monitor(Monitor::Im) => "im",
+            RawChannel::SddSum => "sdd_sum",
+            RawChannel::SddElement(n) => return format!("sdd_{n}"),
+        },
+    };
+    word.to_owned()
 }
 
 fn items() -> impl Iterator<Item = GraphItem> {
     (FileType::ALL.into_iter()).flat_map(|file_type| file_type.items().iter().copied())
 }
 
-fn not_of(word: &str, items: impl Iterator<Item = GraphItem>) -> ProjectError {
-    let words: Vec<String> = items.map(GraphItem::label).collect();
+fn not_of(found: &str, items: impl Iterator<Item = GraphItem>) -> ProjectError {
+    let words: Vec<String> = items.map(word).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    ProjectError::not_of(word, &words)
+    ProjectError::not_of(found, &words)
 }
 
 fn one_of(item: GraphItem, takes: impl Fn(GraphItem) -> bool) -> Result<(), ProjectError> {
@@ -114,10 +150,18 @@ fn one_of(item: GraphItem, takes: impl Fn(GraphItem) -> bool) -> Result<(), Proj
         return Ok(());
     }
     let items = items().filter(|&item| takes(item));
-    Err(not_of(&item.label(), items).inside("graph_item"))
+    Err(not_of(&word(item), items).inside("graph_item"))
 }
 
-fn as_the_window_has_it(saved: &PlotDataSaved, _: &mut Group) -> Result<(), ProjectError> {
+fn as_the_window_has_it(saved: &PlotDataSaved, group: &mut Group) -> Result<(), ProjectError> {
+    let overlay = saved.overlay.as_ref().filter(|fit| fit.shown);
+    let item = displayed_item(&saved.loaded, overlay, saved.graph_item);
+    for x in ["peak_from", "peak_to", "plotted/peaks/x"] {
+        on_the_x_axis(x, item, group);
+    }
+    for y in ["peak_target", "plotted/peaks/y"] {
+        on_the_y_axis(y, item, group);
+    }
     within(&STACK, &saved.stack, "/stacking")?;
     let (at, curves) = match saved.highlighted {
         None | Some(Highlighted::Average) => return Ok(()),
@@ -142,7 +186,7 @@ fn a_curve_of_a_group(of: &GroupTrace, group: &mut Group) -> Result<(), ProjectE
 
 fn the_curves_of_a_fit(fit: &FitOverlay, group: &mut Group) -> Result<(), ProjectError> {
     one_of(fit.item, |item| FileType::Fit.items().contains(&item))?;
-    let item = fit.item.label();
+    let item = word(fit.item);
     let problem = match (fit.item.applies_kweight(), fit.kweight) {
         (true, None) => format!("is not set, which {item} needs"),
         (false, Some(_)) => format!("is set, which {item} does not have"),
@@ -158,34 +202,37 @@ fn drawn(curves: &[&str], item: GraphItem, group: &mut Group) -> Result<(), Proj
         group.check_length(&format!("curve/{name}"), "curve/x")?;
     }
     group.plot("curve", "curve/x", curves);
-    if let Some(units) = x_units(item)
-        && let Some(Member::Group(curve)) = group.members.get_mut("curve")
-        && let Some(Member::Data(x)) = curve.members.get_mut("x")
-    {
-        let units = Attribute::Text(units.to_owned());
-        x.attributes.insert("units".to_owned(), units);
-    }
+    on_the_x_axis("curve/x", item, group);
     Ok(())
 }
 
-/// `None` where only the file could tell.
-fn x_units(item: GraphItem) -> Option<&'static str> {
-    match item {
+/// Says of the value at `place` that it is one on the x axis of a graph of
+/// `item`, which is one of its file's own if only the file could tell.
+fn on_the_x_axis(place: &str, item: GraphItem, group: &mut Group) {
+    let axis = match item {
         GraphItem::XmuF
         | GraphItem::XmuNorm
         | GraphItem::XmuD1
         | GraphItem::XmuD2
         | GraphItem::BkgE
-        | GraphItem::Raw(_) => Some("eV"),
-        GraphItem::ChiK
-        | GraphItem::DatK
-        | GraphItem::FitK
-        | GraphItem::BkgK
-        | GraphItem::DatQ
-        | GraphItem::FitQ => Some("1/angstrom"),
-        GraphItem::ChiR | GraphItem::DatR | GraphItem::FitR => Some("angstrom"),
-        GraphItem::Result => None,
-    }
+        | GraphItem::Raw(_) => "energy",
+        GraphItem::ChiK | GraphItem::DatK | GraphItem::FitK | GraphItem::BkgK => "k",
+        GraphItem::ChiR | GraphItem::DatR | GraphItem::FitR => "r",
+        GraphItem::DatQ | GraphItem::FitQ => "q",
+        GraphItem::Result => "x",
+    };
+    group.describe(place, "axis", axis);
+    let units = match axis {
+        "energy" => "eV",
+        "k" | "q" => "1/angstrom",
+        "r" => "angstrom",
+        _ => return,
+    };
+    group.describe(place, "units", units);
+}
+
+fn on_the_y_axis(place: &str, item: GraphItem, group: &mut Group) {
+    group.describe(place, "axis", &word(item));
 }
 
 impl Highlighted {
@@ -323,11 +370,12 @@ impl Part for PlotDataWindow {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::PathBuf;
 
     use eframe::egui;
     use eframe::egui_wgpu::RenderState;
-    use feffit::project::{Value, put, take};
+    use feffit::project::{Attribute, Value, put, take};
     use feffit::xasdata::XasGroup;
     use serde_json::json;
 
@@ -586,10 +634,8 @@ mod tests {
         let mut in_k = in_k();
         let picked = CurveOf::Trace("cuk.dat [2]".to_owned());
         in_k.state_mut().window.toggle_highlight(picked);
-        let in_k = (in_k, ["plotted/peaks: one fewer"]);
-        let of_scans = (of_scans(), ["plotted/peaks: one fewer"]);
-        let of_a_graph = (of_a_graph(), ["plotted/files: one fewer"]);
-        for (mut h, shorter) in [in_k, of_scans, of_a_graph] {
+        let of_a_graph = (of_a_graph(), vec!["plotted/files: one fewer"]);
+        for (mut h, shorter) in [(in_k, vec![]), (of_scans(), vec![]), of_a_graph] {
             let taken = damaged(&mut h, |window, _| {
                 for view in View::ALL {
                     window.view = view;
@@ -609,9 +655,9 @@ mod tests {
         let group = window.loaded.groups()[0].of.to_string();
         let text = |text: &str| Value::Text(text.to_owned());
         let two = || Value::Reals(vec![0.5; 2]);
-        let of_a_group = r#"not one of "f", "norm", "f'", "f''", "k.chi", "r.chi""#;
-        let of_a_fit = r#"not one of "k.fit", "r.fit", "q.fit""#;
-        let all: Vec<String> = items().map(|item| format!("{:?}", item.label())).collect();
+        let of_a_group = r#"not one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r""#;
+        let of_a_fit = r#"not one of "model_chi_k", "model_chi_r", "model_chi_q""#;
+        let all: Vec<String> = items().map(|item| format!("{:?}", word(item))).collect();
         let lengths = "has 2 points and curve/x 60";
         for (place, value, problem) in [
             (
@@ -622,12 +668,12 @@ mod tests {
             (
                 "view",
                 text("4D"),
-                r#"is "4D", not one of "2D", "3D lines", "3D surface""#,
+                r#"is "4D", not one of "lines_2d", "lines_3d", "surface_3d""#,
             ),
             (
                 "graph_item",
-                text("K.CHI"),
-                &format!(r#"is "K.CHI", not one of {}"#, all.join(", ")),
+                text("CHI_K"),
+                &format!(r#"is "CHI_K", not one of {}"#, all.join(", ")),
             ),
             ("highlighted/at", Value::Whole(3), "is 3, of 2 curves"),
             ("plotted/kweight", Value::Whole(4), "is 4, outside 0 to 3"),
@@ -648,13 +694,13 @@ mod tests {
             ),
             (
                 "plotted/groups/00002/graph_item",
-                text("k.dat"),
-                &format!(r#"is "k.dat", {of_a_group}"#),
+                text("data_chi_k"),
+                &format!(r#"is "data_chi_k", {of_a_group}"#),
             ),
             (
-                "plotted/peaks/00001/curve",
-                text("gone"),
-                r#"is "gone", the name of no curve"#,
+                "plotted/peaks/curve",
+                Value::Texts(vec!["gone".to_owned(); 4]),
+                r#"has "gone", the name of no curve"#,
             ),
             ("plotted/files/00001/curve/y", two(), lengths),
             ("plotted/groups/00001/curve/y", two(), lengths),
@@ -662,8 +708,8 @@ mod tests {
             ("fit/curve/model", two(), lengths),
             (
                 "fit/graph_item",
-                text("k.chi"),
-                &format!(r#"is "k.chi", {of_a_fit}"#),
+                text("chi_k"),
+                &format!(r#"is "chi_k", {of_a_fit}"#),
             ),
         ] {
             let why = refused(&h.state().window, |part| {
@@ -673,15 +719,18 @@ mod tests {
         }
 
         let why = refused(&h.state().window, |part| {
-            *data(part, "fit/graph_item") = text("r.fit");
+            *data(part, "fit/graph_item") = text("model_chi_r");
         });
         let place = "/project/plot_data/fit/kweight";
-        assert_eq!(why, format!("{place}: is set, which r.fit does not have"));
+        assert_eq!(
+            why,
+            format!("{place}: is set, which model_chi_r does not have")
+        );
         send_fit(&mut h.state_mut().window, GraphItem::FitR, 2, true);
         let why = refused(&h.state().window, |part| {
-            *data(part, "fit/graph_item") = text("k.fit");
+            *data(part, "fit/graph_item") = text("model_chi_k");
         });
-        assert_eq!(why, format!("{place}: is not set, which k.fit needs"));
+        assert_eq!(why, format!("{place}: is not set, which model_chi_k needs"));
     }
 
     fn data<'a>(part: &'a mut Group, place: &str) -> &'a mut Value {
@@ -697,45 +746,55 @@ mod tests {
         }
     }
 
-    /// The words of files that are out.
     #[test]
-    fn a_graph_item_keeps_its_word() {
-        let words = [
-            "f",
-            "norm",
-            "f'",
-            "f''",
-            "k.chi",
-            "r.chi",
-            "k.dat",
-            "r.dat",
-            "q.dat",
-            "k.fit",
-            "r.fit",
-            "q.fit",
-            "e.bkg",
-            "k.bkg",
-            "result",
-            "Transmission",
-            "Fluorescence",
-            "Reference",
-            "I₀",
-            "Iₜ",
-            "I_f",
-            "I_ref",
-            "I_m",
-            "Fluorescence (SDD)",
-            "SDD all ch",
-            "SDD ch01",
-            "SDD ch02",
-            "SDD ch03",
-            "SDD ch04",
-        ];
+    fn a_graph_item_has_a_word_of_its_own() {
+        let words: HashSet<String> = items().map(word).collect();
         assert_eq!(items().count(), words.len());
-        for (item, word) in items().zip(words) {
-            assert_eq!(item.store().unwrap(), word.to_owned().store().unwrap());
-            assert_eq!(GraphItem::read(&item.store().unwrap()).unwrap(), item);
-            assert!(item.file_type().items().contains(&item), "{word}");
+        for item in items() {
+            let stored = item.store().unwrap();
+            assert_eq!(GraphItem::read(&stored).unwrap(), item);
+            let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+            assert!(word(item).chars().all(plain), "{}", word(item));
+            assert!(item.file_type().items().contains(&item), "{}", word(item));
+        }
+    }
+
+    #[test]
+    fn a_value_on_the_graph_says_of_which_axis_it_is() {
+        let of_a_file_s_own: &[_] = &[("peak_from", "x", None), ("peak_target", "result", None)];
+        let in_k: &[_] = &[
+            ("peak_from", "k", Some("1/angstrom")),
+            ("peak_to", "k", Some("1/angstrom")),
+            ("peak_target", "data_chi_k", None),
+            ("plotted/peaks/x", "k", Some("1/angstrom")),
+            ("plotted/peaks/y", "data_chi_k", None),
+            ("plotted/files/00001/curve/x", "k", Some("1/angstrom")),
+        ];
+        let of_scans: &[_] = &[
+            ("peak_from", "energy", Some("eV")),
+            ("peak_target", "mu_transmission", None),
+            ("plotted/peaks/x", "energy", Some("eV")),
+        ];
+        for (mut h, wanted) in [
+            (self::in_k(), in_k),
+            (self::of_scans(), of_scans),
+            (of_a_graph(), of_a_file_s_own),
+        ] {
+            let window = &mut h.state_mut().window;
+            // The picker is on another graph than the curves are of.
+            window.graph_item = GraphItem::ChiR;
+            let part = window.saved().store().unwrap();
+            let part = part.as_group().unwrap();
+            for &(place, axis, units) in wanted {
+                let Some(Member::Data(value)) = part.member(place) else {
+                    panic!("no {place}");
+                };
+                let said = ["axis", "units"].map(|name| match value.attributes.get(name) {
+                    Some(Attribute::Text(text)) => Some(text.as_str()),
+                    _ => None,
+                });
+                assert_eq!(said, [Some(axis), units], "{place}");
+            }
         }
     }
 }

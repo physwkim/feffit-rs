@@ -236,6 +236,14 @@ fn group_traces(groups: &Groups, item: GraphItem) -> Result<(Vec<GroupTrace>, Ve
     Ok((added, without))
 }
 
+/// The [`PlotDataWindow::displayed_item`] of a window with these.
+fn displayed_item(loaded: &Loaded, shown: Option<&FitOverlay>, picker: GraphItem) -> GraphItem {
+    let file = loaded.files().first().map(|t| t.item);
+    let group = || loaded.groups().first().map(|t| t.item);
+    let fit = || shown.map(|fit| fit.item);
+    file.or_else(group).or_else(fit).unwrap_or(picker)
+}
+
 /// Whether "Add loaded groups" can derive `item` from a session group at all.
 fn item_derivable(item: GraphItem) -> bool {
     matches!(
@@ -1389,13 +1397,7 @@ impl PlotDataWindow {
     /// the added groups, then a shown sent fit, then the picker's selector when
     /// nothing at all is displayed.
     fn displayed_item(&self) -> GraphItem {
-        self.loaded
-            .files()
-            .first()
-            .map(|t| t.item)
-            .or_else(|| self.loaded.groups().first().map(|t| t.item))
-            .or_else(|| self.shown_overlay().map(|ov| ov.item))
-            .unwrap_or(self.graph_item)
+        displayed_item(&self.loaded, self.shown_overlay(), self.graph_item)
     }
 
     /// The sent fit, when there is one and "Show Feffit fit" is on.
@@ -2034,7 +2036,7 @@ mod loaded {
     }
 
     record! {
-        struct CaughtPeak: "NXparameters" { label as "curve", x, y }
+        struct CaughtPeak: "NXparameters" in columns { label as "curve", x, y }
     }
 
     /// As every change below keeps it.
@@ -2059,13 +2061,14 @@ mod loaded {
         if let Some(i) = loaded.groups.iter().position(|t| !of.insert(t.of)) {
             return wrong("groups", i, "group", "is that of another curve".to_owned());
         }
-        for (i, peak) in loaded.peaks.iter().enumerate() {
-            if !labels.contains(&peak.label) {
-                let problem = format!("is {:?}, the name of no curve", peak.label);
-                return wrong("peaks", i, "curve", problem);
+        let of_none = |peak: &&CaughtPeak| !labels.contains(&peak.label);
+        match loaded.peaks.iter().find(of_none) {
+            Some(peak) => {
+                let problem = format!("has {:?}, the name of no curve", peak.label);
+                Err(ProjectError::at("/peaks/curve", problem))
             }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     impl Default for Loaded {
