@@ -732,10 +732,53 @@ impl XafsViewApp {
         }
     }
 
+    /// Bring what has ended into the session: the results of the job and the runs
+    /// of FEFF. Once per frame, also of a window that is hidden.
+    fn apply_ended(&mut self, ctx: &egui::Context) {
+        if self.project_file.closing() {
+            return;
+        }
+        match self.jobs.poll() {
+            Some(crate::jobs::Polled::Apply(apply)) => apply(self),
+            Some(crate::jobs::Polled::Failed(_)) if self.project_file.reading() => {
+                let died = "the reading stopped unexpectedly".to_owned();
+                self.end_opening(Err(died), ctx);
+            }
+            Some(crate::jobs::Polled::Failed(label)) => {
+                let msg = format!("{label}: the background job died unexpectedly — results lost.");
+                // The single job slot means a parked MCP reply belongs to this
+                // job — answer it so the client is not left hanging. Same for
+                // the In-situ rebuild armed on a reduction job: disarm it.
+                if let Some(call) = self.mcp_job_reply.take() {
+                    self.answer(call, Err(msg.clone()));
+                }
+                self.insitu_rebuild_after_reduce = false;
+                self.status.error(msg);
+            }
+            None => {}
+        }
+        // The Feff tab itself looks for the end of a run only while it is shown.
+        if (self.feff_tab.running() || self.mcp_feff_reply.is_some())
+            && let Some(result) = self.feff_tab.mcp_poll()
+            && let Some(call) = self.mcp_feff_reply.take()
+        {
+            self.answer(call, result);
+        }
+        self.poll_left_runs(ctx);
+        // The progress is seen, and the end noticed, without any input.
+        if self.jobs.busy() || self.feff_tab.running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// Handle one MCP tool request against the live state — through the same
     /// methods the GUI buttons call, so an agent and a user produce identical
     /// sessions (including the written output files).
     fn handle_mcp_request(&mut self, req: mcp::McpRequest, ctx: &egui::Context) {
+        if self.project_file.closing() {
+            // Dropped, it is answered so.
+            return;
+        }
         self.end_edits();
         self.follow_current();
         let mut shown = self.shown();
@@ -6104,8 +6147,8 @@ impl eframe::App for XafsViewApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_ended(ctx);
         self.poll_saves(ctx);
-        self.poll_left_runs(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.before_closing(ctx);
         }
@@ -6116,55 +6159,18 @@ impl eframe::App for XafsViewApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Apply a finished background job's results first, so this frame draws
-        // the post-job state (the Apply closure runs on this thread — the only
-        // place shared state is mutated).
-        match self.jobs.poll() {
-            Some(crate::jobs::Polled::Apply(apply)) => apply(self),
-            Some(crate::jobs::Polled::Failed(_)) if self.project_file.reading() => {
-                let died = "the reading stopped unexpectedly".to_owned();
-                self.end_opening(Err(died), ui.ctx());
-            }
-            Some(crate::jobs::Polled::Failed(label)) => {
-                let msg = format!("{label}: the background job died unexpectedly — results lost.");
-                // The single job slot means a parked MCP reply belongs to this
-                // job — answer it so the client is not left hanging. Same for
-                // the In-situ rebuild armed on a reduction job: disarm it.
-                if let Some(call) = self.mcp_job_reply.take() {
-                    self.answer(call, Err(msg.clone()));
-                }
-                self.insitu_rebuild_after_reduce = false;
-                self.status.error(msg);
-            }
-            None => {}
-        }
-        // While a job runs, keep repainting so its progress ticks show without
-        // waiting for user input.
-        if self.jobs.busy() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
-
-        // Handle MCP tool requests after the job poll, so a just-finished job
-        // is applied before a new request checks the job slot.
+        // After `logic` has applied the job that ended, so that a new request
+        // finds its slot free.
         self.poll_mcp(ui.ctx());
+        // Nothing changes a session that is left.
+        if self.project_file.closing() {
+            return;
+        }
         self.run_watcher(ui.ctx());
         // What ends an edit without its tab being drawn: another tab, group or
         // window. Before the fields follow the group that is current now.
         self.end_finished_edit(ui.ctx());
         self.follow_current();
-        // A parked run_feff reply: the Feff tab drains its own worker only
-        // while it is shown, so drain it here until the run reports.
-        if self.mcp_feff_reply.is_some() {
-            if let Some(result) = self.feff_tab.mcp_poll() {
-                if let Some(call) = self.mcp_feff_reply.take() {
-                    self.answer(call, result);
-                }
-            } else {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-            }
-        }
 
         egui::Panel::top("menubar").show(ui, |ui| {
             self.menu_bar(ui);
@@ -6275,7 +6281,6 @@ impl eframe::App for XafsViewApp {
 
         // The About window (Help menu).
         self.about_window(ui.ctx());
-        self.unsaved_question(ui.ctx());
 
         // The Edit-μ(E) window floats above the panels and is driven from the
         // Autobk tab button / Tools menu. Seed its energy widgets for the
@@ -6440,6 +6445,8 @@ impl eframe::App for XafsViewApp {
             let run = self.feff_tab.last_run();
             self.plot_sites.show(ui.ctx(), rs, &self.feff_inp, run);
         }
+
+        self.unsaved_question(ui.ctx());
     }
 }
 

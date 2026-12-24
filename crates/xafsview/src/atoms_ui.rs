@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -659,6 +659,14 @@ pub struct RunSummary {
 }
 
 impl RunSummary {
+    #[cfg(test)]
+    pub fn of_no_paths(workdir: PathBuf) -> Self {
+        Self {
+            workdir,
+            dat_names: Vec::new(),
+        }
+    }
+
     /// Full paths to the `feffNNNN.dat` files the run made.
     fn path_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.dat_names
@@ -862,11 +870,8 @@ impl FeffTab {
 
     /// A run that ends as the test says.
     #[cfg(test)]
-    pub fn run_by_hand(&mut self) -> std::sync::mpsc::Sender<Result<RunSummary, FailedRun>> {
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        self.running = true;
-        tx
+    pub fn run_by_hand(&mut self) -> Sender<Result<RunSummary, FailedRun>> {
+        self.begin()
     }
 
     /// MCP `run_feff`: the backend selector, then Run FEFF — refused like the
@@ -943,7 +948,7 @@ impl FeffTab {
             .unwrap_or_else(|| std::env::temp_dir().join("xafsview_feff"));
         let runner = self.backend.runner();
         let text = feff_inp.to_owned();
-        let (tx, rx) = channel();
+        let tx = self.begin();
         std::thread::spawn(move || {
             let run = |workdir: &Path| match runner {
                 Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, workdir),
@@ -965,8 +970,15 @@ impl FeffTab {
             });
             let _ = tx.send(result);
         });
+    }
+
+    /// Have a run under way, whose outcome goes where this returns.
+    fn begin(&mut self) -> Sender<Result<RunSummary, FailedRun>> {
+        crate::jobs::count_run();
+        let (tx, rx) = channel();
         self.rx = Some(rx);
         self.running = true;
+        tx
     }
 }
 

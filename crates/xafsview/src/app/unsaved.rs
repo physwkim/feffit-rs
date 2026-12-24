@@ -9,13 +9,47 @@ use feffit::project::{Attribute, Attributes, Data, Group, Member, Value};
 
 use super::XafsViewApp;
 use super::project::Saved;
+use crate::jobs::runs_started;
 
-/// Work of a session that is in no file.
-pub(super) struct Unsaved {
-    /// All there is of it, in the words of the screen.
+/// What is lost where the session ends as it is.
+pub(super) struct Lost {
+    /// The work that is in no file, in the words of the screen.
     pub(super) work: Vec<String>,
+    /// What has yet to bring a result, which nobody would get.
+    under_way: Vec<String>,
     /// The session's [`digest`], by which it is known again.
     pub(super) digest: u64,
+}
+
+/// What may be lost, by the word of the one whose action ends the session, and
+/// for that action alone.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LetGo {
+    /// The [`digest`] of the session without its work under way.
+    pub(super) work: Option<u64>,
+    /// What was under way when so many runs had been started.
+    runs: Option<u64>,
+}
+
+impl LetGo {
+    pub(super) fn all_of(lost: &Lost) -> LetGo {
+        let mut all = LetGo {
+            work: Some(lost.digest),
+            runs: None,
+        };
+        all.add_runs();
+        all
+    }
+
+    /// Let go of all that is under way now.
+    pub(super) fn add_runs(&mut self) {
+        self.runs = Some(runs_started());
+    }
+
+    pub(super) fn covers(&self, lost: &Lost) -> bool {
+        (lost.work.is_empty() || self.work == Some(lost.digest))
+            && (lost.under_way.is_empty() || self.runs == Some(runs_started()))
+    }
 }
 
 /// What tells the content of one project file from that of another.
@@ -77,47 +111,86 @@ pub(super) fn digest(root: &Group) -> u64 {
     hasher.finish()
 }
 
+/// What the user is asked before the session ends.
+pub(super) struct Question {
+    pub(super) lost: Lost,
+    /// The file that a client saved all of it to while the user was asked.
+    pub(super) saved_in: Option<String>,
+}
+
 pub(super) enum Answer {
     Save,
-    DoNotSave,
+    /// Lose what is lost.
+    GoOn,
     Cancel,
 }
 
-impl Unsaved {
-    /// Ask what is to become of it before `what_comes`; `file` is the one the
-    /// session has.
+impl From<Lost> for Question {
+    fn from(lost: Lost) -> Question {
+        Question {
+            lost,
+            saved_in: None,
+        }
+    }
+}
+
+impl Question {
+    /// Ask it before what the button `go_on` does, which `what_comes` says;
+    /// `file` is the one the session has, and `under_way` what is so now.
     pub(super) fn ask(
         &self,
         ctx: &egui::Context,
-        what_comes: &str,
+        (go_on, what_comes): (&str, &str),
         file: Option<&str>,
+        under_way: &[String],
     ) -> Option<Answer> {
+        let work = &self.lost.work;
         let mut answer = None;
         let asked = egui::Modal::new(egui::Id::unique("unsaved_work")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading("Save the session first?");
+            if work.is_empty() {
+                ui.heading(format!("{go_on} now?"));
+            } else {
+                ui.heading("Save the session first?");
+            }
             ui.label(what_comes);
-            ui.label(match file {
-                Some(file) => format!("The session is not as it was saved to {file}. It holds:"),
-                None => "The session is in no project file. It holds:".to_owned(),
-            });
-            egui::ScrollArea::vertical()
-                .max_height(200.0)
-                .show(ui, |ui| {
-                    for work in &self.work {
-                        ui.weak(work);
+            if let Some(file) = &self.saved_in {
+                ui.label(format!("Saved in {file} meanwhile."));
+            }
+            if !work.is_empty() {
+                ui.label(match file {
+                    Some(file) => {
+                        format!("The session is not as it was saved to {file}. It holds:")
                     }
+                    None => "The session is in no project file. It holds:".to_owned(),
                 });
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for work in work {
+                            ui.weak(work);
+                        }
+                    });
+            }
+            if !under_way.is_empty() {
+                let whose = match under_way.len() {
+                    1 => "its result",
+                    _ => "their results",
+                };
+                let runs = under_way.join(", ");
+                ui.label(format!("Still running, {whose} will be lost: {runs}."));
+            }
             ui.separator();
             ui.horizontal(|ui| {
-                for (name, means) in [
-                    ("Save", Answer::Save),
-                    ("Don't save", Answer::DoNotSave),
-                    ("Cancel", Answer::Cancel),
-                ] {
-                    if ui.button(name).clicked() {
-                        answer = Some(means);
-                    }
+                if !work.is_empty() && ui.button("Save").clicked() {
+                    answer = Some(Answer::Save);
+                }
+                let go_on = if work.is_empty() { go_on } else { "Don't save" };
+                if ui.button(go_on).clicked() {
+                    answer = Some(Answer::GoOn);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(Answer::Cancel);
                 }
             });
         });
@@ -143,15 +216,33 @@ impl XafsViewApp {
         }
     }
 
-    /// The work there is, unless the file of the session has it or it is as it
-    /// was when its user `let_go` of it.
-    pub(super) fn unsaved(&mut self, let_go: Option<u64>) -> Option<Unsaved> {
-        let work = self.work();
-        if work.is_empty() {
-            return None;
-        }
+    /// What is lost where the session ends, and the program with it if it
+    /// `closes`. That is nothing where the user keeps no project files and the
+    /// session has none.
+    pub(super) fn lost(&mut self, closes: bool) -> Lost {
         let (digest, whole) = self.state();
         let kept = whole && self.project_file.kept() == Some(digest);
-        (!kept && let_go != Some(digest)).then_some(Unsaved { work, digest })
+        let asks = self.saving.keeps_project() || self.project_file.target().is_some();
+        let mut lost = Lost {
+            work: Vec::new(),
+            under_way: Vec::new(),
+            digest,
+        };
+        if asks && !kept {
+            lost.work = self.work();
+        }
+        if asks && closes {
+            lost.under_way = self.under_way();
+        }
+        lost
+    }
+
+    /// What ends with the program and has yet to bring its result.
+    pub(super) fn under_way(&self) -> Vec<String> {
+        let job = self.jobs.status().map(|(label, ..)| label.to_owned());
+        let feff = self.feff_tab.running().then(|| "FEFF".to_owned());
+        let left = self.left_runs.iter();
+        let left = left.map(|_| "FEFF of an earlier session".to_owned());
+        job.into_iter().chain(feff).chain(left).collect()
     }
 }

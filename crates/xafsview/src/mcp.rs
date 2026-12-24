@@ -1494,9 +1494,7 @@ impl XafsMcp {
     /// Send a request to the egui thread and wake its event loop — without the
     /// repaint an idle app would not poll the channel until the next input.
     fn send(&self, req: McpRequest) -> Result<(), ErrorData> {
-        self.tx
-            .send(req)
-            .map_err(|_| ErrorData::internal_error("the XAFSView app is shutting down", None))?;
+        self.tx.send(req).map_err(|_| closing())?;
         self.egui_ctx.request_repaint();
         Ok(())
     }
@@ -1512,12 +1510,15 @@ impl XafsMcp {
         match rx.await {
             Ok(Ok(msg)) => Ok(CallToolResult::success(vec![ContentBlock::text(msg)])),
             Ok(Err(e)) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-            Err(_) => Err(ErrorData::internal_error(
-                "the XAFSView app dropped the request",
-                None,
-            )),
+            Err(_) => Err(closing()),
         }
     }
+}
+
+/// What a request nobody answers is told: the app answers every one but those
+/// that come once it is to end.
+fn closing() -> ErrorData {
+    ErrorData::internal_error("the program is closing", None)
 }
 
 #[tool_router(vis = "pub(crate)")]
@@ -2037,10 +2038,7 @@ impl XafsMcp {
                 )]))
             }
             Ok(Err(e)) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-            Err(_) => Err(ErrorData::internal_error(
-                "the XAFSView app dropped the request",
-                None,
-            )),
+            Err(_) => Err(closing()),
         }
     }
 

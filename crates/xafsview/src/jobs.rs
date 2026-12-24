@@ -13,7 +13,23 @@
 //! through `poll`, which clears the slot and reports the outcome as a
 //! [`Polled`]. A stuck "busy" state cannot outlive its worker.
 
+use std::cell::Cell;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+thread_local! {
+    static RUNS_STARTED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many runs the window's thread has started, jobs and those of FEFF. As
+/// long as it stays the same, what is under way is what was.
+pub fn runs_started() -> u64 {
+    RUNS_STARTED.get()
+}
+
+/// Count a run that starts.
+pub fn count_run() {
+    RUNS_STARTED.set(RUNS_STARTED.get() + 1);
+}
 
 /// What a finished worker hands back: a closure the main thread runs against
 /// the app to apply the results (mutate the session, write files, log).
@@ -90,6 +106,7 @@ impl<T: 'static> JobRunner<T> {
         if self.job.is_some() {
             return false;
         }
+        count_run();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let handle = JobHandle { tx };

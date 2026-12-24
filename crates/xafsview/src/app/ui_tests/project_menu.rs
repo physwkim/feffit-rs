@@ -55,6 +55,14 @@ impl User {
         session.add_group(session.groups[0].clone());
     }
 
+    /// A new program, whose session comes from a file of the folder.
+    fn start_again(&mut self, name: &str) {
+        self.h = harness();
+        self.closed = false;
+        self.open(name);
+        self.wait();
+    }
+
     fn click(&mut self, entry: &str) {
         for label in ["File", entry] {
             self.h.get_by_label(label).click();
@@ -113,6 +121,17 @@ impl User {
     fn under_way(&self) -> bool {
         let app = self.h.state();
         app.jobs.busy() || app.project_file.saving().is_some()
+    }
+
+    /// Wait for the saves alone.
+    fn saves(&mut self) {
+        let started = Instant::now();
+        while self.h.state().project_file.saving().is_some() {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+            self.step();
+        }
+        self.step();
     }
 
     fn wait(&mut self) {
@@ -480,8 +499,8 @@ fn the_window_closes_once_every_save_is_written() {
     user.wait();
     assert_eq!(user.files(), ["a.h5", "b.h5"]);
     assert!(user.closed && !user.close());
-    user.closed = false;
 
+    user.start_again("b.h5");
     let word = User::hold();
     user.save();
     assert!(user.close());
@@ -516,6 +535,25 @@ fn batch(user: &mut User) -> Sender<()> {
     });
     assert!(started);
     word
+}
+
+/// A job that has ended, its results not yet in the session.
+fn ended_batch(user: &mut User) {
+    thread_local! {
+        static ALIVE: std::cell::RefCell<Option<Sender<()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let (alive, ended) = channel::<()>();
+    let started = user.h.state_mut().jobs.start("Batch", 1, move |_| {
+        ALIVE.set(Some(alive));
+        Box::new(|app: &mut XafsViewApp| {
+            let group = app.session.groups[0].clone();
+            app.session.add_group(group);
+        })
+    });
+    assert!(started);
+    // Its thread ends once it has handed them over.
+    assert!(ended.recv().is_err());
 }
 
 #[test]
@@ -885,6 +923,7 @@ fn the_groups_of_a_project_are_added_to_those_there_are() {
 }
 
 const ASKED: &str = "Save the session first?";
+const RUNNING: &str = "Still running, its result will be lost: Batch.";
 
 impl User {
     /// The question's window, without its buttons.
@@ -892,7 +931,9 @@ impl User {
         // It is seen, and where it stays, from its third frame on.
         self.step();
         self.step();
-        let Some(heading) = self.h.query_by_label(ASKED) else {
+        let headings = [ASKED, "Close now?", "Open now?"];
+        let mut asked = headings.iter().filter_map(|h| self.h.query_by_label(h));
+        let Some(heading) = asked.next() else {
             return Vec::new();
         };
         let of_window = heading.parent().unwrap();
@@ -979,18 +1020,26 @@ fn nothing_is_asked_where_nothing_would_be_lost() {
     // Settings are no work.
     user.h.state_mut().remove_group(0);
     user.h.state_mut().show_all_groups = true;
-    assert!(!user.close());
-    user.open("other.h5");
-    assert_eq!(user.told(), "other.h5: opened 1 group(s).");
-    assert!(!user.close());
-    user.open("other.h5");
-    assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    for _ in 0..2 {
+        user.open("other.h5");
+        assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    }
     user.add();
     user.save_as("own.h5");
     user.wait();
-    assert!(!user.close());
     user.open("other.h5");
     assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    assert!(!user.close());
+
+    user.start_again("own.h5");
+    user.add();
+    user.save();
+    user.wait();
+    assert!(!user.close());
+
+    user.h = harness();
+    user.h.state_mut().show_all_groups = true;
+    assert!(!user.close());
     user.gone();
 }
 
@@ -1069,21 +1118,36 @@ fn what_is_done_while_a_project_is_read_is_asked_about() {
     word.send(()).unwrap();
     user.wait();
     assert_eq!(user.question()[1], "a.h5 takes its place.");
-    // Nor is what comes after "Don't save".
-    let word = User::hold();
+    // So is what a client does before the answer.
+    user.add();
     user.answer("Don't save");
+    assert_eq!(user.question()[3], "3 groups");
+    // It is not read once more.
+    std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    user.answer("Don't save");
+    assert_eq!(user.line(), "a.h5: opened 1 group(s).");
+    assert_eq!((user.groups(), user.under_way()), (1, false));
+
+    // But it is where a save may have changed it.
+    user.save();
+    user.wait();
+    let word = User::hold();
+    user.open("a.h5");
     user.add();
     word.send(()).unwrap();
     user.wait();
-    assert_eq!(user.question()[3], "3 groups");
-    user.answer("Don't save");
-    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
-    assert_eq!(user.groups(), 1);
+    user.answer("Save");
+    assert_eq!(user.told(), "a.h5: opened 2 group(s).");
 
     // Of a reading that ends with the window, nothing is asked.
     let _never_read = User::hold();
     user.open("a.h5");
     assert!(!user.close());
+    assert_eq!(user.line(), "a.h5: not opened; the window closes.");
+
+    user.start_again("a.h5");
+    let _never_read = User::hold();
+    user.open("a.h5");
     user.add();
     assert!(user.close());
     assert_eq!(user.line(), "a.h5: not opened; the window closes.");
@@ -1093,22 +1157,65 @@ fn what_is_done_while_a_project_is_read_is_asked_about() {
 }
 
 #[test]
-fn work_let_go_of_is_asked_about_once() {
-    let mut user = User::new("asktwice");
+fn an_answer_is_to_what_was_asked_alone() {
+    let mut user = User::new("askonce");
     user.copy("a.h5");
     user.copy("b.h5");
     user.add();
-    let _never_read = User::hold();
-    user.open("a.h5");
+    let mut never_read = Vec::new();
+    for (name, asked) in [("a.h5", true), ("a.h5", false), ("b.h5", true)] {
+        never_read.push(User::hold());
+        user.open(name);
+        assert_eq!(!user.question().is_empty(), asked, "{name}");
+        if asked {
+            user.answer("Don't save");
+        }
+        assert!(user.under_way());
+    }
+    assert!(user.close());
+    assert_eq!(user.question()[1], "The window closes.");
     user.answer("Don't save");
-    user.open("b.h5");
-    assert_eq!(user.told(), "b.h5: opened 1 group(s).");
+    assert!(user.closed);
+    user.gone();
+}
 
-    user.add();
+/// What a client says may be lost is not what the user says.
+#[test]
+fn what_a_client_drops_is_asked_about_before_the_user_ends_the_session() {
+    let mut user = User::new("askwhose");
+    user.save_as("a.h5");
+    user.wait();
+    user.copy("b.h5");
+    // The user reads, a client wants the same file and drops what was done since.
     let _never_read = User::hold();
     user.open("a.h5");
-    user.answer("Don't save");
-    assert!(user.under_way() && !user.close());
+    user.add();
+    let word = User::hold();
+    let answer = user.call_open_dropping("a.h5");
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question()[1], "a.h5 takes its place.");
+    assert!(!answer.is_there());
+    user.answer("Cancel");
+    let cancelled = "a.h5: not opened; it was cancelled.";
+    assert_eq!(answer.text(), Err(cancelled.to_owned()));
+
+    for name in ["a.h5", "b.h5"] {
+        let _never_read = User::hold();
+        let answer = user.call_open_dropping("a.h5");
+        assert!(user.under_way());
+        user.open(name);
+        assert_eq!(user.question()[1], format!("{name} takes its place."));
+        user.answer("Cancel");
+        assert!(answer.text().is_err());
+    }
+
+    let _never_read = User::hold();
+    let answer = user.call_open_dropping("a.h5");
+    assert!(user.under_way() && user.close());
+    assert_eq!(user.question()[1], "The window closes.");
+    assert!(answer.text().is_err() && !user.closed);
+    assert_eq!(user.groups(), 2);
     user.gone();
 }
 
@@ -1180,36 +1287,347 @@ fn the_tool_project_drops_work_in_no_file_only_when_told_to() {
 }
 
 #[test]
-fn a_question_gives_way_to_what_answers_it() {
-    let mut user = User::new("askgone");
+fn a_question_is_answered_by_the_user_alone() {
+    let mut user = User::new("askalone");
     user.h.state_mut().show_all_groups = false;
     user.copy("a.h5");
     user.add();
+    let saves = |user: &mut User, heading: &str| {
+        assert_eq!(user.question()[0], ASKED);
+        let refused = "a.h5: not opened: the user is being asked about unsaved work.";
+        let opened = user.call_open_dropping("a.h5");
+        assert_eq!(opened.text(), Err(refused.to_owned()));
+        let word = User::hold();
+        let answer = user.call_save("b.h5");
+        assert_eq!(user.question()[0], ASKED);
+        word.send(()).unwrap();
+        user.wait();
+        let count = user.groups();
+        let saved = format!("Saved {count} group(s) to b.h5.");
+        assert_eq!(answer.text().unwrap(), saved);
+        let question = user.question();
+        assert_eq!(
+            [&question[0], &question[2]],
+            [heading, "Saved in b.h5 meanwhile."]
+        );
+        assert_eq!((question.len(), user.under_way()), (3, false));
+    };
     user.open("a.h5");
-    assert_eq!(user.question()[3], "2 groups");
-    let answer = user.call_save("b.h5");
-    user.wait();
-    assert_eq!(answer.text().unwrap(), "Saved 2 group(s) to b.h5.");
-    assert!(user.question().is_empty());
-    assert_eq!(user.line(), "a.h5: opened 1 group(s).");
-
-    user.add();
-    user.open("a.h5");
-    let answer = user.call_open_dropping("b.h5");
-    let instead = "a.h5: not opened; b.h5 is opened instead.";
-    assert_eq!(user.line(), instead);
-    user.wait();
-    assert!(user.question().is_empty());
-    assert_eq!(answer.text().unwrap(), "b.h5: opened 2 group(s).");
+    saves(&mut user, "Open now?");
+    user.answer("Open");
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
 
     user.add();
     assert!(user.close());
-    let answer = user.call_open_dropping("a.h5");
-    let stays = "The window stays open; a.h5 is opened instead.";
-    assert_eq!(user.line(), stays);
-    user.wait();
+    saves(&mut user, "Close now?");
+    user.answer("Cancel");
     assert!(user.question().is_empty() && !user.closed);
-    assert_eq!(answer.text().unwrap(), "a.h5: opened 1 group(s).");
+
+    user.add();
+    assert!(user.close());
+    saves(&mut user, "Close now?");
+    // What came after that save is in no file.
+    user.add();
+    user.answer("Close");
+    assert_eq!(user.question()[3], "4 groups");
+    // One that fails is no reason to stop asking.
+    drop(User::hold());
+    let answer = user.call_save("b.h5");
+    user.wait();
+    let died = "b.h5: not saved: the writing stopped unexpectedly.";
+    assert_eq!(answer.text(), Err(died.to_owned()));
+    assert_eq!(user.question()[3], "4 groups");
+    let word = User::hold();
+    let answer = user.call_save("b.h5");
+    // The answer waits for the save.
+    user.answer("Don't save");
+    assert!(user.question().is_empty() && !user.closed);
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "Saved 4 group(s) to b.h5.");
+    assert!(user.closed);
+    user.gone();
+}
+
+/// For each state of a batch, and a session that is in a file and one that is
+/// not.
+fn with_batches(test: &str, case: impl Fn(&mut User, &str, bool)) {
+    for batch_is in ["under way", "ended", "none"] {
+        for saved in [true, false] {
+            let mut user = User::new(test);
+            user.h.state_mut().show_all_groups = false;
+            user.copy("b.h5");
+            if saved {
+                user.save_as("a.h5");
+                user.wait();
+            }
+            let _word = match batch_is {
+                "under way" => Some(batch(&mut user)),
+                "ended" => {
+                    ended_batch(&mut user);
+                    None
+                }
+                _ => None,
+            };
+            println!("batch {batch_is}, saved {saved}");
+            case(&mut user, batch_is, saved);
+            user.gone();
+        }
+    }
+}
+
+#[test]
+fn a_batch_is_asked_about_before_the_window_closes() {
+    let in_file = "The session is not as it was saved to a.h5. It holds:";
+    let in_none = "The session is in no project file. It holds:";
+    with_batches("askbatchclose", |user, batch_is, saved| {
+        let held = if saved { in_file } else { in_none };
+        let question = match (batch_is, saved) {
+            ("under way", true) => vec!["Close now?", "The window closes.", RUNNING],
+            ("under way", false) => {
+                vec![ASKED, "The window closes.", held, "1 group", RUNNING]
+            }
+            ("ended", _) => vec![ASKED, "The window closes.", held, "2 groups"],
+            (_, true) => vec![],
+            (_, false) => vec![ASKED, "The window closes.", held, "1 group"],
+        };
+        assert_eq!(user.close(), !question.is_empty());
+        if !question.is_empty() {
+            assert_eq!(user.question(), question);
+            let go_on = if question[0] == ASKED {
+                "Don't save"
+            } else {
+                "Close"
+            };
+            user.answer(go_on);
+        }
+        assert!(user.closed && !user.close());
+    });
+}
+
+#[test]
+fn a_batch_is_not_lost_to_a_project_the_user_opens() {
+    with_batches("askbatchopen", |user, batch_is, saved| {
+        user.open("b.h5");
+        let question = user.question();
+        match (batch_is, saved) {
+            ("under way", _) => {
+                assert_eq!(user.line(), format!("b.h5: not opened: {JOB_BUSY}"));
+                assert!(question.is_empty());
+            }
+            ("ended", _) => assert_eq!(question[3], "2 groups"),
+            (_, true) => assert_eq!(user.told(), "b.h5: opened 1 group(s)."),
+            (_, false) => assert_eq!(question[3], "1 group"),
+        }
+    });
+}
+
+#[test]
+fn a_batch_is_not_lost_to_a_project_a_client_opens() {
+    with_batches("askbatchcall", |user, batch_is, saved| {
+        let answer = user.call_open("b.h5");
+        if batch_is == "none" && saved {
+            user.wait();
+            assert_eq!(answer.text().unwrap(), "b.h5: opened 1 group(s).");
+            return;
+        }
+        let refused = answer.text().unwrap_err();
+        let why = match batch_is {
+            "under way" => JOB_BUSY,
+            "ended" => "the session has unsaved work: 2 groups. ",
+            _ => "the session has unsaved work: 1 group. ",
+        };
+        assert!(refused.contains(why), "{refused}");
+        assert!(user.question().is_empty());
+    });
+}
+
+#[test]
+fn a_batch_under_way_is_lost_to_the_answer_alone() {
+    let mut user = User::new("askbatch");
+    user.save_as("a.h5");
+    user.wait();
+    let word = batch(&mut user);
+    assert!(user.close());
+    user.answer("Cancel");
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!((user.groups(), user.closed), (2, false));
+
+    // The one that ends before the answer has brought what the user has not seen.
+    let word = batch(&mut user);
+    user.save();
+    user.saves();
+    assert!(user.close());
+    assert_eq!(
+        user.question(),
+        ["Close now?", "The window closes.", RUNNING]
+    );
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question(), ["Close now?", "The window closes."]);
+    user.answer("Close");
+    assert_eq!(user.question()[3], "3 groups");
+
+    // Nor does the save have what comes while it is written.
+    for (ends, closes) in [(true, false), (false, true)] {
+        let word = batch(&mut user);
+        user.close();
+        assert_eq!(user.question().last().unwrap(), RUNNING);
+        let written = User::hold();
+        user.answer("Save");
+        if ends {
+            word.send(()).unwrap();
+            while user.h.state().jobs.busy() {
+                user.step();
+            }
+        }
+        written.send(()).unwrap();
+        user.saves();
+        assert_eq!(user.closed, closes);
+        assert_eq!(user.question().is_empty(), closes);
+    }
+    assert_eq!((user.groups(), user.groups_in("a.h5")), (4, 4));
+
+    // What starts after the answer is not what the user was asked about.
+    user.start_again("a.h5");
+    user.add();
+    user.close();
+    let written = User::hold();
+    user.answer("Save");
+    let _word = batch(&mut user);
+    written.send(()).unwrap();
+    user.saves();
+    assert!(!user.closed);
+    let asked = ["Close now?", "The window closes.", RUNNING];
+    assert_eq!(user.question(), asked);
+    // It was saved before, and not by this.
+    drop(User::hold());
+    user.call_save("b.h5");
+    user.saves();
+    assert_eq!(user.question(), asked);
+    user.gone();
+}
+
+#[test]
+fn a_run_of_feff_is_asked_about_before_the_window_closes() {
+    let mut user = User::new("askfeff");
+    user.save_as("a.h5");
+    user.wait();
+    let left = user.h.state_mut().feff_tab.run_by_hand();
+    assert!(user.close());
+    let running = "Still running, its result will be lost: FEFF.";
+    assert_eq!(
+        user.question(),
+        ["Close now?", "The window closes.", running]
+    );
+    user.answer("Cancel");
+    // A project takes the session's place, not the run's.
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    let run = user.h.state_mut().feff_tab.run_by_hand();
+    assert!(user.close());
+    let running = "Still running, their results will be lost: FEFF, FEFF of an earlier session.";
+    assert_eq!(user.question()[2], running);
+    user.answer("Cancel");
+
+    drop(left);
+    let ran = crate::atoms_ui::RunSummary::of_no_paths(user.dir.clone());
+    run.send(Ok(ran)).unwrap();
+    assert!(user.close());
+    let changed = "The session is not as it was saved to a.h5. It holds:";
+    assert_eq!(user.question()[2..], [changed, "1 group", "the FEFF run"]);
+    // One that starts after the answer is not what the user was asked about.
+    let written = User::hold();
+    user.answer("Save");
+    let _run = user.h.state_mut().feff_tab.run_by_hand();
+    written.send(()).unwrap();
+    user.saves();
+    assert!(!user.closed);
+    let running = "Still running, its result will be lost: FEFF.";
+    assert_eq!(user.question()[2..], [running]);
+    user.answer("Close");
+    assert!(user.closed);
+    user.gone();
+}
+
+#[test]
+fn nothing_changes_the_session_once_the_window_is_to_close() {
+    let mut user = User::new("askclosing");
+    let client = crate::mcp::TestClient::new(user.h.ctx.clone());
+    user.save_as("a.h5");
+    user.wait();
+    let word = batch(&mut user);
+    let (reply, mut of_batch) = tokio::sync::oneshot::channel();
+    let app = user.h.state_mut();
+    app.mcp_job_reply = Some(McpCall {
+        reply,
+        shown: app.shown(),
+    });
+    assert!(user.close());
+    user.answer("Close");
+    assert!(user.closed);
+    let left = tokio::sync::oneshot::error::TryRecvError::Closed;
+    assert_eq!(of_batch.try_recv(), Err(left));
+
+    word.send(()).unwrap();
+    let ctx = user.h.ctx.clone();
+    for (tool, args) in [
+        ("edit_mu", json!({"action": "trim", "lo": 8900, "hi": 9700})),
+        (
+            "project",
+            json!({"action": "open", "path": user.dir.join("a.h5")}),
+        ),
+        ("screenshot", json!({})),
+    ] {
+        let told = client.call(tool, &args, |request| {
+            if let Some(request) = request {
+                user.h.state_mut().handle_mcp_request(request, &ctx);
+            }
+            user.h.step();
+        });
+        let told = told.unwrap_err();
+        assert!(told.contains("the program is closing"), "{tool}: {told}");
+    }
+    let app = user.h.state();
+    assert_eq!((app.session.groups.len(), app.jobs.busy()), (1, true));
+    assert!(user.h.query_by_label("File").is_none());
+    assert_eq!(user.line(), "Saved 1 group(s) to a.h5.");
+    assert!(!user.close());
+    user.gone();
+}
+
+/// Of a hidden window, this is all that runs.
+#[test]
+fn a_batch_that_ends_behind_a_hidden_window_is_in_the_session() {
+    let mut user = User::new("askhidden");
+    ended_batch(&mut user);
+    let ctx = user.h.ctx.clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    user.h.state_mut().logic(&ctx, &mut frame);
+    assert_eq!((user.groups(), user.under_way()), (2, false));
+    user.gone();
+}
+
+#[test]
+fn a_session_kept_in_text_files_is_asked_about_only_where_it_has_a_project() {
+    let mut user = User::new("asktext");
+    user.copy("a.h5");
+    user.h.state_mut().saving = Saving::Text;
+    user.add();
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    user.add();
+    let _word = batch(&mut user);
+    assert!(user.close());
+    let changed = "The session is not as it was saved to a.h5. It holds:";
+    assert_eq!(user.question()[2..], [changed, "2 groups", RUNNING]);
+
+    user.h = harness();
+    load(&mut user.h, &[user.dir.join("cu.dat")]);
+    user.h.state_mut().saving = Saving::Text;
+    let _word = batch(&mut user);
+    assert!(!user.close());
     user.gone();
 }
 
