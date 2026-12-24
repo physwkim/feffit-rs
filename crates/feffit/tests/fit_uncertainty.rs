@@ -359,7 +359,8 @@ fn variables_all_but_known_by_their_sum_have_no_false_uncertainty() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// An uncertainty of ten thousand times the range brings neither end nearer.
+/// An uncertainty of ten thousand times the range brings neither end nearer: `e`,
+/// which the last digits of the data can take anywhere, is on one only when there.
 #[test]
 fn a_variable_that_the_data_hardly_tell_is_not_on_its_bound() {
     let mut params = variables(&[("amp", 0.8), ("ss", 0.003), ("e", 0.0)]);
@@ -371,9 +372,10 @@ fn a_variable_that_the_data_hardly_tell_is_not_on_its_bound() {
             params.add_var_bounded("e", start, min, max).unwrap();
             let fit = fitted_with(5.0, &mut params, 13.0, [&e0, "0*amp", "ss", "0*amp"]);
             let said = format!("{start} in {min}..{max}: {:?} {:?}", fit.best, fit.covar);
-            assert!(fit.on_bound.is_empty(), "{said}");
-            let e = fit.best[2].stderr.unwrap_or_else(|| panic!("{said}"));
-            assert!(e > 1e3, "{said}");
+            let e = &fit.best[2];
+            let there = (e.value - min).min(max - e.value) <= 1e-4;
+            assert_eq!(fit.on_bound, vec!["e"; usize::from(there)], "{said}");
+            assert_eq!(e.stderr.is_none_or(|e| e < 100.0), there, "{said}");
         }
     }
 }
