@@ -24,7 +24,6 @@ use crate::session::Groups;
 use crate::status_log::{LogEntry, LogLevel, with_items};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

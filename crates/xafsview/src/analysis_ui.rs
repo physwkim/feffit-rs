@@ -33,7 +33,6 @@ use crate::widgets::when_some;
 use crate::work::{Made, Work};
 use shared::{Shared, Spectrum};
 
-#[cfg(test)]
 mod saved;
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
@@ -157,7 +156,6 @@ mod shared {
     use feffit::xasdata::groups2matrix;
     use feffit::xasproc::mathutils::index_of;
 
-    #[cfg(test)]
     pub(super) mod saved;
 
     /// A named spectrum, its energies rising.

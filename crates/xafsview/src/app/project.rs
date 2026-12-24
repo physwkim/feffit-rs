@@ -244,6 +244,7 @@ impl XafsViewApp {
 
     /// Add the groups of `project`, and nothing else of it, to those there are.
     /// They are others than the ones it was saved with, which may be among them.
+    #[cfg(test)]
     pub(super) fn add_groups_of(&mut self, project: &Project) {
         let groups = &project.session.groups;
         for group in groups.iter() {

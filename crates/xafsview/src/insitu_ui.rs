@@ -42,7 +42,6 @@ use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 /// The XANES grid's point count.

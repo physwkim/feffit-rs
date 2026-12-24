@@ -28,7 +28,6 @@ use crate::plot::RED;
 use crate::session::{Groups, Stamp};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 /// The path indices the save-items files can hold.

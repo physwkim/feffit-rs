@@ -111,10 +111,12 @@ impl XafsViewApp {
             mcp_shot_replies: _,
             mcp_shot_tx: _,
             mcp_shot_rx: _,
+            gpu: _,
 
             // What was said and what is under way end with the session.
             status: _,
             jobs: _,
+            project_file: _,
             mcp_job_reply: _,
             mcp_feff_reply: _,
             insitu_rebuild_after_reduce: _,

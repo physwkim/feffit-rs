@@ -32,7 +32,6 @@ use crate::session::Groups;
 use crate::widgets::Numbered;
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 /// The lattice lengths (Å) and angles (°) the cell fields take.

@@ -4,8 +4,8 @@
 
 mod graph;
 mod parts;
-#[cfg(test)]
 mod project;
+mod project_file;
 
 use std::collections::HashMap;
 
@@ -48,6 +48,7 @@ use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::widgets::when_some;
 use crate::xanes_ui::XanesWindow;
 use crate::{feffit_ui, reduce_ui};
+use project_file::ProjectFile;
 
 /// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
 /// Phase 0 and are filled in by their respective phases.
@@ -280,6 +281,10 @@ pub struct XafsViewApp {
     /// The single background-job slot for the batch operations (Multiple
     /// AUTOBK, batch μ(E), Feffit runs) — see [`crate::jobs`].
     jobs: crate::jobs::JobRunner<Self>,
+    project_file: ProjectFile,
+    /// The graphics card, for the windows of a session that takes the place of
+    /// this one.
+    gpu: RenderState,
     /// Working value for the Settings "Font size" slider (the egui zoom factor).
     /// The slider edits this freely; the live zoom is applied only when the drag
     /// ends, so the UI doesn't reflow under the cursor on every drag tick.
@@ -622,6 +627,8 @@ impl XafsViewApp {
             about_open: false,
             status: Default::default(),
             jobs: Default::default(),
+            project_file: ProjectFile::default(),
+            gpu: render_state.clone(),
             ui_scale: DEFAULT_UI_SCALE,
             ui_scale_edited: false,
             dark_mode: true,
@@ -5573,6 +5580,23 @@ impl XafsViewApp {
         egui::MenuBar::new().config(menus).ui(ui, |ui| {
             let mut edit_clicked = false;
             ui.menu_button("File", |ui| {
+                if ui.button("Open project (.h5)…").clicked() {
+                    ui.close();
+                    self.open_project_dialog(ui.ctx());
+                }
+                let mut save = ui.button("Save project");
+                if let Some(path) = self.project_file.target() {
+                    save = save.on_hover_text(path.display().to_string());
+                }
+                if save.clicked() {
+                    ui.close();
+                    self.save_project();
+                }
+                if ui.button("Save project as…").clicked() {
+                    ui.close();
+                    self.save_project_dialog();
+                }
+                ui.separator();
                 if ui.button("Open Athena project (.prj)…").clicked() {
                     ui.close();
                     self.open_athena_dialog();
@@ -5912,12 +5936,27 @@ impl eframe::App for XafsViewApp {
         eframe::set_value(storage, PREFS_KEY, &Prefs::capture(self));
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_saves(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.close_after_saves(ctx);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.finish_saves();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Apply a finished background job's results first, so this frame draws
         // the post-job state (the Apply closure runs on this thread — the only
         // place shared state is mutated).
         match self.jobs.poll() {
             Some(crate::jobs::Polled::Apply(apply)) => apply(self),
+            Some(crate::jobs::Polled::Failed(_)) if self.project_file.reading() => {
+                let died = "the reading stopped unexpectedly".to_owned();
+                self.end_opening(Err(died), ui.ctx());
+            }
             Some(crate::jobs::Polled::Failed(label)) => {
                 let msg = format!("{label}: the background job died unexpectedly — results lost.");
                 // The single job slot means a parked MCP reply belongs to this
@@ -6014,11 +6053,17 @@ impl eframe::App for XafsViewApp {
                     }
                     ui.weak(format!("{} group(s) loaded", self.session.groups.len()));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // A running background job shows its spinner + progress
-                        // ahead of the status line.
-                        if let Some((label, done, total)) = self.jobs.status() {
+                        // What is under way shows its spinner + progress ahead
+                        // of the status line.
+                        let saving = (self.project_file.saving())
+                            .map(|path| format!("Saving {}…", file_name_of(path)));
+                        let job = self.jobs.status().map(|(label, done, total)| match total {
+                            0 => format!("{label}…"),
+                            total => format!("{label}: {done}/{total}"),
+                        });
+                        for under_way in saving.into_iter().chain(job) {
                             ui.spinner();
-                            ui.label(format!("{label}: {done}/{total}"));
+                            ui.label(under_way);
                             ui.separator();
                         }
                         ui.add(egui::Label::new(self.status.line()).truncate());

@@ -30,7 +30,6 @@ use crate::session::{Groups, Stamp};
 use crate::widgets::{Numbered, keyed_row, when_some};
 
 mod path_number;
-#[cfg(test)]
 mod saved;
 
 pub use path_number::PathNumber;

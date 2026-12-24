@@ -25,7 +25,6 @@ use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::{Numbered, when_some};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];

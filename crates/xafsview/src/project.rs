@@ -33,12 +33,14 @@ pub trait Part: Work {
     fn restore(&mut self, saved: Self::Saved);
 }
 
+#[cfg(test)]
 pub fn put_part<P: Part>(root: &mut Group, part: &P) -> Result<(), ProjectError> {
     put_value(root, P::PLACE, &part.saved())
 }
 
 /// The saved form of a part. It is restored only once every part is taken, so
 /// that a file refused changes nothing.
+#[cfg(test)]
 pub fn take_part<P: Part>(root: &mut Group) -> Result<P::Saved, ProjectError> {
     take_value(root, P::PLACE)
 }

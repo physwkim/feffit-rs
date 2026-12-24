@@ -1,0 +1,569 @@
+//! Saving and opening a project from the File menu.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+use eframe::App as _;
+use egui::{ViewportCommand, ViewportEvent, ViewportId};
+use feffit::project::{Group, Member, Stored as _};
+
+use super::super::project_file::HELD;
+use super::*;
+use crate::feffit_ui::{InpPath, PathNumber};
+use feffit::feffdat::FeffPath;
+
+/// A program with a group loaded, and whoever sits before it.
+struct User {
+    h: Harness<'static, XafsViewApp>,
+    dir: PathBuf,
+    /// Whether the program has closed its window.
+    closed: bool,
+}
+
+impl User {
+    fn new(test: &str) -> Self {
+        let dir = folder(test, &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        let closed = false;
+        Self { h, dir, closed }
+    }
+
+    /// Add one more group.
+    fn add(&mut self) {
+        let session = &mut self.h.state_mut().session;
+        session.add_group(session.groups[0].clone());
+    }
+
+    fn click(&mut self, entry: &str) {
+        for label in ["File", entry] {
+            self.h.get_by_label(label).click();
+            self.step();
+            self.step();
+        }
+    }
+
+    fn save(&mut self) {
+        self.click("Save project");
+    }
+
+    fn save_as(&mut self, name: &str) {
+        crate::desktop::SAVE_TO.set(Some(self.dir.join(name)));
+        self.click("Save project as…");
+        assert!(crate::desktop::SAVE_TO.take().is_none());
+    }
+
+    fn open(&mut self, name: &str) {
+        crate::desktop::PICKED.set(Some(self.dir.join(name)));
+        self.click("Open project (.h5)…");
+        assert!(crate::desktop::PICKED.take().is_none());
+    }
+
+    /// The next write or read of a project waits for word from what is returned,
+    /// and dies when that is dropped.
+    fn hold() -> Sender<()> {
+        let (word, held) = channel();
+        HELD.set(Some(held));
+        word
+    }
+
+    fn step(&mut self) {
+        self.h.step();
+        self.closed |= self.commands().contains(&ViewportCommand::Close);
+    }
+
+    fn under_way(&self) -> bool {
+        let app = self.h.state();
+        app.jobs.busy() || app.project_file.saving().is_some()
+    }
+
+    fn wait(&mut self) {
+        let started = Instant::now();
+        while self.under_way() {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+            self.step();
+        }
+        self.step();
+    }
+
+    /// The status line once nothing is under way.
+    fn told(&mut self) -> String {
+        self.wait();
+        assert!(self.h.query_by_label_contains("ing a.h5…").is_none());
+        self.h.state().status.line().to_owned()
+    }
+
+    fn log(&self) -> String {
+        self.h.state().status.text(None)
+    }
+
+    fn groups(&self) -> usize {
+        self.h.state().session.groups.len()
+    }
+
+    /// How many groups the file has.
+    fn groups_in(&self, name: &str) -> usize {
+        let root = feffit::project::open(self.dir.join(name)).unwrap();
+        root.members.len() - 1
+    }
+
+    /// Without those of its scan.
+    fn files(&self) -> Vec<String> {
+        let files = std::fs::read_dir(&self.dir).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.filter(|name| !name.starts_with("cu")).collect();
+        names.sort();
+        names
+    }
+
+    /// Click the window's cross. Returns whether the window stays.
+    fn close(&mut self) -> bool {
+        let root = ViewportId::ROOT;
+        let events = |h: &mut Harness<'static, XafsViewApp>| {
+            let viewports = &mut h.input_mut().viewports;
+            std::mem::take(&mut viewports.get_mut(&root).unwrap().events)
+        };
+        events(&mut self.h);
+        let viewport = self.h.input_mut().viewports.get_mut(&root).unwrap();
+        viewport.events.push(ViewportEvent::Close);
+        self.step();
+        events(&mut self.h);
+        self.commands().contains(&ViewportCommand::CancelClose)
+    }
+
+    fn commands(&self) -> &[ViewportCommand] {
+        &self.h.output().viewport_output[&ViewportId::ROOT].commands
+    }
+
+    fn gone(self) {
+        drop(self.h);
+        std::fs::remove_dir_all(self.dir).unwrap();
+    }
+}
+
+#[test]
+fn a_project_is_saved_and_opened_from_the_menu() {
+    let mut user = User::new("menusave");
+    // Whoever cancels a dialog changes nothing.
+    let before = user.log();
+    for entry in ["Save project", "Save project as…", "Open project (.h5)…"] {
+        user.click(entry);
+        assert!(!user.under_way(), "{entry}");
+    }
+    assert_eq!((user.log(), user.files()), (before, vec![]));
+
+    crate::desktop::SAVE_TO.set(Some(user.dir.join("a.h5")));
+    user.save();
+    assert_eq!(user.told(), "Saved 1 group(s) to a.h5.");
+    user.add();
+    user.save();
+    assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
+    user.save_as("b.h5");
+    assert_eq!(user.told(), "Saved 2 group(s) to b.h5.");
+    user.add();
+    user.save();
+    assert_eq!(user.told(), "Saved 3 group(s) to b.h5.");
+    assert_eq!([user.groups_in("a.h5"), user.groups_in("b.h5")], [2, 3]);
+
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 2 group(s).");
+    assert_eq!(user.groups(), 2);
+    user.add();
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 2 group(s).");
+    assert_eq!(user.groups(), 2);
+    std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    user.save();
+    assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
+    assert_eq!([user.groups_in("a.h5"), user.groups_in("b.h5")], [2, 3]);
+    assert_eq!(user.files(), ["a.h5", "b.h5"]);
+    user.gone();
+}
+
+#[test]
+fn a_session_with_nothing_in_it_is_saved_and_opened() {
+    let mut user = User::new("menunothing");
+    user.save_as("one.h5");
+    user.wait();
+    user.h.state_mut().remove_group(0);
+    user.save_as("a.h5");
+    assert_eq!(user.told(), "Saved 0 group(s) to a.h5.");
+    user.open("one.h5");
+    user.wait();
+    assert_eq!(user.groups(), 1);
+    user.open("a.h5");
+    assert_eq!(user.told(), "a.h5: opened 0 group(s).");
+    assert_eq!(user.groups(), 0);
+    user.gone();
+}
+
+#[test]
+fn what_the_groups_opened_say_of_themselves_is_told() {
+    let mut user = User::new("menunotes");
+    let session = &mut user.h.state_mut().session;
+    session.change(0, |g| {
+        g.reduced_with.as_mut().unwrap().pre.e0 = Some(1.0);
+    });
+    let note = session.groups[0].notes().join("; ");
+    user.save_as("a.h5");
+    user.wait();
+    user.h.state_mut().status.clear();
+    user.open("a.h5");
+    let told = user.told();
+    assert_eq!(
+        told,
+        "a.h5: opened 1 group(s), 1 with an E₀ set outside the data or before a shift."
+    );
+    assert_eq!(user.log(), format!("INFO: cu: {note}\nINFO: {told}"));
+    user.gone();
+}
+
+#[test]
+fn a_refused_file_leaves_the_session_as_it_was() {
+    let mut user = User::new("menurefused");
+    user.save_as("a.h5");
+    user.wait();
+    let mut later = feffit::project::open(user.dir.join("a.h5")).unwrap();
+    let Some(Member::Group(project)) = later.members.get_mut("project") else {
+        panic!("no parts");
+    };
+    let member: Member = 1.store().unwrap();
+    project.members.insert("later".to_owned(), member);
+    let save = |name: &str, root: &Group| {
+        feffit::project::save(user.dir.join(name), root, "other", "1").unwrap();
+    };
+    save("later.h5", &later);
+    std::fs::create_dir(user.dir.join("folder.h5")).unwrap();
+    save(
+        "written.h5",
+        &feffit::project::open(user.dir.join("a.h5")).unwrap(),
+    );
+    let written = std::fs::File::open(user.dir.join("written.h5")).unwrap();
+    written.lock().unwrap();
+    user.add();
+
+    for (name, why) in [
+        ("gone.h5", "No such file"),
+        ("folder.h5", "not a file."),
+        ("cu.dat", "not a project file: "),
+        ("later.h5", "/project/later: is not known to this program."),
+        ("written.h5", "another program is writing the file."),
+    ] {
+        user.open(name);
+        let told = user.told();
+        let refused = format!("{name}: not opened: {why}");
+        assert!(told.starts_with(&refused), "{told}");
+        assert_eq!((user.groups(), user.h.state().status.error_count()), (2, 1));
+        user.h.state_mut().status.clear();
+    }
+    user.save();
+    assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
+    user.gone();
+}
+
+#[test]
+fn a_save_that_fails_leaves_the_file_and_the_session_with_its_own() {
+    let mut user = User::new("menufails");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    std::fs::create_dir(user.dir.join("folder.h5")).unwrap();
+    for (name, why) in [("folder.h5", "not a file"), ("no/a.h5", "No such file")] {
+        user.save_as(name);
+        let told = user.told();
+        let name = name.trim_start_matches("no/");
+        assert!(
+            told.starts_with(&format!("{name}: not saved: {why}")),
+            "{told}"
+        );
+    }
+
+    let held = std::fs::File::open(user.dir.join("a.h5")).unwrap();
+    held.lock().unwrap();
+    user.save();
+    let why = "another program is writing the file";
+    assert_eq!(user.told(), format!("a.h5: not saved: {why}."));
+    drop(held);
+    assert_eq!(user.groups_in("a.h5"), 1);
+    assert_eq!(user.h.state().status.error_count(), 3);
+    user.save();
+    assert_eq!(user.told(), "Saved 2 group(s) to a.h5.");
+    assert_eq!(user.files(), ["a.h5", "folder.h5"]);
+    user.gone();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_file_without_the_right_to_write_it_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut user = User::new("menuright");
+    user.save_as("a.h5");
+    user.wait();
+    let path = user.dir.join("a.h5");
+    let old = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    user.add();
+    user.save();
+    let told = user.told();
+    let refused = "a.h5: not saved: Permission denied";
+    assert!(told.starts_with(refused), "{told}");
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    user.gone();
+}
+
+#[test]
+fn what_could_not_be_stored_is_named() {
+    let mut user = User::new("menuleft");
+    // Nothing a user does gives two paths one number.
+    let feff = include_str!("../../../../feffit/tests/data/feff0001.dat");
+    put_files(&user.dir, &[("feff0001.dat", feff)]);
+    let path = FeffPath::from_path(user.dir.join("feff0001.dat")).unwrap();
+    let number = PathNumber::new(1).unwrap();
+    let of_inp = InpPath {
+        number,
+        ..InpPath::default()
+    };
+    let app = user.h.state_mut();
+    for label in ["one", "another"] {
+        (app.feffit).add_inp_path(label.to_owned(), path.clone(), &of_inp);
+    }
+    app.status.clear();
+
+    let told = "Saved 1 group(s) to a.h5 without feffit (see the log)";
+    user.save_as("a.h5");
+    assert_eq!(user.told(), format!("{told}."));
+    let log = user.log();
+    let (part, _) = log.split_once('\n').unwrap();
+    let why = "/project/feffit/fit/paths/00002/number: is 1, as of a path before it";
+    assert_eq!(part, format!("ERROR: a.h5: feffit is not in it: {why}"));
+
+    // Nor does the window close on it unseen.
+    let word = User::hold();
+    user.save();
+    assert!(user.close());
+    word.send(()).unwrap();
+    assert_eq!(user.told(), format!("{told}; the window stays open."));
+    assert!(!user.closed);
+    user.gone();
+}
+
+/// A save has the session as it was when it was asked for.
+#[test]
+fn a_save_asked_for_while_one_is_written_comes_after_it() {
+    let mut user = User::new("menusecond");
+    let word = User::hold();
+    user.save_as("a.h5");
+    user.h.get_by_label("Saving a.h5…");
+    user.add();
+    user.save();
+    let line = "a.h5: will be saved as it is now, once the save under way is done.";
+    assert_eq!(user.h.state().status.line(), line);
+    user.save_as("b.h5");
+    // The first save to it that waits gives way to this.
+    user.add();
+    user.save_as("a.h5");
+    user.h.state_mut().remove_group(0);
+    user.h.state_mut().status.clear();
+    assert_eq!(user.files(), Vec::<String>::new());
+
+    word.send(()).unwrap();
+    assert_eq!(user.told(), "Saved 3 group(s) to a.h5.");
+    let saved = [(1, "a.h5"), (2, "b.h5"), (3, "a.h5")];
+    let saved = saved.map(|(n, name)| format!("INFO: Saved {n} group(s) to {name}."));
+    assert_eq!(user.log(), saved.join("\n"));
+    assert_eq!([user.groups_in("a.h5"), user.groups_in("b.h5")], [3, 2]);
+    user.gone();
+}
+
+#[test]
+fn a_writer_that_dies_has_not_saved() {
+    let mut user = User::new("menudies");
+    drop(User::hold());
+    user.save_as("a.h5");
+    let died = "not saved: the writing stopped unexpectedly";
+    assert_eq!(user.told(), format!("a.h5: {died}."));
+    // The session has no file yet.
+    user.save();
+    assert!(!user.under_way());
+    assert_eq!(user.files(), Vec::<String>::new());
+
+    // The save that waited is written all the same.
+    let word = User::hold();
+    user.save_as("a.h5");
+    user.save_as("b.h5");
+    user.h.state_mut().status.clear();
+    drop(word);
+    assert_eq!(user.told(), "Saved 1 group(s) to b.h5.");
+    assert_eq!(
+        user.log(),
+        format!("ERROR: a.h5: {died}.\nINFO: Saved 1 group(s) to b.h5.")
+    );
+    assert_eq!(user.files(), ["b.h5"]);
+
+    drop(User::hold());
+    user.add();
+    user.open("b.h5");
+    assert_eq!(
+        user.told(),
+        "b.h5: not opened: the reading stopped unexpectedly."
+    );
+    assert_eq!(user.groups(), 2);
+    user.save();
+    assert_eq!(user.told(), "Saved 2 group(s) to b.h5.");
+    user.gone();
+}
+
+#[test]
+fn the_window_closes_once_every_save_is_written() {
+    let mut user = User::new("menuclose");
+    assert!(!user.close());
+    let word = User::hold();
+    user.save_as("a.h5");
+    user.save_as("b.h5");
+    assert!(user.close());
+    let line = "The window closes once b.h5 is saved.";
+    assert_eq!(user.h.state().status.line(), line);
+    // Asked once more, it is not told once more.
+    assert!(user.close());
+    assert_eq!(user.log().matches(line).count(), 1);
+    assert!(!user.closed);
+
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.files(), ["a.h5", "b.h5"]);
+    assert!(user.closed && !user.close());
+    user.closed = false;
+
+    let word = User::hold();
+    user.save();
+    assert!(user.close());
+    drop(word);
+    let died = "b.h5: not saved: the writing stopped unexpectedly";
+    assert_eq!(user.told(), format!("{died}; the window stays open."));
+    assert!(!user.closed);
+
+    // The system may end the program without a word to the window.
+    user.add();
+    let word = User::hold();
+    user.save();
+    user.save_as("a.h5");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        word.send(()).unwrap();
+    });
+    user.h.state_mut().on_exit();
+    assert_eq!([user.groups_in("a.h5"), user.groups_in("b.h5")], [2, 2]);
+    user.gone();
+}
+
+/// A job that ends at the word of what is returned, with a third group.
+fn batch(user: &mut User) -> Sender<()> {
+    let (word, held) = channel::<()>();
+    let started = user.h.state_mut().jobs.start("Batch", 1, move |_| {
+        held.recv().unwrap();
+        Box::new(|app: &mut XafsViewApp| {
+            let group = app.session.groups[0].clone();
+            app.session.add_group(group);
+        })
+    });
+    assert!(started);
+    word
+}
+
+#[test]
+fn a_batch_goes_on_while_the_session_is_saved_and_none_is_opened() {
+    let mut user = User::new("menubatch");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    let batch = batch(&mut user);
+    let word = User::hold();
+    user.save();
+    user.h.get_by_label("Saving a.h5…");
+    user.h.get_by_label("Batch: 0/1");
+    user.open("a.h5");
+    let refused = "a.h5: not opened: A background job is already running — wait for it to finish.";
+    assert_eq!(user.h.state().status.line(), refused);
+    word.send(()).unwrap();
+    while user.h.state().project_file.saving().is_some() {
+        user.step();
+    }
+    assert!(user.h.state().jobs.busy());
+    assert_eq!(user.groups_in("a.h5"), 2);
+    user.open("a.h5");
+    assert_eq!(user.h.state().status.line(), refused);
+    batch.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.groups(), 3);
+    user.gone();
+}
+
+#[test]
+fn a_project_is_opened_once_the_session_is_saved() {
+    let mut user = User::new("menuopenlater");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    let waits = "a.h5: will be opened once b.h5 is saved.";
+
+    // Asked for before the file is written, and before the other is read.
+    let word = User::hold();
+    user.save_as("b.h5");
+    user.open("a.h5");
+    assert_eq!(user.h.state().status.line(), waits);
+    assert_eq!(user.groups(), 2);
+    word.send(()).unwrap();
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    assert_eq!((user.groups(), user.groups_in("b.h5")), (1, 2));
+
+    user.add();
+    user.add();
+    let _never_read = User::hold();
+    user.open("a.h5");
+    user.h.get_by_label("Opening a.h5…");
+    user.save_as("b.h5");
+    assert_eq!(user.h.state().status.line(), waits);
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    assert_eq!((user.groups(), user.groups_in("b.h5")), (1, 3));
+
+    // It would take the place of what is in no file.
+    let word = User::hold();
+    user.save_as("b.h5");
+    user.open("a.h5");
+    user.add();
+    drop(word);
+    let died = "b.h5: not saved: the writing stopped unexpectedly";
+    assert_eq!(user.told(), format!("{died}; a.h5 is not opened."));
+    assert_eq!(user.groups(), 2);
+    user.gone();
+}
+
+#[test]
+fn of_two_projects_the_one_asked_for_last_is_opened() {
+    let mut user = User::new("menuopentwo");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    user.save_as("b.h5");
+    user.wait();
+    let instead = "a.h5: not opened; b.h5 is opened instead.";
+
+    let _never_read = User::hold();
+    user.open("a.h5");
+    user.open("b.h5");
+    assert_eq!(user.h.state().status.line(), instead);
+    assert_eq!(user.told(), "b.h5: opened 2 group(s).");
+
+    let word = User::hold();
+    user.save();
+    for name in ["a.h5", "a.h5", "b.h5"] {
+        user.open(name);
+    }
+    assert_eq!(user.log().matches("not opened").count(), 1);
+    assert!(user.log().contains(instead));
+    word.send(()).unwrap();
+    assert_eq!(user.told(), "b.h5: opened 2 group(s).");
+    user.gone();
+}

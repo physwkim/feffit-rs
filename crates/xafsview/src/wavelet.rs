@@ -29,7 +29,6 @@ use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since, Stamp};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);

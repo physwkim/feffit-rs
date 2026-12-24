@@ -2,7 +2,6 @@
 //! write to a group stamped: what was computed from a group can tell by the
 //! stamp whether the group is still as it was.
 
-#[cfg(test)]
 mod saved;
 
 use std::collections::HashSet;

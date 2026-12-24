@@ -25,7 +25,6 @@ use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::work::{Made, Work};
 
-#[cfg(test)]
 mod saved;
 
 /// Selectable absorption edges (those MBACK handles).
