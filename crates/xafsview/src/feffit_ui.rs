@@ -777,11 +777,17 @@ fn can_be_value(text: &str) -> bool {
     !(equals || setting)
 }
 
+/// The one of `defined` that is `name` to FEFFIT, which does not tell `Amp` from
+/// `amp`.
+fn defined_as<'a>(name: &str, defined: &'a [String]) -> Option<&'a String> {
+    let name = name.to_lowercase();
+    defined.iter().find(|d| d.to_lowercase() == name)
+}
+
 /// `expr` with its names spelled as `defined` spells them, and those it does
-/// not have in lower case, as the names of the tab's own symbols are: FEFFIT
-/// does not tell `Amp` from `amp`, and calls `debye` and `eins` what larch, and
-/// so the tab, calls `sigma2_debye` and `sigma2_eins`. Its blanks become one
-/// each.
+/// not have in lower case, as the names of the tab's own symbols are. What
+/// FEFFIT calls `debye` and `eins`, larch, and so the tab, calls `sigma2_debye`
+/// and `sigma2_eins`. Its blanks become one each.
 fn respell(expr: &str, defined: &[String]) -> String {
     let expr = expr.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
@@ -789,10 +795,9 @@ fn respell(expr: &str, defined: &[String]) -> String {
     while let Some(c) = rest.chars().next() {
         let end = rest.find(|c| !in_name(c)).unwrap_or(rest.len());
         let (name, after) = rest.split_at(end.max(c.len_utf8()));
-        let same = |d: &&String| d.to_lowercase() == name.to_lowercase();
-        if c.is_ascii_digit() || c == '.' || defined.iter().any(|d| d == name) {
+        if c.is_ascii_digit() || c == '.' {
             out.push_str(name);
-        } else if let Some(d) = defined.iter().find(same) {
+        } else if let Some(d) = defined_as(name, defined) {
             out.push_str(d);
         } else {
             let name = name.to_lowercase();
@@ -1088,10 +1093,26 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     if inp.nodegen == Some(true) {
         every.degen.get_or_insert("1".to_owned());
     }
-    let mut defined: Vec<String> = inp.vars.iter().map(|v| v.name.clone()).collect();
-    defined.extend(parse_user_funcs(&inp.user_funcs).into_iter().map(|f| f.0));
+    let mut defined: Vec<String> = Vec::new();
+    let functions = parse_user_funcs(&inp.user_funcs).into_iter().map(|f| f.0);
+    for name in inp.vars.iter().map(|v| v.name.clone()).chain(functions) {
+        if defined_as(&name, &defined).is_none() {
+            defined.push(name);
+        }
+    }
+    let spell = |name: &mut String| {
+        if let Some(d) = defined_as(name, &defined) {
+            name.clone_from(d);
+        }
+    };
     for var in &mut inp.vars {
+        spell(&mut var.name);
         var.value = respell(&var.value, &defined);
+    }
+    for (given, _) in &mut inp.lines {
+        if let Given::Variable(name) | Given::Function(name) = given {
+            spell(name);
+        }
     }
     let functions = inp.user_funcs.lines();
     inp.user_funcs = functions

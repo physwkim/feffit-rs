@@ -825,6 +825,18 @@ fn what_of_a_feffit_inp_stops_a_fit_is_told_as_it_is_loaded() {
                 twice("%set amp = 2", "amp", global, function),
             ],
         ),
+        // FEFFIT tells no name from another by its case.
+        (
+            "set AMP = 0.5\ns02 1 Amp",
+            vec![twice("set AMP = 0.5", "amp", global, global)],
+        ),
+        (
+            "%set B9 = 1\n%set b9 = 2\n%set eNot = 3",
+            vec![
+                twice("%set b9 = 2", "B9", function, function),
+                twice("%set eNot = 3", "enot", global, function),
+            ],
+        ),
         (
             "set c = a\nset a = b\n%set b = a * enot",
             vec![of("set a = b", "constraint cycle among: c, a, b")],

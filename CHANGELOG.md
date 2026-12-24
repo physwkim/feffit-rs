@@ -834,7 +834,7 @@ versioned independently.
   names (`kw`, `dk1`, `ss2`, `amp`, `qspfit`, `nodegen`), blanks, tabs,
   `=`, `:` or `,` between them, upper case and `*` comments. Before, a
   line in another spelling than XAFSView's was left out and the fit ran
-  without it.
+  without it. `set AMP` beside `guess amp` is one variable, as in FEFFIT.
 - Load inp says what it does not read. A `feffit.inp` whose fit would be
   another one in the tab (a second data set after `next`, `include`,
   `local`, a path parameter the tab has not, `path 2.5`) is refused with
