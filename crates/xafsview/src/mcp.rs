@@ -248,6 +248,10 @@ pub enum McpRequest {
         args: AthenaProjectArgs,
         reply: TextReply,
     },
+    Project {
+        args: ProjectArgs,
+        reply: TextReply,
+    },
     RunMultiAutobk {
         reply: TextReply,
     },
@@ -1399,6 +1403,16 @@ pub struct AthenaProjectArgs {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct ProjectArgs {
+    /// "save" (write the session to the file, in place of what is there) or
+    /// "open" (put the file's session in place of the one there is).
+    pub action: String,
+    /// The `.h5` file. "save" without it writes the file the session was opened
+    /// from or last saved to.
+    pub path: Option<McpPath>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct FeffitFileArgs {
     /// Feffit tab file button: "save_result" (write the fit report to `path`),
     /// "load_result" (show a saved text file in the pop-up viewer) or
@@ -2166,6 +2180,17 @@ impl XafsMcp {
         Parameters(a): Parameters<AthenaProjectArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Athena { args: a, reply })
+            .await
+    }
+
+    #[tool(
+        description = "File menu's project file (.h5), a session to go on with later: save writes the session as it is at the call, open puts the one of a file in place of the session, of which nothing is kept but the folders. In the file: every group with its spectra, the settings it was reduced with and its results; the Feffit tab with its fits, and the batch's; the Atoms and Feff tabs and feff.inp; the LCF, PCA, peak fit, MBACK and Watcher windows; the wavelet settings and the in-situ map. Not in it: the Plot Data curves, the wavelet map, the settings of the other tabs and windows that no group was made with, what the graphs show, and the folders. Answers once the file is written or read, with the number of groups, what could not be stored (the answer is then an error that names it) and what the opened groups say of themselves; an open waits for the saves asked for before it, and one asked for later takes its place."
+    )]
+    async fn project(
+        &self,
+        Parameters(a): Parameters<ProjectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Project { args: a, reply })
             .await
     }
 

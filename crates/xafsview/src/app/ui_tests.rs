@@ -7361,6 +7361,10 @@ mod output_files {
                 let args = from_value(json!({ "action": "save", "path": path })).unwrap();
                 ask(h, |reply| Ask::Athena { args, reply })
             }),
+            "project" => Writes::Named(|h, path| {
+                let args = from_value(json!({ "action": "save", "path": path })).unwrap();
+                ask(h, |reply| Ask::Project { args, reply })
+            }),
             "feffit_file" => Writes::Named(|h, path| {
                 let args = from_value(json!({ "action": "save_result", "path": path })).unwrap();
                 ask(h, |reply| Ask::FeffitFile { args, reply })
@@ -8349,8 +8353,11 @@ mod output_files {
             for _ in ["first", "again"] {
                 load(&mut harness(), std::slice::from_ref(&scan));
             }
-            // An Athena project quotes its strings as Perl does.
-            std::fs::remove_file(results.join("athena")).unwrap();
+            // An Athena project quotes its strings as Perl does, and the other
+            // has no lines.
+            for name in ["athena", "project"] {
+                std::fs::remove_file(results.join(name)).unwrap();
+            }
             let files = files_under(&dir.join("project"));
             std::fs::remove_dir_all(&dir).unwrap();
             let text = |bytes: Vec<u8>| {
@@ -14595,6 +14602,10 @@ mod held_results {
             "its curves are copies taken when they were added",
         ),
         ("athena", "it writes the groups as it is asked"),
+        (
+            "project",
+            "it writes or takes the place of all the others hold",
+        ),
         ("open_data", "it reads files to make groups of"),
         ("time_resolved", "it reads the times in files"),
         ("theory", "its standard comes from a file"),
@@ -23325,6 +23336,10 @@ impl ToolBench {
                 "set_zoom",
                 json!({"xmin": 0, "xmax": 10, "ymin": 0, "ymax": 1}),
             ),
+            (
+                "project",
+                json!({"action": "save", "path": at("session.h5")}),
+            ),
             ("theory", json!({"path": at("theory.chi")})),
             (
                 "time_resolved",
@@ -23665,9 +23680,12 @@ fn sweep_names_the_gaps_a_call_leaves_the_autobk_graph_with() {
     measure_again(&mut bench.h, 0, 30, 3);
     measure_again(&mut bench.h, 1, 40, 3);
     bench.call("run_multi_autobk", &json!({})).unwrap();
-    let [project, scan] = ["dwelt.prj", "raw.dat"].map(|name| bench.dir.join(name));
-    let save = json!({"action": "save", "path": project});
-    bench.call("athena", &save).unwrap();
+    let [athena, project, scan] =
+        ["dwelt.prj", "dwelt.h5", "raw.dat"].map(|name| bench.dir.join(name));
+    for (tool, path) in [("athena", &athena), ("project", &project)] {
+        let save = json!({"action": "save", "path": path});
+        bench.call(tool, &save).unwrap();
+    }
 
     let mut calls = bench.examples();
     calls.retain(|(tool, _)| *tool != "screenshot");
@@ -23682,7 +23700,8 @@ fn sweep_names_the_gaps_a_call_leaves_the_autobk_graph_with() {
         ("run_multi_autobk", json!({})),
         ("load_data", json!({"path": scan})),
         ("open_data", start),
-        ("athena", json!({"action": "open", "path": project})),
+        ("athena", json!({"action": "open", "path": athena})),
+        ("project", json!({"action": "open", "path": project})),
         ("data", json!({"current": 0})),
         ("data", json!({"current": 2})),
         ("data", json!({"check": "none"})),
@@ -24132,6 +24151,7 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
     &[
         ("add_path", &[], ACTS),
         ("athena", &[], ACTS),
+        ("project", &[], ACTS),
         ("close_window", &[], SHOWS),
         ("data", &[], ACTS),
         ("deglitch", &[], OF_THE_CALL),
@@ -24797,6 +24817,10 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
                 vec!["'cu_000': bkg_clamp1 2.5"],
             ),
         ]),
+        "project" => Items(vec![(
+            json!({"action": "open", "path": at("notes.h5")}),
+            vec!["cu_000: E0 1"],
+        )]),
         "feffit_file" => Items(vec![(
             json!({"action": "load_inp", "path": at("fit.inp")}),
             vec![
@@ -24897,8 +24921,15 @@ fn with_bad_items(test: &str) -> ToolBench {
     project.write(&at("short.prj")).unwrap();
     let (short, blocked) = (at("short5.dat"), at("raw.dat/blocked"));
     bench.call("load_data", &json!({"path": short})).unwrap();
+    let kept = bench.h.state().session.clone();
+    bench.h.state_mut().session.change(0, |cu| {
+        cu.reduced_with.as_mut().unwrap().pre.e0 = Some(1.0);
+    });
+    let notes = json!({"action": "save", "path": bench.dir.join("notes.h5")});
+    bench.call("project", &notes).unwrap();
 
     let session = &mut bench.h.state_mut().session;
+    *session = kept;
     session.change(0, |cu| {
         cu.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
     });
@@ -25030,7 +25061,7 @@ fn later_step(tool: &str, dir: &std::path::Path) -> Later {
         "folders" => Fails(vec![(json!({"sub_base": dir.join("project")}), json!({}))]),
         "load_data" | "open_data" | "run_autobk" | "run_multi_autobk" | "run_fit" | "athena"
         | "feffit_file" | "deglitch" | "plot_data" | "set_e0" | "data_type" | "align" | "merge"
-        | "rebin" | "watcher" | "edit_mu" => BESIDE,
+        | "rebin" | "watcher" | "edit_mu" | "project" => BESIDE,
         "powder" | "ion_chamber" | "ke_convert" => No("tells its inputs beside the reason"),
         "select_groups" | "remove_groups" | "remove_paths" | "set_params" | "pca" | "add_path"
         | "set_path" | "build_feff_inp" | "run_feff" | "theory" | "mback" | "wavelet"

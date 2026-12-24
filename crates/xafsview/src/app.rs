@@ -931,6 +931,9 @@ impl XafsViewApp {
                     }
                 }
             }
+            mcp::McpRequest::Project { args, reply } => {
+                return self.mcp_project(args, McpCall { reply, shown }, ctx);
+            }
             mcp::McpRequest::RunMultiAutobk { reply } => {
                 if self.jobs.busy() {
                     (reply, Err(JOB_BUSY.to_owned()))

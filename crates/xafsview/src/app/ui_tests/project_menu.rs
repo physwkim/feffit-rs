@@ -8,6 +8,8 @@ use eframe::App as _;
 use egui::{ViewportCommand, ViewportEvent, ViewportId};
 use feffit::project::{Group, Member, Stored as _};
 
+use serde_json::json;
+
 use super::super::project_file::HELD;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
@@ -66,6 +68,24 @@ impl User {
         let (word, held) = channel();
         HELD.set(Some(held));
         word
+    }
+
+    /// Call the tool `project`. Its answer may still be to come.
+    fn call(&mut self, args: serde_json::Value) -> Answer {
+        let args = serde_json::from_value(args).unwrap();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let ctx = self.h.ctx.clone();
+        let app = self.h.state_mut();
+        app.handle_mcp_request(crate::mcp::McpRequest::Project { args, reply }, &ctx);
+        Answer(answer)
+    }
+
+    fn call_save(&mut self, name: &str) -> Answer {
+        self.call(json!({"action": "save", "path": self.dir.join(name)}))
+    }
+
+    fn call_open(&mut self, name: &str) -> Answer {
+        self.call(json!({"action": "open", "path": self.dir.join(name)}))
     }
 
     fn step(&mut self) {
@@ -140,6 +160,18 @@ impl User {
     fn gone(self) {
         drop(self.h);
         std::fs::remove_dir_all(self.dir).unwrap();
+    }
+}
+
+struct Answer(tokio::sync::oneshot::Receiver<Result<String, String>>);
+
+impl Answer {
+    fn is_there(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn text(mut self) -> Result<String, String> {
+        self.0.try_recv().expect("no answer")
     }
 }
 
@@ -270,14 +302,14 @@ fn a_save_that_fails_leaves_the_file_and_the_session_with_its_own() {
     user.wait();
     user.add();
     std::fs::create_dir(user.dir.join("folder.h5")).unwrap();
-    for (name, why) in [("folder.h5", "not a file"), ("no/a.h5", "No such file")] {
+    let dir = user.dir.display().to_string();
+    for (name, why) in [
+        ("folder.h5", format!("{dir}/folder.h5: this is a folder")),
+        ("no/a.h5", format!("{dir}/no/a.h5: no folder {dir}/no")),
+    ] {
         user.save_as(name);
-        let told = user.told();
         let name = name.trim_start_matches("no/");
-        assert!(
-            told.starts_with(&format!("{name}: not saved: {why}")),
-            "{told}"
-        );
+        assert_eq!(user.told(), format!("{name}: not saved: {why}."));
     }
 
     let held = std::fs::File::open(user.dir.join("a.h5")).unwrap();
@@ -338,6 +370,11 @@ fn what_could_not_be_stored_is_named() {
     let (part, _) = log.split_once('\n').unwrap();
     let why = "/project/feffit/fit/paths/00002/number: is 1, as of a path before it";
     assert_eq!(part, format!("ERROR: a.h5: feffit is not in it: {why}"));
+
+    let answer = user.call_save("a.h5");
+    user.wait();
+    let item = format!("a.h5: feffit is not in it: {why}");
+    assert_eq!(answer.text(), Err(format!("{told}.\n{item}")));
 
     // Nor does the window close on it unseen.
     let word = User::hold();
@@ -606,5 +643,176 @@ fn a_feff_run_under_way_when_a_project_is_opened_is_told_of_in_the_log() {
         assert!(folder.join("log.dat").exists());
         std::fs::remove_dir_all(folder).unwrap();
     }
+    user.gone();
+}
+
+#[test]
+fn the_tool_project_answers_once_the_file_is_written_or_read() {
+    let mut user = User::new("toolproject");
+    let word = User::hold();
+    let answer = user.call_save("a.h5");
+    user.step();
+    assert!(!answer.is_there());
+    assert_eq!(user.files(), Vec::<String>::new());
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "Saved 1 group(s) to a.h5.");
+    assert_eq!(user.groups_in("a.h5"), 1);
+
+    // The file is the session's, for the menu as for the tool.
+    user.add();
+    user.h.state_mut().show_all_groups = false;
+    let answer = user.call(json!({"action": "save"}));
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "Saved 2 group(s) to a.h5.");
+    user.add();
+    user.save();
+    assert_eq!(user.told(), "Saved 3 group(s) to a.h5.");
+
+    user.add();
+    let word = User::hold();
+    let answer = user.call_open("a.h5");
+    user.step();
+    assert!(!answer.is_there());
+    assert_eq!(user.groups(), 4);
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "a.h5: opened 3 group(s).");
+    assert_eq!(user.groups(), 3);
+
+    // What else is not on the screen as it was is told of any call.
+    user.h.state_mut().show_all_groups = true;
+    let answer = user.call_open("a.h5");
+    user.wait();
+    let told = answer.text().unwrap();
+    let switched = "a.h5: opened 3 group(s).\nswitched: show all groups = false";
+    assert!(told.starts_with(switched), "{told}");
+    user.gone();
+}
+
+#[test]
+fn the_tool_project_says_why_nothing_was_written_or_read() {
+    let mut user = User::new("toolrefused");
+    let before = user.log();
+    for (args, why) in [
+        (
+            json!({"action": "save"}),
+            "path: the file to save to is needed, for the session has none yet",
+        ),
+        (
+            json!({"action": "open"}),
+            "path: the file to open is needed",
+        ),
+        (
+            json!({"action": "close", "path": user.dir.join("a.h5")}),
+            "unknown action \"close\"; one of open, save",
+        ),
+    ] {
+        assert_eq!(user.call(args).text().unwrap_err(), why);
+        assert!(!user.under_way());
+    }
+    assert_eq!((user.log(), user.files()), (before, vec![]));
+
+    let dir = user.dir.display().to_string();
+    for (name, opens, why) in [
+        (
+            "no/a.h5",
+            false,
+            format!("{dir}/no/a.h5: no folder {dir}/no"),
+        ),
+        ("gone.h5", true, "No such file".to_owned()),
+        ("cu.dat", true, "not a project file: ".to_owned()),
+    ] {
+        let answer = match opens {
+            true => user.call_open(name),
+            false => user.call_save(name),
+        };
+        user.wait();
+        let told = answer.text().unwrap_err();
+        let name = name.trim_start_matches("no/");
+        let not_done = if opens { "not opened" } else { "not saved" };
+        assert!(
+            told.starts_with(&format!("{name}: {not_done}: {why}")),
+            "{told}"
+        );
+        assert_eq!(user.h.state().status.line(), told);
+    }
+
+    drop(User::hold());
+    let answer = user.call_save("a.h5");
+    user.wait();
+    let died = "stopped unexpectedly.";
+    let writing = format!("a.h5: not saved: the writing {died}");
+    assert_eq!(answer.text(), Err(writing));
+    user.save_as("a.h5");
+    user.wait();
+    drop(User::hold());
+    let answer = user.call_open("a.h5");
+    user.wait();
+    let reading = format!("a.h5: not opened: the reading {died}");
+    assert_eq!(answer.text(), Err(reading));
+
+    let batch = batch(&mut user);
+    let refused = user.call_open("a.h5").text().unwrap_err();
+    assert_eq!(refused, format!("a.h5: not opened: {JOB_BUSY}"));
+    batch.send(()).unwrap();
+    user.wait();
+    user.gone();
+}
+
+/// Whoever asked for what then gave way to something else is told so.
+#[test]
+fn every_call_of_the_tool_project_is_answered() {
+    let mut user = User::new("toolanswers");
+    user.h.state_mut().show_all_groups = false;
+    for name in ["a.h5", "b.h5"] {
+        user.save_as(name);
+        user.wait();
+    }
+    let word = User::hold();
+    let first = user.call_save("c.h5");
+    let second = user.call_save("a.h5");
+    user.add();
+    let third = user.call_save("a.h5");
+    let instead = user.call_open("b.h5");
+    let opened = [user.call_open("a.h5"), user.call_open("a.h5")];
+    let dropped = "b.h5: not opened; a.h5 is opened instead.";
+    assert_eq!(instead.text(), Err(dropped.to_owned()));
+    let waits = "a.h5: will be opened once a.h5 is saved.";
+    assert_eq!(user.h.state().status.line(), waits);
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(first.text().unwrap(), "Saved 1 group(s) to c.h5.");
+    for answer in [second, third] {
+        assert_eq!(answer.text().unwrap(), "Saved 2 group(s) to a.h5.");
+    }
+    for answer in opened {
+        assert_eq!(answer.text().unwrap(), "a.h5: opened 2 group(s).");
+    }
+
+    let word = User::hold();
+    let saved = user.call_save("a.h5");
+    let opened = user.call_open("b.h5");
+    drop(word);
+    user.wait();
+    let died = "a.h5: not saved: the writing stopped unexpectedly; b.h5 is not opened.";
+    for answer in [saved, opened] {
+        assert_eq!(answer.text(), Err(died.to_owned()));
+    }
+
+    let word = User::hold();
+    let saved = user.call_save("a.h5");
+    let opened = user.call_open("b.h5");
+    assert!(user.close());
+    let closes = "b.h5: not opened; the window closes.";
+    assert_eq!(opened.text(), Err(closes.to_owned()));
+    let opened = user.call_open("b.h5");
+    let stays = "b.h5: will be opened once a.h5 is saved; the window stays open.";
+    assert_eq!(user.h.state().status.line(), stays);
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(saved.text().unwrap(), "Saved 2 group(s) to a.h5.");
+    assert_eq!(opened.text().unwrap(), "b.h5: opened 1 group(s).");
+    assert!(!user.closed);
     user.gone();
 }
