@@ -518,8 +518,8 @@ fn records(groups: &mut [XasGroup]) -> impl Iterator<Item = &mut AthenaArgs> {
     })
 }
 
-/// `groups` with the readings their Athena records are of numbered in turn:
-/// opening a project gives them other numbers.
+/// `groups` with the readings their Athena records are of numbered in turn, as
+/// in a file: opening a project gives them other numbers.
 fn numbered(groups: &[XasGroup]) -> Vec<XasGroup> {
     let mut groups = groups.to_vec();
     let mut seen: Vec<u64> = Vec::new();
@@ -529,24 +529,24 @@ fn numbered(groups: &[XasGroup]) -> Vec<XasGroup> {
             seen.push(record.project);
             seen.len() - 1
         });
-        record.project = place as u64;
+        record.project = place as u64 + 1;
     }
     groups
 }
 
 #[track_caller]
 fn assert_same(found: &[XasGroup], wanted: &[XasGroup], what: impl std::fmt::Display) {
+    // `Debug` has one word for every NaN.
+    assert_eq!(
+        contents(&tree_of(found)),
+        contents(&tree_of(wanted)),
+        "{what}"
+    );
     let (found, wanted) = (numbered(found), numbered(wanted));
     assert_eq!(found.len(), wanted.len(), "{what}");
     for (found, wanted) in found.iter().zip(&wanted) {
         assert_eq!(format!("{found:?}"), format!("{wanted:?}"), "{what}");
     }
-    // `Debug` has one word for every NaN.
-    assert_eq!(
-        contents(&tree_of(&found)),
-        contents(&tree_of(&wanted)),
-        "{what}"
-    );
 }
 
 /// `groups` saved to a file at `path` and opened again.
@@ -604,7 +604,7 @@ fn a_file_name_that_is_not_unicode_comes_back() {
 
 /// The groups of `root` as the project they make.
 fn again(mut root: Group) -> Result<Group, ProjectError> {
-    take_groups(&mut root).map(|groups| tree_of(&numbered(&groups)))
+    take_groups(&mut root).map(|groups| tree_of(&groups))
 }
 
 #[test]
@@ -696,9 +696,7 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
         words,
         [
             "athena/args",
-            "athena/reading",
             "foil/athena/args",
-            "foil/athena/reading",
             "settings/autobk/window",
             "settings/ft/window",
             "settings/xftr/window",
@@ -733,6 +731,50 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
             usize::MAX
         )
     );
+}
+
+/// The readings of Athena projects in `root`, a group after the other.
+fn readings_in(root: &Group) -> Vec<(String, i64)> {
+    let whole = |place: String| match root.member(&place)? {
+        Member::Data(Data {
+            value: Value::Whole(number),
+            ..
+        }) => Some((place, *number)),
+        other => panic!("{place}: {other:?}"),
+    };
+    let records = ["athena/reading", "foil/athena/reading"];
+    let places = (1..=root.members.len())
+        .flat_map(|group| records.map(|record| format!("/g{group:05}/{record}")));
+    places.filter_map(whole).collect()
+}
+
+/// By the first group of each, so that what is opened and saved again is the
+/// file it was.
+#[test]
+fn the_readings_of_athena_projects_are_counted_from_1() {
+    let mut groups = vec![full(), only_chi(), full(), full()];
+    let projects = [7, u64::MAX, u64::MAX, 0, 7, 7];
+    for (record, project) in records(&mut groups).zip(projects) {
+        record.project = project;
+    }
+    let root = tree_of(&groups);
+    let numbers = [1, 2, 2, 3, 1, 1];
+    let counted: Vec<i64> = readings_in(&root).into_iter().map(|(_, n)| n).collect();
+    assert_eq!(counted, numbers);
+
+    for (i, (place, number)) in readings_in(&root).into_iter().enumerate() {
+        let next = 1 + numbers[..i].iter().max().unwrap_or(&0);
+        for wrong in [0, next + 1] {
+            let mut changed = root.clone();
+            *member_at(&mut changed, &place) = Value::Whole(wrong).into();
+            let problem = format!("is {wrong}, not one from 1 to {next}");
+            assert_eq!(
+                refused(&again, changed),
+                (place.clone(), problem),
+                "{number}"
+            );
+        }
+    }
 }
 
 /// As the lists of a project number their members.

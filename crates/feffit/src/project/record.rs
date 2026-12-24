@@ -534,15 +534,21 @@ macro_rules! whole {
 
 whole!(i32, u16, u32);
 
-impl Stored for Number<usize> {
-    fn store(&self) -> Done<Member> {
-        whole::<_, i64>(self.0)?.store()
-    }
+macro_rules! number {
+    ($($of:ty),*) => {$(
+        impl Stored for Number<$of> {
+            fn store(&self) -> Done<Member> {
+                whole::<_, i64>(self.0)?.store()
+            }
 
-    fn read(member: &Member) -> Done<Number<usize>> {
-        whole(i64::read(member)?).map(Number)
-    }
+            fn read(member: &Member) -> Done<Number<$of>> {
+                whole(i64::read(member)?).map(Number)
+            }
+        }
+    )*};
 }
+
+number!(usize, u64);
 
 impl PlaceInList<usize> {
     /// The name of the member of a list at this place.

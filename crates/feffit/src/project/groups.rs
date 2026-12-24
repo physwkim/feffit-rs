@@ -1,6 +1,7 @@
 //! The spectra and their settings in a project.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 use super::ProjectError;
 use super::record::{PlaceInList, Stored, numbered, put, take};
@@ -197,7 +198,7 @@ record! {
         key,
         args,
         other,
-        project as "reading",
+        project: number as "reading",
         standard,
         journal,
         statements,
@@ -401,14 +402,38 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
     Ok(())
 }
 
-/// Puts `groups` into `root`, as its members `g00001`, `g00002` and so on.
+/// The Athena records of `group`, each with its place in it.
+fn records(group: &mut XasGroup) -> impl Iterator<Item = (&'static str, &mut AthenaArgs)> {
+    let foil = group
+        .reference
+        .as_mut()
+        .and_then(|foil| foil.athena.as_mut());
+    let own = group.athena.as_mut().map(|own| ("athena", own));
+    own.into_iter()
+        .chain(foil.map(|foil| ("foil/athena", foil)))
+}
+
+/// Puts `groups` into `root`, as its members `g00001`, `g00002` and so on. The
+/// readings of Athena projects in them are numbered from 1, by first use.
 pub fn put_groups(root: &mut Group, groups: &[XasGroup]) -> Result<(), ProjectError> {
+    let mut readings: HashMap<u64, u64> = HashMap::new();
     for (name, group) in numbered("g").zip(groups) {
         if name == FIRST {
             let first = Attribute::Text(FIRST.to_owned());
             root.attributes.insert(DEFAULT.to_owned(), first);
         }
-        put(root, &name, group)?;
+        let foil = group
+            .reference
+            .as_ref()
+            .and_then(|foil| foil.athena.as_ref());
+        let mut group = Cow::Borrowed(group);
+        if group.athena.is_some() || foil.is_some() {
+            for (_, record) in records(group.to_mut()) {
+                let next = readings.len() as u64 + 1;
+                record.project = *readings.entry(record.project).or_insert(next);
+            }
+        }
+        put(root, &name, &*group)?;
     }
     Ok(())
 }
@@ -421,25 +446,30 @@ pub fn take_groups(root: &mut Group) -> Result<Vec<XasGroup>, ProjectError> {
         number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
     let count = root.members.keys().filter(is_group).count();
-    let names = numbered("g").take(count);
-    let mut groups: Vec<XasGroup> = names
-        .map(|name| take(root, &name))
-        .collect::<Result<_, _>>()?;
+    // Two openings of a project have the same keys for other groups.
+    let mut readings: Vec<u64> = Vec::new();
+    let mut groups: Vec<XasGroup> = Vec::with_capacity(count);
+    for name in numbered("g").take(count) {
+        let mut group: XasGroup = take(root, &name)?;
+        for (place, record) in records(&mut group) {
+            let number = record.project;
+            if number == readings.len() as u64 + 1 {
+                readings.push(reading());
+            }
+            let own = number
+                .checked_sub(1)
+                .and_then(|at| readings.get(at as usize));
+            record.project = *own.ok_or_else(|| {
+                let problem = format!("is {number}, not one from 1 to {}", readings.len() + 1);
+                ProjectError::at(format!("/{name}/{place}/reading"), problem)
+            })?;
+        }
+        groups.push(group);
+    }
     let first = (count > 0).then(|| Attribute::Text(FIRST.to_owned()));
     if root.attributes.remove(DEFAULT) != first {
         let problem = format!("is not {}", if count > 0 { FIRST } else { "to be there" });
         return Err(ProjectError::at(format!("/@{DEFAULT}"), problem));
-    }
-    // Two readings of a project have the same keys for other groups.
-    let again = reading();
-    for group in &mut groups {
-        let foil = group
-            .reference
-            .as_mut()
-            .and_then(|foil| foil.athena.as_mut());
-        for athena in group.athena.iter_mut().chain(foil) {
-            athena.project ^= again;
-        }
     }
     Ok(groups)
 }
