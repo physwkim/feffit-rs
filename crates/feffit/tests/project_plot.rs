@@ -275,11 +275,15 @@ feffit::record! {
     with map
 }
 
-fn map(_: &Stack, group: &mut Group) -> Result<(), ProjectError> {
+fn map(stack: &Stack, group: &mut Group) -> Result<(), ProjectError> {
     group.check_length("mean", "energy")?;
     group.check_length("map/spectra", "energy")?;
     group.plot("map", "energy", &["spectra"]);
-    Ok(())
+    let labels: &[&str] = match stack.spectra.len() {
+        0 => &[],
+        _ => &["foil", "oxide"],
+    };
+    group.label_rows("map/spectra", labels)
 }
 
 fn stack() -> Stack {
@@ -305,6 +309,8 @@ fn a_table_is_drawn_as_a_map_against_its_axis() {
     assert_eq!(drawn.attributes["axes"], axes);
     let axis = Member::Link(Link::new("/map/energy", "/energy"));
     assert_eq!(drawn.members["energy"], axis);
+    let labels = Value::Texts(vec!["foil".into(), "oxide".into()]);
+    assert_eq!(drawn.members["labels"], labels.into());
     assert_eq!(take::<Stack>(&mut root, "stack").unwrap(), stack());
 
     let empty = Stack {
@@ -316,6 +322,15 @@ fn a_table_is_drawn_as_a_map_against_its_axis() {
     let drawn = root.section("stack").unwrap().section("map").unwrap();
     assert_eq!(drawn.attributes["NX_class"], text("NXcollection").unwrap());
     assert_eq!(take::<Stack>(&mut root, "stack").unwrap(), empty);
+}
+
+#[test]
+fn a_table_has_as_many_rows_as_labels() {
+    let mut three = stack();
+    three.spectra.push(vec![0.0, 0.5, 1.0]);
+    let refused = put(&mut Group::default(), "stack", &three).unwrap_err();
+    let problem = "/stack/map/spectra: has 3 rows for 2 labels";
+    assert_eq!(refused.to_string(), problem);
 }
 
 /// Its axis belongs to the whole and its curves to a part.

@@ -5,7 +5,7 @@ use super::ProjectError;
 use super::tree::{Attribute, Group, Link, Member, Value};
 
 fn group_at<'a>(mut group: &'a mut Group, place: &str) -> Option<&'a mut Group> {
-    for name in place.split('/') {
+    for name in place.split('/').filter(|name| !name.is_empty()) {
         let Some(Member::Group(inner)) = group.members.get_mut(name) else {
             return None;
         };
@@ -52,17 +52,33 @@ impl Group {
         Err(ProjectError::at(format!("/{place}"), problem))
     }
 
+    /// Puts what each row of the table at `place` is beside it, as the member
+    /// `labels`. Where there is no table, nothing is put.
+    pub fn label_rows(&mut self, place: &str, labels: &[&str]) -> Result<(), ProjectError> {
+        let Some(Value::Grid(table)) = value(self, place) else {
+            return Ok(());
+        };
+        if table.rows() != labels.len() {
+            let problem = format!("has {} rows for {} labels", table.rows(), labels.len());
+            return Err(ProjectError::at(format!("/{place}"), problem));
+        }
+        let labels = labels.iter().map(|label| label.to_string()).collect();
+        let (home, _) = place.rsplit_once('/').unwrap_or_default();
+        if let Some(home) = group_at(self, home) {
+            let labels = Value::Texts(labels).into();
+            home.members.insert("labels".to_owned(), labels);
+        }
+        Ok(())
+    }
+
     /// Gives the value at `place` the attribute `name`, such as `units`. Where
     /// there is none, as of a field that is not set, nothing is said.
     pub fn describe(&mut self, place: &str, name: &str, text: &str) {
         let (attribute, text) = (name.to_owned(), Attribute::Text(text.to_owned()));
         let (home, name) = place.rsplit_once('/').unwrap_or(("", place));
-        let home = if home.is_empty() {
-            Some(self)
-        } else {
-            group_at(self, home)
-        };
-        if let Some(Member::Data(data)) = home.and_then(|home| home.members.get_mut(name)) {
+        if let Some(Member::Data(data)) =
+            group_at(self, home).and_then(|home| home.members.get_mut(name))
+        {
             data.attributes.insert(attribute, text);
         }
     }
