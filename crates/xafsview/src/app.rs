@@ -6,6 +6,7 @@ mod graph;
 mod parts;
 mod project;
 mod project_file;
+mod recovery;
 mod unsaved;
 
 use std::collections::HashMap;
@@ -50,6 +51,7 @@ use crate::widgets::when_some;
 use crate::xanes_ui::XanesWindow;
 use crate::{feffit_ui, reduce_ui};
 use project_file::ProjectFile;
+use recovery::Recovery;
 
 /// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
 /// Phase 0 and are filled in by their respective phases.
@@ -285,6 +287,7 @@ pub struct XafsViewApp {
     /// AUTOBK, batch μ(E), Feffit runs) — see [`crate::jobs`].
     jobs: crate::jobs::JobRunner<Self>,
     project_file: ProjectFile,
+    recovery: Recovery,
     /// The graphics card, for the windows of a session that takes the place of
     /// this one.
     gpu: RenderState,
@@ -516,6 +519,7 @@ impl XafsViewApp {
             .as_ref()
             .expect("eframe must use the wgpu renderer (NativeOptions.renderer = Wgpu)");
         let mut app = Self::started(render_state);
+        app.recovery = Recovery::start(&cc.egui_ctx);
 
         // Restore the persisted Settings choices before anything draws; first
         // run (or no storage) falls back to the defaults.
@@ -638,6 +642,7 @@ impl XafsViewApp {
             status: Default::default(),
             jobs: Default::default(),
             project_file: ProjectFile::default(),
+            recovery: Recovery::new(None),
             gpu: render_state.clone(),
             ui_scale: DEFAULT_UI_SCALE,
             ui_scale_edited: false,
@@ -739,7 +744,10 @@ impl XafsViewApp {
             return;
         }
         match self.jobs.poll() {
-            Some(crate::jobs::Polled::Apply(apply)) => apply(self),
+            Some(crate::jobs::Polled::Apply(apply)) => {
+                self.recovery.touch();
+                apply(self);
+            }
             Some(crate::jobs::Polled::Failed(_)) if self.project_file.reading() => {
                 let died = "the reading stopped unexpectedly".to_owned();
                 self.end_opening(Err(died), ctx);
@@ -779,6 +787,7 @@ impl XafsViewApp {
             // Dropped, it is answered so.
             return;
         }
+        self.recovery.touch();
         self.end_edits();
         self.follow_current();
         let mut shown = self.shown();
@@ -6156,6 +6165,7 @@ impl eframe::App for XafsViewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_ended(ctx);
         self.poll_saves(ctx);
+        self.keep_recovery(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.before_closing(ctx);
         }
@@ -6163,6 +6173,7 @@ impl eframe::App for XafsViewApp {
 
     fn on_exit(&mut self) {
         self.finish_saves();
+        self.leave_behind();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -6453,6 +6464,8 @@ impl eframe::App for XafsViewApp {
             self.plot_sites.show(ui.ctx(), rs, &self.feff_inp, run);
         }
 
+        self.recovered_window(ui.ctx());
+        self.note_input(ui.ctx());
         self.unsaved_question(ui.ctx());
     }
 }

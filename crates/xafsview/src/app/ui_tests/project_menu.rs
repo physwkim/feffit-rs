@@ -1,5 +1,7 @@
 //! Saving and opening a project from the File menu.
 
+mod recovery;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
@@ -764,7 +766,7 @@ fn the_tool_project_says_why_nothing_was_written_or_read() {
         ),
         (
             json!({"action": "close", "path": user.dir.join("a.h5")}),
-            "unknown action \"close\"; one of open, add, save",
+            "unknown action \"close\"; one of open, add, save, list_recovery, delete_recovery",
         ),
     ] {
         assert_eq!(user.call(args).text().unwrap_err(), why);

@@ -10343,7 +10343,7 @@ mod output_files {
     #[test]
     fn no_file_holds_a_zero_for_a_missing_number() {
         /// Which files of the test each writer makes, or why it makes none.
-        const WRITERS: [(&str, &str); 16] = [
+        const WRITERS: [(&str, &str); 18] = [
             ("analysis_ui.rs save_series", "lcf.txt"),
             ("app.rs save_chi_outputs", "k.chi r.chi e.bkg k.bkg"),
             ("app.rs save_feffit_result_to", "fit.txt"),
@@ -10362,6 +10362,8 @@ mod output_files {
             ("peak_fit_ui.rs save_to", "peaks.txt"),
             ("plot_data.rs write_composite", "plotdata.result"),
             ("plot_data.rs write_composite_table", "plotdata.dat"),
+            ("recovery.rs write", "a project, every number as it is"),
+            ("recovery.rs write_recovery", "as write"),
             ("timeres_ui.rs save_to", "measured_time.txt"),
         ];
         /// The columns a file holds as they are.
@@ -15765,7 +15767,7 @@ mod held_results {
         "folders": sub_base_draft, saving;
         "about": about_open;
         "log": status;
-        _: jobs, project_file, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
+        _: jobs, project_file, recovery, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
             mcp_shot_replies, mcp_shot_tx, mcp_shot_rx,
     }
 
@@ -24442,6 +24444,10 @@ impl ToolBench {
             (
                 "project",
                 json!({"action": "save", "path": at("session.h5")}),
+            ),
+            (
+                "project",
+                json!({"action": "delete_recovery", "recovery": "1-0"}),
             ),
             ("theory", json!({"path": at("theory.chi")})),
             (

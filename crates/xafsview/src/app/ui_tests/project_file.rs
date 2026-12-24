@@ -215,7 +215,7 @@ fn groups_alone(mut root: Group) -> Group {
 }
 
 /// The stack of a test has no room for two programs.
-fn with_room(test: fn()) {
+pub(super) fn with_room(test: fn()) {
     let test = std::thread::Builder::new().stack_size(32 << 20).spawn(test);
     test.unwrap().join().unwrap();
 }
@@ -365,8 +365,16 @@ fn nothing_is_left_of_the_session_before() {
             }
         }
         // Each follows from the examples before it: FEFF fails on one's feff.inp.
-        let after_others = ["graph", "open_data", "plot_sites", "run_feff", "watcher"];
-        assert_eq!(refused, after_others);
+        // No program left work to delete.
+        let refusals = [
+            "graph",
+            "open_data",
+            "plot_sites",
+            "run_feff",
+            "project",
+            "watcher",
+        ];
+        assert_eq!(refused, refusals);
         let trim = json!({"action": "trim", "lo": 8800, "hi": 9900});
         bench.call("edit_mu", &trim).unwrap();
         let look = |program: &mut Program| {

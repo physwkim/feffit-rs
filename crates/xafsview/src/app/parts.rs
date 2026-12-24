@@ -114,6 +114,7 @@ impl XafsViewApp {
             mcp_shot_rx: _,
             gpu: _,
             left_runs: _,
+            recovery: _,
 
             // What was said and what is under way end with the session.
             status: _,

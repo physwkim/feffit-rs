@@ -188,6 +188,7 @@ impl XafsViewApp {
         self.mcp_shot_replies = old.mcp_shot_replies;
         self.mcp_shot_tx = old.mcp_shot_tx;
         self.mcp_shot_rx = old.mcp_shot_rx;
+        self.recovery = old.recovery;
 
         let Project {
             session,

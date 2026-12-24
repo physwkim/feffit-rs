@@ -230,12 +230,19 @@ impl XafsViewApp {
         }
     }
 
+    /// Whether work that is in no file is kept and asked about. It is not where
+    /// the user keeps no project files and the session has come from none.
+    pub(super) fn keeps_work(&self) -> bool {
+        self.saving.keeps_project()
+            || self.project_file.target().is_some()
+            || self.recovery.taken_up()
+    }
+
     /// What is lost where the session ends, and the program with it if it
-    /// `closes`. That is nothing where the user keeps no project files and the
-    /// session has none.
+    /// `closes`: nothing, unless the user [`keeps_work`](Self::keeps_work).
     pub(super) fn lost(&mut self, closes: bool) -> Lost {
         let (digest, left_out) = self.state();
-        let asks = self.saving.keeps_project() || self.project_file.target().is_some();
+        let asks = self.keeps_work();
         let mut lost = Lost {
             work: Vec::new(),
             under_way: Vec::new(),

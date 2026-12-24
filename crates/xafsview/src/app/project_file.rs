@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use feffit::project::{FileState, Group, ProjectError};
 
 use super::project::{Project, Saved};
+use super::recovery::{self, Left, Notes};
 use super::unsaved::{Answer, LetGo, Lost, Question, digest};
 use super::{JOB_BUSY, McpCall, XafsViewApp, file_name_of};
 use crate::desktop::FileDialog;
@@ -40,6 +41,24 @@ pub(super) struct Known {
     kept: Option<u64>,
 }
 
+impl Known {
+    /// The one at `path`, and what it has.
+    pub(super) fn read(path: PathBuf) -> Result<(Known, Group), ProjectError> {
+        let (root, state) = feffit::project::open(&path)?;
+        let kept = Some(digest(&root));
+        Ok((Known { path, state, kept }, root))
+    }
+
+    pub(super) fn kept(&self) -> Option<u64> {
+        self.kept
+    }
+
+    /// Its path for a program that runs in another folder.
+    pub(super) fn absolute(&self) -> PathBuf {
+        std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone())
+    }
+}
+
 struct Next {
     then: Then,
     /// What the user, and nobody else, has to answer before it is done.
@@ -67,7 +86,7 @@ enum Doing {
 }
 
 struct Opening {
-    path: PathBuf,
+    from: Source,
     /// Those who asked for it over MCP, not answered yet.
     calls: Vec<McpCall>,
     /// Whether the user did, who can be asked what may be lost.
@@ -77,7 +96,38 @@ struct Opening {
     let_go: LetGo,
     /// What the file has, while the user is asked whether it may take the
     /// session's place.
-    read: Option<Box<(Project, Known)>>,
+    read: Option<Box<Read>>,
+}
+
+enum Source {
+    File(PathBuf),
+    /// The work of a program that was stopped.
+    Left(Left),
+}
+
+impl Source {
+    fn path(&self) -> PathBuf {
+        match self {
+            Source::File(path) => path.clone(),
+            Source::Left(left) => left.path(),
+        }
+    }
+
+    /// What it is called on the screen.
+    fn name(&self) -> String {
+        match self {
+            Source::File(path) => file_name_of(path),
+            Source::Left(left) => left.name(),
+        }
+    }
+}
+
+/// What was read for an [`Opening`].
+pub(super) struct Read {
+    project: Project,
+    digest: u64,
+    /// The file of the session from then on, or why it has none.
+    at: Result<Option<Known>, String>,
 }
 
 struct Saving {
@@ -91,6 +141,7 @@ struct Saving {
 type Written = Result<(Known, Option<String>), ProjectError>;
 
 struct Save {
+    asked: Instant,
     path: PathBuf,
     /// Whether that is the file of the session, to be replaced only as it is
     /// known.
@@ -120,7 +171,7 @@ impl Then {
 
     fn not_done(&self) -> String {
         match self {
-            Then::Open(opening) => format!("; {} is not opened", file_name_of(&opening.path)),
+            Then::Open(opening) => format!("; {} is not opened", opening.from.name()),
             Then::Close { .. } => "; the window stays open".to_owned(),
         }
     }
@@ -184,6 +235,11 @@ impl ProjectFile {
         }
     }
 
+    /// The file of the session.
+    pub(super) fn known(&self) -> Option<&Known> {
+        self.at.as_ref()
+    }
+
     pub(super) fn kept(&self) -> Option<u64> {
         self.at.as_ref().and_then(|known| known.kept)
     }
@@ -205,15 +261,23 @@ impl ProjectFile {
 impl XafsViewApp {
     pub(super) fn open_project_dialog(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.project_dialog().pick_file() {
-            let opening = Opening {
-                path,
-                calls: Vec::new(),
-                by_user: true,
-                let_go: LetGo::default(),
-                read: None,
-            };
-            self.open_project_at(opening, false, ctx);
+            self.open_for_user(Source::File(path), ctx);
         }
+    }
+
+    pub(super) fn open_left(&mut self, left: Left, ctx: &egui::Context) {
+        self.open_for_user(Source::Left(left), ctx);
+    }
+
+    fn open_for_user(&mut self, from: Source, ctx: &egui::Context) {
+        let opening = Opening {
+            from,
+            calls: Vec::new(),
+            by_user: true,
+            let_go: LetGo::default(),
+            read: None,
+        };
+        self.open_project_at(opening, false, ctx);
     }
 
     /// Add the groups of a project, and nothing else of it, to the session.
@@ -298,18 +362,44 @@ impl XafsViewApp {
     pub(super) fn mcp_project(&mut self, args: ProjectArgs, call: McpCall, ctx: &egui::Context) {
         let path = args.path.map(|path| path.to_path_buf());
         let refused = match (args.action.as_str(), path) {
-            ("open", Some(path)) => {
-                let opening = Opening {
-                    path,
-                    calls: vec![call],
-                    by_user: false,
-                    let_go: LetGo::default(),
-                    read: None,
+            ("open", path) => {
+                let from = match (path, args.recovery) {
+                    (Some(path), None) => Ok(Source::File(path)),
+                    (None, Some(id)) => self.recovery.take(&id).map(Source::Left),
+                    (None, None) => Err("path: the file to open is needed".to_owned()),
+                    (Some(_), Some(_)) => Err("path, recovery: only one can be opened".to_owned()),
                 };
-                return self.open_project_at(opening, args.drop_unsaved == Some(true), ctx);
+                match from {
+                    Ok(from) => {
+                        let opening = Opening {
+                            from,
+                            calls: vec![call],
+                            by_user: false,
+                            let_go: LetGo::default(),
+                            read: None,
+                        };
+                        let drops = args.drop_unsaved == Some(true);
+                        return self.open_project_at(opening, drops, ctx);
+                    }
+                    Err(e) => e,
+                }
             }
             ("add", Some(path)) => return self.add_groups_at(path, Some(call)),
-            ("open" | "add", None) => "path: the file to open is needed".to_owned(),
+            ("add", None) => "path: the file to open is needed".to_owned(),
+            ("list_recovery", _) => {
+                let all = self.recovery.list();
+                return self.answer(call, Ok(all));
+            }
+            ("delete_recovery", _) => {
+                let id = args.recovery.unwrap_or_default();
+                match self.recovery.take(&id) {
+                    Ok(left) => {
+                        let deleted = recovery::delete(left);
+                        return self.tell_outcome(vec![call], Ok(deleted), Vec::new());
+                    }
+                    Err(e) => e,
+                }
+            }
             ("save", path) => {
                 let own = path.is_none();
                 match path.or_else(|| self.project_file.target().map(Path::to_owned)) {
@@ -321,7 +411,9 @@ impl XafsViewApp {
                         .to_owned(),
                 }
             }
-            (other, _) => format!("unknown action {other:?}; one of open, add, save"),
+            (other, _) => format!(
+                "unknown action {other:?}; one of open, add, save, list_recovery, delete_recovery"
+            ),
         };
         self.answer(call, Err(refused));
     }
@@ -360,6 +452,7 @@ impl XafsViewApp {
             opening.read = None;
         }
         let mut save = Save {
+            asked: recovery::now(),
             path,
             own,
             groups: self.session.groups.len(),
@@ -371,7 +464,7 @@ impl XafsViewApp {
             Doing::Nothing | Doing::Closing => Saving::start(save, root, Vec::new(), known),
             Doing::Reading(opening) => {
                 self.jobs = Default::default();
-                let next = file_name_of(&opening.path);
+                let next = opening.from.name();
                 (self.status).info(format!("{next}: will be opened once {file} is saved."));
                 self.project_file.next = Some(Then::Open(opening).into());
                 Saving::start(save, root, Vec::new(), known)
@@ -399,7 +492,7 @@ impl XafsViewApp {
     /// A client who `drops` the session lets go of it as it is now.
     fn open_project_at(&mut self, mut opening: Opening, drops: bool, ctx: &egui::Context) {
         self.apply_ended(ctx);
-        let file = file_name_of(&opening.path);
+        let file = opening.from.name();
         if self.jobs.busy() && !self.project_file.reading() {
             return self.refuse_opening(opening, JOB_BUSY);
         }
@@ -419,7 +512,7 @@ impl XafsViewApp {
         }
         let next = self.project_file.next.take().map(|next| next.then);
         match next.or_else(|| self.stop_reading().map(Then::Open)) {
-            Some(Then::Open(before)) if before.path == opening.path => {
+            Some(Then::Open(before)) if before.from.path() == opening.from.path() => {
                 if before.by_user {
                     opening.by_user = true;
                     opening.let_go = before.let_go;
@@ -489,6 +582,7 @@ impl XafsViewApp {
         self.mcp_job_reply = None;
         self.mcp_feff_reply = None;
         self.mcp_shot_replies.clear();
+        self.recovery.leave();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -543,10 +637,7 @@ impl XafsViewApp {
             return;
         };
         let (go_on, what_comes) = match then {
-            Then::Open(opening) => (
-                "Open",
-                format!("{} takes its place.", file_name_of(&opening.path)),
-            ),
+            Then::Open(opening) => ("Open", format!("{} takes its place.", opening.from.name())),
             Then::Close { .. } => ("Close", "The window closes.".to_owned()),
         };
         let file = (self.project_file.at.as_ref()).map(|known| file_name_of(&known.path));
@@ -594,21 +685,32 @@ impl XafsViewApp {
         if let Some(read) = opening.read.take() {
             return self.take_place(opening, *read, ctx);
         }
-        let file = file_name_of(&opening.path);
-        let from = opening.path.clone();
+        let file = opening.from.name();
+        let path = opening.from.path();
+        let find_project = match &opening.from {
+            Source::File(_) => None,
+            Source::Left(left) => Some(left.notes().find_project()),
+        };
         let ctx = ctx.clone();
         #[cfg(test)]
         let held = HELD.take();
         self.jobs.start(&format!("Opening {file}"), 0, move |_| {
             #[cfg(test)]
             wait(held);
-            let read = feffit::project::open(&from).and_then(|(root, state)| {
-                let known = Known {
-                    path: from,
-                    state,
-                    kept: Some(digest(&root)),
-                };
-                Ok((Project::take(root)?, known))
+            let read = Known::read(path).and_then(|(known, mut root)| match find_project {
+                None => Ok(Read {
+                    digest: digest(&root),
+                    project: Project::take(root)?,
+                    at: Ok(Some(known)),
+                }),
+                Some(find_project) => {
+                    Notes::take(&mut root.attributes);
+                    Ok(Read {
+                        digest: digest(&root),
+                        project: Project::take(root)?,
+                        at: find_project(),
+                    })
+                }
             });
             let read = read.map_err(|e| e.to_string());
             Box::new(move |app: &mut Self| app.end_opening(read, &ctx))
@@ -617,26 +719,30 @@ impl XafsViewApp {
     }
 
     fn refuse_opening(&mut self, opening: Opening, why: &str) {
-        let refused = format!("{}: not opened: {why}", file_name_of(&opening.path));
+        let refused = format!("{}: not opened: {why}", opening.from.name());
         self.tell_outcome(opening.calls, Err(refused), Vec::new());
+        self.offer_again(opening.from);
+    }
+
+    fn offer_again(&mut self, from: Source) {
+        if let Source::Left(left) = from {
+            self.recovery.give_back(left);
+        }
     }
 
     /// Tell that something else came before `opening`.
     fn drop_opening(&mut self, opening: Opening, why: &str) {
-        let told = format!("{}: not opened; {why}.", file_name_of(&opening.path));
+        let told = format!("{}: not opened; {why}.", opening.from.name());
         self.status.info(told.clone());
         for call in opening.calls {
             self.answer(call, Err(told.clone()));
         }
+        self.offer_again(opening.from);
     }
 
     /// Have what was read take the place of the session, or say why there is
     /// nothing.
-    pub(super) fn end_opening(
-        &mut self,
-        read: Result<(Project, Known), String>,
-        ctx: &egui::Context,
-    ) {
+    pub(super) fn end_opening(&mut self, read: Result<Read, String>, ctx: &egui::Context) {
         let Some(mut opening) = self.stop_reading() else {
             return;
         };
@@ -645,24 +751,38 @@ impl XafsViewApp {
                 opening.read = Some(Box::new(read));
                 self.end_session(Then::Open(opening), None, ctx);
             }
-            Err(e) => self.refuse_opening(opening, &format!("{e}.")),
+            Err(e) => {
+                if let Source::Left(left) = &mut opening.from {
+                    left.is_damaged(&e);
+                }
+                self.refuse_opening(opening, &format!("{e}."));
+            }
         }
     }
 
-    fn take_place(
-        &mut self,
-        opening: Opening,
-        (project, known): (Project, Known),
-        ctx: &egui::Context,
-    ) {
+    fn take_place(&mut self, opening: Opening, read: Read, ctx: &egui::Context) {
+        let Read {
+            project,
+            digest,
+            at,
+        } = read;
         let of_saves = std::mem::take(&mut self.project_file.notes);
         let gpu = self.gpu.clone();
         self.open_project(project, &gpu, ctx);
-        let Opening { path, calls, .. } = opening;
+        let Opening { from, calls, .. } = opening;
         let groups = 0..self.session.groups.len();
-        let (opened, of_groups) = self.told_of(&file_name_of(&path), "opened", groups);
+        let (mut opened, of_groups) = self.told_of(&from.name(), "opened", groups);
         let notes = of_saves.into_values().chain(of_groups).collect();
-        self.project_file.at = Some(known);
+        self.project_file.at = at.unwrap_or_else(|why| {
+            opened += &format!(
+                " The session has no file any more, and \"Save project\" asks for one: {why}."
+            );
+            None
+        });
+        self.recovery.begin(match from {
+            Source::Left(left) => Some((left, digest)),
+            Source::File(_) => None,
+        });
         self.tell_outcome(calls, Ok(opened), notes);
     }
 
@@ -760,6 +880,7 @@ impl XafsViewApp {
             ..
         } = saving;
         let Save {
+            asked,
             path,
             groups,
             left_out,
@@ -770,6 +891,9 @@ impl XafsViewApp {
         let mut instead = "";
         let outcome = match written {
             Some(Ok((known, note))) => {
+                if left_out.is_empty() {
+                    self.recovery.saved(asked, known.kept);
+                }
                 self.project_file.at = Some(known);
                 self.project_file.notes.remove(&path);
                 let note = note.map_or_else(String::new, |note| {
@@ -820,6 +944,7 @@ impl XafsViewApp {
                 let not_done = then.as_ref().map_or_else(String::new, Then::not_done);
                 if let Some(Then::Open(opening)) = then {
                     calls.extend(opening.calls);
+                    self.offer_again(opening.from);
                 }
                 Err(format!("{e}{not_done}.{instead}"))
             }
@@ -846,7 +971,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn wait(held: Option<Receiver<()>>) {
+pub(super) fn wait(held: Option<Receiver<()>>) {
     if let Some(held) = held {
         held.recv().expect("the test lets this die");
     }

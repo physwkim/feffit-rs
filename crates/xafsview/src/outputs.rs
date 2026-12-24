@@ -85,6 +85,13 @@ impl Saving {
     }
 }
 
+/// A file of the program's own state, `new` or there already, to be held by a
+/// lock.
+pub(crate) fn own_file(path: &Path, new: bool) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create_new(new).open(path)
+}
+
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
 #[derive(Clone, Copy)]

@@ -137,6 +137,19 @@ versioned independently.
 - **File → Write text files** writes the `.xmu`, χ, `.bkg`, `.dat` and
   `.fit` files of every group there is, as the runs write them (MCP
   `folders` `write_text_files`).
+- **Project files**: File → Save project writes the whole session (groups
+  with their settings and results, the fits, the Atoms and Feff tabs, the
+  analysis windows and the in-situ map) to one HDF5 file, and File → Open
+  project goes on from it; File → Add groups from project… takes the
+  groups alone. Saving and opening run beside the work. Work that is in no
+  file is asked about before a project takes its place or the window
+  closes, and so is a fit or FEFF run that is still going when the window
+  closes. A file that another program has changed since is not replaced by
+  Save project, and one that is no project not at all. Unsaved work is
+  kept in a recovery file in the program's own folder, renewed every two to
+  four minutes while work goes on, and offered at the next start after a
+  crash or a power cut. Over MCP: `project`, which needs `drop_unsaved` to
+  replace unsaved work.
 
 ### Changed
 
