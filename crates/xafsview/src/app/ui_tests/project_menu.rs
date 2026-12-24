@@ -567,3 +567,44 @@ fn of_two_projects_the_one_asked_for_last_is_opened() {
     assert_eq!(user.told(), "b.h5: opened 2 group(s).");
     user.gone();
 }
+
+/// Of a session that is gone, the log alone can name what a run left.
+#[test]
+fn a_feff_run_under_way_when_a_project_is_opened_is_told_of_in_the_log() {
+    use crate::outputs::run_into;
+    let mut user = User::new("menufeff");
+    user.save_as("a.h5");
+    user.wait();
+    let runs = [0, 1].map(|_| {
+        let run = user.h.state_mut().feff_tab.run_by_hand();
+        user.open("a.h5");
+        user.wait();
+        run
+    });
+    let app = user.h.state_mut();
+    assert_eq!(app.feff_tab.mcp_poll(), Some(Err("No run yet.".to_owned())));
+    app.status.clear();
+
+    let (mut folders, mut told) = (Vec::new(), Vec::new());
+    for (n, run) in runs.iter().enumerate().rev() {
+        let ran = run_into(&user.dir, "feff", |dir| {
+            folders.push(dir.to_owned());
+            put_files(dir, &[("log.dat", "unknown card")]);
+            Err(format!("unknown card {n}"))
+        });
+        run.send(ran.map(|(_, ran)| ran)).unwrap();
+        user.step();
+        user.step();
+        let folder = folders.last().unwrap().display();
+        told.push(format!(
+            "ERROR: FEFF, under way when a project was opened: Run failed: unknown card {n} \
+             (its files are in {folder})"
+        ));
+        assert_eq!(user.log(), told.join("\n"));
+    }
+    for folder in folders {
+        assert!(folder.join("log.dat").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    user.gone();
+}

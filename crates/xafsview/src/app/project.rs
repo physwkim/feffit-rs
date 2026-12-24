@@ -221,6 +221,10 @@ impl XafsViewApp {
         restore(&mut self.insitu, insitu);
         restore(&mut self.watcher, watcher);
         restore(&mut self.atoms_tab, atoms_tab);
+        self.left_runs = old.left_runs;
+        if old.feff_tab.running() {
+            self.left_runs.push(std::mem::take(&mut old.feff_tab));
+        }
         // The old one removes the folder of its last run, had that failed.
         self.feff_tab = old.feff_tab;
         (self.feff_tab).restore(feff_tab.unwrap_or_else(|| FeffTab::default().saved()));
@@ -239,6 +243,24 @@ impl XafsViewApp {
         {
             let gone = "a project was opened before this was done; its result is dropped";
             self.answer(call, Err(gone.to_owned()));
+        }
+    }
+
+    /// Tell how the runs of FEFF ended that were under way when a project was
+    /// opened: nothing else names the folder of one that failed.
+    pub(super) fn poll_left_runs(&mut self, ctx: &egui::Context) {
+        let status = &mut self.status;
+        self.left_runs.retain_mut(|run| {
+            let when = "FEFF, under way when a project was opened";
+            match run.mcp_poll() {
+                None => return true,
+                Some(Ok(ran)) => status.info(format!("{when}: {ran}")),
+                Some(Err(e)) => status.error(format!("{when}: {e}")),
+            }
+            false
+        });
+        if !self.left_runs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 

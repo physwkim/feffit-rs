@@ -14659,7 +14659,7 @@ mod held_results {
         "folders": sub_base_draft;
         "about": about_open;
         "log": status;
-        _: jobs, project_file, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
+        _: jobs, project_file, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
             mcp_shot_replies, mcp_shot_tx, mcp_shot_rx,
     }
 

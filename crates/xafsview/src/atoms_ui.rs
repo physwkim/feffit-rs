@@ -855,6 +855,20 @@ impl FeffTab {
         self.last.as_ref()?.as_ref().ok()
     }
 
+    /// Whether a run is not known to have ended.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// A run that ends as the test says.
+    #[cfg(test)]
+    pub fn run_by_hand(&mut self) -> std::sync::mpsc::Sender<Result<RunSummary, FailedRun>> {
+        let (tx, rx) = channel();
+        self.rx = Some(rx);
+        self.running = true;
+        tx
+    }
+
     /// MCP `run_feff`: the backend selector, then Run FEFF — refused like the
     /// disabled button while a run is in flight or the input is empty.
     pub fn mcp_start(

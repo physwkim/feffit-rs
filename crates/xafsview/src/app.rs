@@ -259,6 +259,8 @@ pub struct XafsViewApp {
     atoms_tab: AtomsTab,
     /// The Feff tab state (edit feff.inp / run FEFF).
     feff_tab: FeffTab,
+    /// Those of the sessions a project took the place of while FEFF ran.
+    left_runs: Vec<FeffTab>,
     /// The 3D Plot Sites cluster viewer (its own `rsplot` scene).
     plot_sites: PlotSitesWindow,
     /// The shared `feff.inp` text, written by Atoms and edited/run by Feff.
@@ -618,6 +620,7 @@ impl XafsViewApp {
             insitu,
             atoms_tab: AtomsTab::default(),
             feff_tab: FeffTab::default(),
+            left_runs: Vec::new(),
             plot_sites,
             feff_inp: String::new(),
             sub_base_draft: None,
@@ -5938,6 +5941,7 @@ impl eframe::App for XafsViewApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_saves(ctx);
+        self.poll_left_runs(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.close_after_saves(ctx);
         }
