@@ -1,6 +1,7 @@
 //! The file of the session: saving to it, and opening another, while the
 //! window goes on.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -26,6 +27,9 @@ pub(super) struct ProjectFile {
     doing: Doing,
     /// What is to be done once every save is.
     next: Option<Next>,
+    /// What the last save to each file said of the one it replaced, for the log
+    /// of the session after this one.
+    notes: BTreeMap<PathBuf, LogEntry>,
 }
 
 /// A project file as this program last read or wrote it.
@@ -134,7 +138,7 @@ impl Saving {
         let known = known.filter(|known| writing.own && known.path == path);
         let expected = known.map(|known| known.state);
         #[cfg(test)]
-        let held = HELD.take();
+        let (held, noted) = (HELD.take(), NOTED.take());
         std::thread::spawn(move || {
             #[cfg(test)]
             wait(held);
@@ -142,6 +146,8 @@ impl Saving {
             let named = check_named(&path).map_err(|e| io::Error::other(e).into());
             let saved = named
                 .and_then(|()| feffit::project::save(&path, &root, "XAFSView", version, expected));
+            #[cfg(test)]
+            let saved = saved.map(|(state, note)| (state, note.or(noted)));
             let _ = tx.send(saved.map(|(state, note)| {
                 let kept = Some(digest(&root));
                 (Known { path, state, kept }, note)
@@ -649,11 +655,13 @@ impl XafsViewApp {
         (project, known): (Project, Known),
         ctx: &egui::Context,
     ) {
+        let of_saves = std::mem::take(&mut self.project_file.notes);
         let gpu = self.gpu.clone();
         self.open_project(project, &gpu, ctx);
         let Opening { path, calls, .. } = opening;
         let groups = 0..self.session.groups.len();
-        let (opened, notes) = self.told_of(&file_name_of(&path), "opened", groups);
+        let (opened, of_groups) = self.told_of(&file_name_of(&path), "opened", groups);
+        let notes = of_saves.into_values().chain(of_groups).collect();
         self.project_file.at = Some(known);
         self.tell_outcome(calls, Ok(opened), notes);
     }
@@ -763,7 +771,12 @@ impl XafsViewApp {
         let outcome = match written {
             Some(Ok((known, note))) => {
                 self.project_file.at = Some(known);
-                let note = note.map_or_else(String::new, |note| format!("; {note}"));
+                self.project_file.notes.remove(&path);
+                let note = note.map_or_else(String::new, |note| {
+                    let told = LogEntry::info(format!("{file}: {note}."));
+                    self.project_file.notes.insert(path, told);
+                    format!("; {note}")
+                });
                 let saved = format!("Saved {groups} group(s) to {file}");
                 if left_out.is_empty() {
                     Ok(format!("{saved}{note}"))
@@ -826,6 +839,9 @@ thread_local! {
     /// What the next write or read of a project started on this thread waits
     /// for. It dies where the sender is dropped unused.
     pub(super) static HELD: std::cell::RefCell<Option<Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// What the next save started on this thread says of the file it replaced.
+    pub(super) static NOTED: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
 

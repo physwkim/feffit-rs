@@ -11,7 +11,7 @@ use feffit::project::{Group, Member, Stored as _};
 use serde_json::json;
 
 use super::super::project::Saved;
-use super::super::project_file::HELD;
+use super::super::project_file::{HELD, NOTED};
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
 use feffit::feffdat::FeffPath;
@@ -1153,6 +1153,47 @@ fn what_is_done_while_a_project_is_read_is_asked_about() {
     assert_eq!(user.line(), "a.h5: not opened; the window closes.");
     assert_eq!(user.question()[1], "The window closes.");
     assert!(!user.under_way());
+    user.gone();
+}
+
+/// The log it was told in is gone with the session.
+#[test]
+fn what_a_save_says_of_its_file_is_told_after_an_opening_too() {
+    let mut user = User::new("asknote");
+    user.copy("b.h5");
+    user.open("b.h5");
+    let note = "the new file could not be given the owner of the one it replaced";
+    NOTED.set(Some(note.to_owned()));
+    let word = User::hold();
+    crate::desktop::SAVE_TO.set(Some(user.dir.join("a.h5")));
+    user.answer("Save");
+    let reading = User::hold();
+    word.send(()).unwrap();
+    user.saves();
+    let saved = format!("Saved 1 group(s) to a.h5; {note}.");
+    assert_eq!(user.line(), saved);
+    reading.send(()).unwrap();
+    let opened = "b.h5: opened 1 group(s).";
+    assert_eq!(user.told(), opened);
+    assert_eq!(user.log(), format!("INFO: a.h5: {note}.\nINFO: {opened}"));
+    user.open("b.h5");
+    user.wait();
+    assert_eq!(user.log(), format!("INFO: {opened}"));
+
+    // Of each file, what the last save said.
+    for (last, told) in [
+        (Some(note), format!("INFO: b.h5: {note}.\nINFO: {opened}")),
+        (None, format!("INFO: {opened}")),
+    ] {
+        for note in [Some(note), last] {
+            NOTED.set(note.map(str::to_owned));
+            user.save();
+            user.saves();
+        }
+        user.open("b.h5");
+        user.wait();
+        assert_eq!(user.log(), told);
+    }
     user.gone();
 }
 
