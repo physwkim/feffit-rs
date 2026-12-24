@@ -1,5 +1,6 @@
 //! The name and the write of every file XAFSView puts on disk. A path the user
-//! named is written as it is ([`write_named`], [`Outputs::write_typed`]). Under
+//! named in a dialog is written as it is ([`write_named`]); a stem typed into a
+//! field goes over XAFSView's own files alone ([`Outputs::write_typed`]). Under
 //! a name of XAFSView's own choosing ([`Outputs::place`]) a file is replaced
 //! only when it is ours to replace ([`Owner`]); anything else keeps its name and
 //! the output takes the first free `_2`, `_3`, …. The files of a group that share
@@ -19,7 +20,9 @@ use std::time::{Duration, Instant};
 use feffit::newfile::{NewFile, followed, is_at};
 use feffit::xasdata::XasGroup;
 
-use crate::chi_io::{NO_VALUE, XMU_COLUMNS, XMU_SOURCE, one_line, provenance_identity};
+use crate::chi_io::{
+    NO_VALUE, XMU_COLUMNS, XMU_SOURCE, is_provenance, one_line, provenance_identity,
+};
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 use crate::session::Groups;
 
@@ -334,6 +337,13 @@ impl Sources {
     fn hold(&self, path: &Path) -> bool {
         path.canonicalize().is_ok_and(|p| self.0.contains(&p))
     }
+
+    /// Whether a group's file may go over the `file` at `path` where the user
+    /// typed its name: the user may well mean the files of another group.
+    fn spare(&self, path: &Path, mut file: &File) -> bool {
+        let of_a_group = |_| is_provenance(file);
+        !self.hold(path) && (is_empty(file) || file.rewind().is_ok_and(of_a_group))
+    }
 }
 
 /// Where the `.xmu` files written together go: no two under one name in a
@@ -618,18 +628,18 @@ impl<const N: usize> Outputs<N> {
         Written::of(files.into_iter().map(|(path, _)| path), put)
     }
 
-    /// Write the files of a `stem` the user typed, all or none. What has the name
-    /// of one is replaced if it `may_replace` that, given the file and its path.
+    /// Write the files of a `stem` the user typed, all or none, over none but
+    /// XAFSView's own.
     pub(crate) fn write_typed(
         &self,
         dir: Option<&Path>,
         stem: &Stem,
         owner: &Owner,
         contents: [Option<String>; N],
-        may_replace: impl Fn(&Path, &File) -> bool,
+        sources: &Sources,
     ) -> Written {
         self.write(dir, stem, &contents, |files| {
-            put_typed(files, &owner.made(), may_replace)
+            put_typed(files, &owner.made(), |path, file| sources.spare(path, file))
         })
     }
 }
@@ -1818,7 +1828,7 @@ mod tests {
         };
         let typed = || {
             let stem = CHI.typed_stem("cu").unwrap();
-            CHI.write_typed(Some(&dir), &stem, &owner, contents(), |_, _| true)
+            CHI.write_typed(Some(&dir), &stem, &owner, contents(), &Sources::of(&groups))
         };
         let theirs = claim(&dir.join("cur.chi"), false, Duration::ZERO).unwrap();
         assert_eq!(write(), dir.join("cu_2k.chi"));
@@ -1829,12 +1839,13 @@ mod tests {
             "cuk.bkg: not written without cur.chi",
         ];
         assert_eq!(typed().failed, failed);
-        theirs.write(b"theirs").unwrap();
+        let of_another = "# data  : theirs\r\n# chi: from theirs.dat\r\n";
+        theirs.write(of_another.as_bytes()).unwrap();
         theirs.take_place().unwrap();
         assert_eq!(typed().failed, failed, "a set is not whole with one of it");
         drop(theirs);
         assert_eq!(write(), dir.join("cu_2k.chi"));
-        assert_eq!(texts(&dir)["cur.chi"], "theirs");
+        assert_eq!(texts(&dir)["cur.chi"], of_another);
         assert_eq!(typed().whole().unwrap().paths.len(), 4);
         assert_eq!(write(), dir.join("cuk.chi"));
         assert_eq!(texts(&dir).len(), 8);
@@ -1923,7 +1934,13 @@ mod tests {
         assert_eq!(texts(&out), before);
         let stem = CHI.typed_stem("cu").unwrap();
         let owner = Owner::of_group(&groups, 0);
-        let typed = CHI.write_typed(Some(&out), &stem, &owner, of_run("now"), |_, _| true);
+        let typed = CHI.write_typed(
+            Some(&out),
+            &stem,
+            &owner,
+            of_run("now"),
+            &Sources::of(&groups),
+        );
         assert_eq!(typed.failed, failed);
         let path = out.join("cuk.chi");
         let e = write_named(&path, &"text".repeat(9000)).unwrap_err();
@@ -1966,7 +1983,13 @@ mod tests {
         let write = |typed: bool, run: &str| {
             if typed {
                 let stem = CHI.typed_stem("cu").unwrap();
-                CHI.write_typed(Some(&dir), &stem, &owner, of_run(run), |_, _| true)
+                CHI.write_typed(
+                    Some(&dir),
+                    &stem,
+                    &owner,
+                    of_run(run),
+                    &Sources::of(&groups),
+                )
             } else {
                 let mut places = CHI.session_places(&groups, &[0], |_| Some(dir.clone()));
                 places.write(0, of_run(run))
@@ -2148,7 +2171,7 @@ mod tests {
             let content = [Some("e mu\n".to_owned())];
             let written = if typed {
                 let stem = XMU.typed_stem("out.xmu").unwrap();
-                XMU.write_typed(Some(&dir), &stem, &Owner::Scan(None), content, |_, _| true)
+                XMU.write_typed(Some(&dir), &stem, &Owner::Scan(None), content, &sources)
             } else {
                 XMU.place(&sources, "out", Some(dir.clone()), Owner::Scan(None))
                     .write(content)

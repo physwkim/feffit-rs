@@ -279,7 +279,8 @@ versioned independently.
   field's range.
 - AUTOBK and FEFFIT outputs no longer replace a `.chi`, `.bkg`, `.dat`
   or `.fit` file that was not written for the same group and source;
-  they take `_2`, `_3`, … instead.
+  they take `_2`, `_3`, … instead. A name typed into Output file goes
+  over files XAFSView wrote alone, and is refused over any other.
 - Save Items no longer replaces a table that holds groups not in the
   current run; it writes `save_items_2_*.txt` instead.
 - A FEFF10 run that FEFF gives up on ends with its error on Linux too; it

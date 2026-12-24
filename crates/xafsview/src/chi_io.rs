@@ -12,6 +12,9 @@
 //! reduction parameters and the raw source header it embeds live on the
 //! [`XasGroup`], not on the transform output.
 
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, Read as _};
+
 use feffit::digits::{given, statistic};
 use feffit::xasdata::XasGroup;
 
@@ -29,11 +32,23 @@ pub(crate) fn one_line(text: &str) -> String {
     line
 }
 
+const DATA: &str = "# data  : ";
+const CHI_FROM: &str = "# chi: from ";
+
 /// The first lines of [`provenance_header`]: the group and its source, by which
 /// a file is known as this group's ([`crate::outputs::Owner::Group`]).
 pub(crate) fn provenance_identity(g: &XasGroup) -> String {
     let label = one_line(&g.label);
-    format!("# data  : {label}\r\n# chi: from {}\r\n", source_of(g))
+    format!("{DATA}{label}\r\n{CHI_FROM}{}\r\n", source_of(g))
+}
+
+/// Whether a file begins with the [`provenance_identity`] of some group.
+pub(crate) fn is_provenance(file: &File) -> bool {
+    let mut lines = BufReader::new(file.take(1 << 16)).lines();
+    [DATA, CHI_FROM].iter().all(|start| {
+        let line = lines.next().and_then(Result::ok);
+        line.is_some_and(|line| line.starts_with(start))
+    })
 }
 
 /// The source a header names for `g`: the file it was read from, or what a tool

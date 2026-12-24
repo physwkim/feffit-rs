@@ -8777,6 +8777,58 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A name typed into Output file goes over what XAFSView wrote for any group,
+    /// and over no file of the user's nor one that a group was read from.
+    #[test]
+    fn a_typed_name_goes_over_no_file_but_xafsviews_own() {
+        let dir = folder("typedover", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        h.state_mut().saving = Saving::Text;
+        load(&mut h, &[dir.join("cu.dat")]);
+        let run = |h: &mut Harness<'static, XafsViewApp>, typed: &str| {
+            h.state_mut().tab = Tab::Autobk;
+            h.run();
+            h.get_by_label("Output file").click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label("Output file").type_text(typed);
+            h.run();
+            let said = ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply });
+            said.unwrap_or_else(|e| e)
+        };
+        for stem in ["theirs", "mine", "again"] {
+            let said = run(&mut h, stem);
+            assert!(said.contains(&format!(" · saved {stem}k.chi")), "{said}");
+        }
+        std::fs::write(dir.join("minek.chi"), "notes of the user's\n").unwrap();
+        h.state_mut()
+            .session
+            .change(0, |g| g.label = "other".to_owned());
+        let mut of_a_file = h.state().session.groups[0].clone();
+        of_a_file.filename = Some(dir.join("theirsk.chi"));
+        h.state_mut().session.add_group(of_a_file);
+        h.state_mut().session.current = Some(0);
+        h.state_mut().session.selected = [0].into();
+        let mut before = files_under(&dir);
+        for stem in ["theirs", "mine"] {
+            let said = run(&mut h, stem);
+            let why = format!("{stem}k.chi: another file has this name already");
+            assert!(said.contains(&why), "{said}");
+            assert!(files_under(&dir) == before, "{stem}");
+        }
+        let said = run(&mut h, "again");
+        assert!(said.contains(" · saved againk.chi"), "{said}");
+        let mut now = files_under(&dir);
+        let again = |path: &std::path::PathBuf| file_name_of(path).starts_with("again");
+        let of_run: Vec<_> = now.extract_if(.., |path, _| again(path)).collect();
+        for (path, text) in of_run {
+            assert!(text.starts_with(b"# data  : other"), "{}", path.display());
+            assert!(before.remove(&path).is_some());
+        }
+        assert!(now == before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn what_a_write_says_of_a_folder_is_told_in_the_log_alone() {
         let mut h = harness();

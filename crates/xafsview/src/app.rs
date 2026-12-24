@@ -3374,6 +3374,7 @@ impl XafsViewApp {
     ) -> (Vec<Vec<std::path::PathBuf>>, NotWritten) {
         let idxs: Vec<usize> = idxs.into_iter().collect();
         let mut places = self.chi_places(if typed == Ok(None) { &idxs } else { &[] });
+        let sources = Sources::of(&self.session.groups);
         let mut saved = Vec::new();
         let mut failed = Vec::new();
         for i in idxs {
@@ -3395,7 +3396,7 @@ impl XafsViewApp {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
                     let owner = Owner::of_group(&self.session.groups, i);
-                    outputs::CHI.write_typed(dir.as_deref(), stem, &owner, files, |_, _| true)
+                    outputs::CHI.write_typed(dir.as_deref(), stem, &owner, files, &sources)
                 }
                 None => places.write(i, files),
             };
