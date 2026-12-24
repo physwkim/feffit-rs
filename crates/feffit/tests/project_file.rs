@@ -1164,9 +1164,9 @@ fn a_file_that_is_no_project_is_not_replaced() {
     for bytes in files {
         fs::write(&path, &bytes).unwrap();
         let error = write(&path, &small()).unwrap_err();
-        assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
-        let error = error.to_string();
-        assert!(error.starts_with("not an XAFSView project: it "), "{error}");
+        assert!(matches!(error, ProjectError::Foreign(_)), "{error}");
+        let words = "a file is there that is not an XAFSView project, and it is not replaced: it ";
+        assert!(error.to_string().starts_with(words), "{error}");
         assert!(fs::read(&path).unwrap() == bytes);
         assert_eq!(beside(&path), ["a.h5"]);
     }
@@ -1199,7 +1199,7 @@ fn a_project_that_cannot_be_opened_is_replaced_if_it_says_what_it_is() {
         };
         let written = write(&path, &small());
         assert_eq!(
-            matches!(written, Err(ProjectError::NotAProject(_))),
+            matches!(written, Err(ProjectError::Foreign(_))),
             is_foreign,
             "{at}: {written:?}"
         );
@@ -1242,7 +1242,7 @@ fn a_file_that_came_during_the_writing_is_not_replaced_unless_it_is_a_project() 
             fs::rename(&other, &path).unwrap();
         });
         let error = error.unwrap_err();
-        assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
+        assert!(matches!(error, ProjectError::Foreign(_)), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "# energy mu");
         assert_eq!(beside(&path), ["a.h5", "scan.h5"]);
     }
@@ -1313,6 +1313,7 @@ fn a_file_is_replaced_only_as_it_was_last_seen() {
             }
             let error = saved.unwrap_err();
             assert!(matches!(error, ProjectError::Changed), "{what}: {error}");
+            assert!(error.to_string().ends_with(", and it is not replaced"));
             assert!(fs::read(&path).ok() == changed, "{what}");
             assert_eq!(beside(&path), ["a.h5"], "{what}");
             fs::remove_file(&path).unwrap();
@@ -1322,7 +1323,7 @@ fn a_file_is_replaced_only_as_it_was_last_seen() {
     let (state, _) = write_over(&path, &small(), None).unwrap();
     fs::write(&path, "# energy mu").unwrap();
     let error = write_over(&path, &new, Some(state)).unwrap_err();
-    assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
+    assert!(matches!(error, ProjectError::Foreign(_)), "{error}");
 }
 
 #[test]

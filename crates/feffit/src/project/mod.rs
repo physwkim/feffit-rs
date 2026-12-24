@@ -80,6 +80,8 @@ pub enum ProjectError {
     Io(io::Error),
     /// The file is something else, for the reason given.
     NotAProject(String),
+    /// The file to replace is something else, for the reason given.
+    Foreign(String),
     /// The file to replace is no longer as the program knew it.
     Changed,
     /// A later version of the program wrote the file.
@@ -105,9 +107,14 @@ impl fmt::Display for ProjectError {
         match self {
             ProjectError::Io(e) => write!(f, "{e}"),
             ProjectError::NotAProject(why) => write!(f, "not an XAFSView project: {why}"),
-            ProjectError::Changed => {
-                f.write_str("another program has changed the file since it was last read or saved")
-            }
+            ProjectError::Foreign(why) => write!(
+                f,
+                "a file is there that is not an XAFSView project, and it is not replaced: {why}"
+            ),
+            ProjectError::Changed => f.write_str(
+                "another program has changed the file since it was last read or saved, \
+                 and it is not replaced",
+            ),
             ProjectError::Newer { version, creator } => write!(
                 f,
                 "the project has format version {version}, written by {creator}; \
@@ -142,8 +149,9 @@ impl From<io::Error> for ProjectError {
 /// `creator_version`. An older file there is replaced only by a complete new
 /// one: when this fails, it is as it was and nothing else is left beside it.
 /// One that another program is writing is not replaced, and neither is one that
-/// is no project, unless it is empty. A project that [`open`] refuses, of a later
-/// version or damaged, is replaced as long as its root says what it is.
+/// is no project, unless it is empty; that is [`ProjectError::Foreign`]. A project
+/// that [`open`] refuses, of a later version or damaged, is replaced as long as
+/// its root says what it is.
 ///
 /// `expected` is the state in which the last [`open`] or save here left the file
 /// at `path`. One that holds anything else by now is not replaced, which is
@@ -243,7 +251,12 @@ fn replaceable(
     let is_known = expected.map_or(Ok(false), |state| state.is_of(&old))?;
     if !is_known {
         if old.metadata()?.len() > 0 {
-            is_project(&file::Project::open(target)?.head(&HEAD))?;
+            let file = file::Project::open(target);
+            let is_ours = file.and_then(|file| is_project(&file.head(&HEAD)));
+            is_ours.map_err(|e| match e {
+                ProjectError::NotAProject(why) => ProjectError::Foreign(why),
+                e => e,
+            })?;
         }
         if expected.is_some() {
             return Err(ProjectError::Changed);
