@@ -35,7 +35,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
-use crate::outputs::{self, Owner, Places, ScanPlaces, Sources, Stem, Written};
+use crate::outputs::{self, Owner, Places, Saving, ScanPlaces, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
@@ -298,6 +298,7 @@ pub struct XafsViewApp {
     /// toggle so [`Prefs::capture`] can persist it (eframe's `save` has no
     /// `Context` to read the live visuals from).
     dark_mode: bool,
+    saving: Saving,
     /// The embedded MCP server when enabled (`--mcp` or the Settings toggle):
     /// the listener handle plus the channel its tool requests arrive on.
     /// Dropping it (toggle off) stops the server. See [`crate::mcp`].
@@ -349,6 +350,9 @@ fn unfocused_runs<'a>(
 struct Prefs {
     ui_scale: f32,
     dark: bool,
+    /// Absent from the preferences of 0.4.1 and before.
+    #[serde(default)]
+    saving: Saving,
     sub_base: Option<std::path::PathBuf>,
     data_dir: Option<std::path::PathBuf>,
     autobk_dir: Option<std::path::PathBuf>,
@@ -366,6 +370,7 @@ impl Prefs {
         Self {
             ui_scale: app.ui_scale,
             dark: app.dark_mode,
+            saving: app.saving,
             sub_base: f.sub_base.clone(),
             data_dir: f.data_dir.clone(),
             autobk_dir: f.autobk_dir.clone(),
@@ -518,6 +523,7 @@ impl XafsViewApp {
         if let Some(p) = &prefs {
             app.ui_scale = p.ui_scale;
             app.dark_mode = p.dark;
+            app.saving = p.saving;
             p.apply_folders(&mut app.session.folders);
         }
         cc.egui_ctx.set_zoom_factor(app.ui_scale);
@@ -636,6 +642,7 @@ impl XafsViewApp {
             ui_scale: DEFAULT_UI_SCALE,
             ui_scale_edited: false,
             dark_mode: true,
+            saving: Saving::default(),
             mcp: None,
             mcp_port: mcp::DEFAULT_PORT,
             mcp_job_reply: None,
@@ -1539,11 +1546,12 @@ impl XafsViewApp {
 
     /// MCP `folders`: the Folders tab — the Sub base pick (an existing folder,
     /// as the typed-path rule requires) through [`apply_sub_base`], then the
-    /// per-folder overrides ("" clears, as emptying a field does); returns the
-    /// six rows.
+    /// per-folder overrides ("" clears, as emptying a field does) and the
+    /// Settings' saving mode; returns the six rows and the mode.
     ///
     /// [`apply_sub_base`]: Self::apply_sub_base
     fn apply_mcp_folders(&mut self, a: mcp::FoldersArgs) -> Result<String, String> {
+        let saving = a.saving.as_deref().map(Saving::named).transpose()?;
         let mut not_made = None;
         if let Some(root) = &a.sub_base {
             let p = root.to_path_buf();
@@ -1567,6 +1575,7 @@ impl XafsViewApp {
                 *slot = (!p.as_os_str().is_empty()).then(|| p.to_path_buf());
             }
         }
+        self.saving = saving.unwrap_or(self.saving);
         let write = a.write_text_files == Some(true) && not_made.is_none();
         let written = write.then(|| self.write_text_files());
         let rows = self.folders_text();
@@ -1578,7 +1587,7 @@ impl XafsViewApp {
     }
 
     /// The Folders tab's six rows as text, with the tab's "folder does not
-    /// exist yet" note.
+    /// exist yet" note, and the saving mode.
     fn folders_text(&self) -> String {
         let f = &self.session.folders;
         [
@@ -1595,6 +1604,15 @@ impl XafsViewApp {
             Some(d) => format!("{name}: {} (folder does not exist yet)", d.display()),
             None => format!("{name}: (not set)"),
         })
+        .chain([format!(
+            "saving: {} (a run writes {})",
+            self.saving.name(),
+            if self.saving.runs_write() {
+                "its text files"
+            } else {
+                "no text file"
+            }
+        )])
         .collect::<Vec<_>>()
         .join("\n")
     }
@@ -2862,10 +2880,14 @@ impl XafsViewApp {
                 let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file"); a single Calc XMU is never numbered.
-                let mut places = ScanPlaces::of(&self.session.groups);
-                let xmu = match self.write_xmu_output(&mut places, idx, None) {
-                    Ok(path) => format!(" · wrote {}", file_name_of(&path)),
-                    Err(e) => format!(" · .xmu not written: {e}"),
+                let xmu = self.run_writes(|app| {
+                    let mut places = ScanPlaces::of(&app.session.groups);
+                    app.write_xmu_output(&mut places, idx, None)
+                });
+                let xmu = match xmu {
+                    None => String::new(),
+                    Some(Ok(path)) => format!(" · wrote {}", file_name_of(&path)),
+                    Some(Err(e)) => format!(" · .xmu not written: {e}"),
                 };
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
@@ -2876,6 +2898,13 @@ impl XafsViewApp {
                 false
             }
         }
+    }
+
+    /// Write what a run that has ended leaves in the folders by itself, if the
+    /// saving mode has it so. What a run says of files follows from what this
+    /// returns.
+    fn run_writes<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        self.saving.runs_write().then(|| write(self))
     }
 
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
@@ -3028,7 +3057,9 @@ impl XafsViewApp {
             }
             _ => Ok(None),
         };
-        if let Err(e) = typed {
+        if self.saving.runs_write()
+            && let Err(e) = typed
+        {
             self.status.error(e);
             return false;
         }
@@ -3119,7 +3150,9 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed);
+        let files = self.run_writes(|app| app.save_chi_outputs(reduced.iter().copied(), typed));
+        let saved_note = saved_note(&files);
+        let (saved, write_failed) = files.unwrap_or_default();
         let fail = if write_failed.is_empty() {
             String::new()
         } else {
@@ -3140,7 +3173,7 @@ impl XafsViewApp {
         let msg = if single && let Some(f) = failed.first() {
             format!("AUTOBK: {f}")
         } else if single && let Some(e0) = xanes_e0 {
-            format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV{notes}")
+            format!("XANES, normalized only (no background, no χ): E₀ = {e0:.2} eV{notes}")
         } else {
             match (single, current_info, saved.first().map(Vec::as_slice)) {
                 (true, Some(done), Some([kp, rp, ..])) => {
@@ -3149,9 +3182,8 @@ impl XafsViewApp {
                 }
                 (true, Some(done), _) => format!("{done}{fail}{notes}"),
                 _ => format!(
-                    "AUTOBK: reduced {} group(s); saved {} χ pair(s){}{fail}{drop_note}{skip_note}",
+                    "AUTOBK: reduced {} group(s){saved_note}{}{fail}{drop_note}{skip_note}",
                     reduced.len(),
-                    saved.len(),
                     part_note(reduced.iter().map(|&i| &self.session.groups[i])),
                 ),
             }
@@ -3498,10 +3530,11 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), Ok(None));
+        let files = self.run_writes(|app| app.save_chi_outputs(reduced.iter().copied(), Ok(None)));
+        let saved_note = saved_note(&files);
+        let (_, write_failed) = files.unwrap_or_default();
         let n = reduced.len();
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
-        let saved = saved.len();
         let failed_note = failed_note(&failed);
         let fail = if write_failed.is_empty() {
             String::new()
@@ -3514,7 +3547,7 @@ impl XafsViewApp {
             format!(", {} dropped (group changed or removed)", dropped.len())
         };
         let msg = format!(
-            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){part_note}{fail}{drop_note}{failed_note}."
+            "Multiple AUTOBK: reduced {n} group(s){saved_note}{part_note}{fail}{drop_note}{failed_note}."
         );
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
@@ -3650,46 +3683,50 @@ impl XafsViewApp {
         let start = self.session.groups.len();
         let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
-        let mut xmu_failed: Vec<String> = Vec::new();
         // All added first: no `.xmu` lands on a file another of them was read from.
         let added: Vec<(usize, Option<usize>)> = groups
             .into_iter()
             .map(|(group, number)| (self.session.add_group(group), number))
             .collect();
-        let mut places = ScanPlaces::of(&self.session.groups);
-        for ((idx, number), outcome) in added.into_iter().zip(outcomes) {
+        for (&(idx, _), outcome) in added.iter().zip(outcomes) {
             let label = &self.session.groups[idx].label;
             match outcome {
                 Ok(()) => reduced.push(idx),
                 Err(e) => failed.push(format!("{label}: {e}")),
             }
-            if let Err(e) = self.write_xmu_output(&mut places, idx, number) {
-                xmu_failed.push(format!("{label}: .xmu not written: {e}"));
-            }
         }
-        let written = built - xmu_failed.len();
-        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, Ok(None));
+        let files = self.run_writes(|app| {
+            let mut xmu_failed: Vec<String> = Vec::new();
+            let mut places = ScanPlaces::of(&app.session.groups);
+            for (idx, number) in added {
+                if let Err(e) = app.write_xmu_output(&mut places, idx, number) {
+                    let label = &app.session.groups[idx].label;
+                    xmu_failed.push(format!("{label}: .xmu not written: {e}"));
+                }
+            }
+            let chi = app.save_chi_outputs(start..start + built, Ok(None));
+            (xmu_failed, chi)
+        });
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
         }
-        let chi_note = if !reduced.is_empty() {
-            format!(
-                ", saved {} χ pair(s) ({} not written)",
-                chi_saved.len(),
-                chi_failed.len()
-            )
-        } else {
-            String::new()
-        };
+        let (mut xmu_note, mut chi_note) = (String::new(), String::new());
+        if let Some((xmu_failed, (chi_saved, chi_failed))) = &files {
+            let not = xmu_failed.len();
+            xmu_note = format!(" wrote {} .xmu ({not} not written),", built - not);
+            if !reduced.is_empty() {
+                let (saved, not) = (chi_saved.len(), chi_failed.len());
+                chi_note = format!(", saved {saved} χ pair(s) ({not} not written)");
+            }
+        }
+        let (xmu_failed, (_, chi_failed)) = files.unwrap_or_default();
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let failed_note = failed_note(&failed);
         let msg = format!(
-            "Batch μ(E): built {built}, wrote {written} .xmu \
-             ({} not written), build errors {build_errors}, unreadable {read_errors}, \
-             AUTOBK reduced {}{chi_note}{part_note}{failed_note}.",
-            xmu_failed.len(),
+            "Batch μ(E): built {built},{xmu_note} build errors {build_errors}, \
+             unreadable {read_errors}, AUTOBK reduced {}{chi_note}{part_note}{failed_note}.",
             reduced.len()
         );
         let wrong = [read_fail, build_fail, failed, xmu_failed, chi_failed].concat();
@@ -4462,7 +4499,7 @@ impl XafsViewApp {
         let fitted: Vec<usize> = (fits.iter())
             .filter_map(|(of, ..)| self.session.groups.place(*of))
             .collect();
-        let mut places = self.feffit_places(&fitted);
+        let mut places = self.run_writes(|app| app.feffit_places(&fitted));
         let mut beside = 0usize;
         for (of, label, outcome) in fits {
             let Some(idx_now) = self.session.groups.place(of) else {
@@ -4476,9 +4513,9 @@ impl XafsViewApp {
                 Ok((mut msg, cfg)) => {
                     fit_ok += 1;
                     let report = cfg.report_text();
-                    // The data .dat files always write; "Only FT" has no model,
-                    // so output_files omits the .fit files. Keep a plot snapshot
-                    // for the overlay (owned, so the write + push don't clash).
+                    // "Only FT" has no model, so output_files omits the .fit
+                    // files. Keep a plot snapshot for the overlay (owned, so the
+                    // write + push don't clash).
                     let plot = cfg.plot().cloned();
                     if of == focused {
                         self.feffit_tab_run.focused = Some(of);
@@ -4488,8 +4525,11 @@ impl XafsViewApp {
                         self.feffit.adopt_run(cfg);
                     }
                     if let Some(plot) = plot {
-                        match self.write_feffit_outputs(&plot, &mut places, idx_now) {
-                            Ok(written) => {
+                        let files = (places.as_mut())
+                            .map(|places| self.write_feffit_outputs(&plot, places, idx_now));
+                        match files {
+                            None => {}
+                            Some(Ok(written)) => {
                                 saved += 1;
                                 beside += written.beside.len();
                                 let n = written.paths.len();
@@ -4500,7 +4540,7 @@ impl XafsViewApp {
                                     ));
                                 }
                             }
-                            Err(e) => {
+                            Some(Err(e)) => {
                                 // The fit succeeded but its files did not land —
                                 // classify the run as failed.
                                 let m = format!(".dat/.fit not written: {e}");
@@ -4547,10 +4587,11 @@ impl XafsViewApp {
                 })
             }
         } else {
-            let mut m = format!(
-                "Feffit: fit {fit_ok}/{targets_len} group(s); saved {saved} .dat/.fit set(s){}",
-                beside_fits_note(beside)
-            );
+            let mut m = format!("Feffit: fit {fit_ok}/{targets_len} group(s)");
+            if places.is_some() {
+                let beside = beside_fits_note(beside);
+                m.push_str(&format!("; saved {saved} .dat/.fit set(s){beside}"));
+            }
             if !no_chi.is_empty() {
                 m.push_str(&format!("; {} without χ(k)", no_chi.len()));
             }
@@ -5293,10 +5334,12 @@ impl XafsViewApp {
                         // former "Multiple_data" menu).
                         let many = self.session.groups.len() > 1;
                         if widgets::action_enabled(ui, "Multiple AUTOBK", ROW_BTN, many)
-                            .on_hover_text(
+                            .on_hover_text(if self.saving.runs_write() {
                                 "Reduce every loaded group and save each \
-                                 χ(k)/χ(R) file",
-                            )
+                                 χ(k)/χ(R) file"
+                            } else {
+                                "Reduce every loaded group"
+                            })
                             .clicked()
                         {
                             multi_autobk_clicked = true;
@@ -5363,14 +5406,20 @@ impl XafsViewApp {
                             ui.horizontal(|ui| {
                                 let name = form::label(ui, INFO_LABEL_W, "Output file");
                                 let own = self.own_chi_stem();
+                                let writes = if self.saving.runs_write() {
+                                    "AUTOBK Start"
+                                } else {
+                                    "File > Write text files"
+                                };
                                 self.reduction
                                     .output_file_ui(ui, own)
                                     .labelled_by(name.id)
-                                    .on_hover_text(
-                                        "AUTOBK Start writes <stem>k.chi (χ(k)) and \
+                                    .on_hover_text(format!(
+                                        "{writes} writes <stem>k.chi (χ(k)) and \
                                          <stem>r.chi (χ(R)) into the Autobk folder",
-                                    );
+                                    ));
                             });
+                            self.unwritten_note(ui);
                             ui.horizontal(|ui| {
                                 if chi_only {
                                     ui.disable();
@@ -5609,8 +5658,9 @@ impl XafsViewApp {
         if open_clicked {
             self.open_new_file(ui.ctx());
         }
-        // "Autobk Start" runs the full reduction *and* writes the χ files; a
-        // finished change of its parameters is a live preview, without a file.
+        // "Autobk Start" is a run, which writes the χ files where the saving mode
+        // has it so; a finished change of its parameters is a live preview,
+        // without a file.
         if start_clicked {
             self.run_reduction();
         }
@@ -5846,6 +5896,12 @@ impl XafsViewApp {
                     ui.close();
                 }
                 ui.separator();
+                ui.label("Keep the work as");
+                for saving in Saving::ALL {
+                    ui.radio_value(&mut self.saving, saving, saving.label())
+                        .on_hover_text(saving.hint());
+                }
+                ui.separator();
                 // The embedded MCP server (also startable with `--mcp [port]`),
                 // for driving the app from an MCP client (Claude Code, Codex…).
                 let mut mcp_on = self.mcp.is_some();
@@ -5933,6 +5989,13 @@ impl XafsViewApp {
         }
     }
 
+    /// Say, where files of the runs are expected, that there are none.
+    fn unwritten_note(&self, ui: &mut egui::Ui) {
+        if !self.saving.runs_write() {
+            ui.weak("A run writes no text file (Settings: HDF5 project).");
+        }
+    }
+
     /// The Folders tab: pick a project Sub base folder to create and fill the five
     /// working folders (Data / Autobk / Feffit / Atoms / Results); each is also
     /// editable individually.
@@ -5951,6 +6014,7 @@ impl XafsViewApp {
                          working folders at <sub base>/{Data, Autobk, Feffit, Atoms, Results}. \
                          Each can still be changed individually below.",
                     );
+                    self.unwritten_note(ui);
                     ui.add_space(8.0);
 
                     // Form rows: fixed label column, path field filling up to the
@@ -6534,6 +6598,14 @@ fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
         n => format!(", {n} {what}"),
     };
     note(xanes, "XANES normalized only") + &note(chi_only, "χ(k) transformed only") + &counts
+}
+
+/// The status-line part counting the groups whose χ files a run of several
+/// wrote, or nothing when it writes none.
+fn saved_note<P, E>(files: &Option<(Vec<P>, E)>) -> String {
+    (files.as_ref()).map_or_else(String::new, |(saved, _)| {
+        format!("; saved {} χ pair(s)", saved.len())
+    })
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the

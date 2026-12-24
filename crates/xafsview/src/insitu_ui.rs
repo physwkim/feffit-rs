@@ -1157,7 +1157,7 @@ impl InsituWindow {
                 .add_enabled(!groups.is_empty(), egui::Button::new("Re-reduce & build"))
                 .on_hover_text(
                     "Re-run AUTOBK with the current Autobk-tab parameters \
-                     (the same run Autobk Start does, χ files included), \
+                     (the same run Autobk Start does), \
                      then rebuild the map",
                 )
                 .clicked()

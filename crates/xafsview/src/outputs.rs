@@ -18,6 +18,72 @@ use crate::chi_io::{NO_VALUE, XMU_COLUMNS, XMU_SOURCE, one_line, provenance_iden
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 use crate::session::Groups;
 
+/// How the work is kept, chosen in Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Saving {
+    #[default]
+    Project,
+    Text,
+    Both,
+}
+
+impl Saving {
+    pub(crate) const ALL: [Self; 3] = [Self::Project, Self::Text, Self::Both];
+
+    /// Whether an import, a reduction and a fit write their text files unasked.
+    pub(crate) fn runs_write(self) -> bool {
+        self != Self::Project
+    }
+
+    /// Whether the work is to be kept in a project file, also when it is in none
+    /// yet.
+    pub(crate) fn keeps_project(self) -> bool {
+        self != Self::Text
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Project => "HDF5 project",
+            Self::Text => "Text files",
+            Self::Both => "Both",
+        }
+    }
+
+    /// Its name over MCP.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Text => "text",
+            Self::Both => "both",
+        }
+    }
+
+    pub(crate) fn named(name: &str) -> Result<Self, String> {
+        let same = |saving: &Self| saving.name().eq_ignore_ascii_case(name);
+        Self::ALL.into_iter().find(same).ok_or_else(|| {
+            let names = Self::ALL.map(Self::name).join(", ");
+            format!("unknown saving {name:?}; one of {names}")
+        })
+    }
+
+    pub(crate) fn hint(self) -> String {
+        let runs = if self.runs_write() {
+            "An import, a reduction and a fit write their .xmu, .chi, .bkg, .dat and .fit \
+             files into the folders."
+        } else {
+            "An import, a reduction and a fit write no file: File > Write text files writes \
+             them."
+        };
+        let project = if self.keeps_project() {
+            "Work that is in no project file is asked about before it is lost."
+        } else {
+            "Work is asked about before it is lost only if it was opened from a project file \
+             or saved to one."
+        };
+        format!("{runs}\n{project}")
+    }
+}
+
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
 #[derive(Clone, Copy)]

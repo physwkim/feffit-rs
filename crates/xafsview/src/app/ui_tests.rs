@@ -163,6 +163,7 @@ fn autobk_start_names_a_scan_too_short_to_reduce() {
 fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     let dir = folder("multi", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
     h.get_by_label_contains(
         "AUTOBK reduced 1, saved 1 χ pair(s) (0 not written); 1 failed (first: short5:",
@@ -646,6 +647,7 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     let path = dir.join("kinds.prj");
     write_kinds_project(&path);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     assert!(h.state_mut().load_athena(path));
     h.state_mut().tab = Tab::Autobk;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
@@ -754,6 +756,7 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     std::fs::write(dir.join("std.chi"), rows).unwrap();
 
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
     h.state_mut().tab = Tab::Autobk;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
@@ -927,6 +930,7 @@ fn a_window_that_lets_nothing_through_is_told_by_group() {
     let files: Vec<_> = names.into_iter().zip(texts.iter().map(|t| &**t)).collect();
     let dir = folder("blankwindow", &files);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
     h.state_mut().tab = Tab::Autobk;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
@@ -1459,6 +1463,7 @@ fn moving_the_ft_window_leaves_chi_as_it_is() {
 fn a_job_result_follows_its_group_moved_while_the_job_runs() {
     let dir = folder("moved", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
     let app = h.state_mut();
     assert!(app.run_multi_autobk());
@@ -1491,6 +1496,7 @@ fn a_job_result_for_a_group_removed_while_the_job_runs_is_dropped() {
 fn a_change_made_while_the_job_runs_stands() {
     let dir = folder("changed", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
     let chi = || {
         let out = std::fs::read_dir(&dir).unwrap().flatten();
@@ -1552,6 +1558,7 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
         assert!(g.bkg.is_none() && g.k.is_none() && g.chi.is_none() && g.r.is_none());
     };
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("dead.dat")]);
     h.get_by_label_contains("AUTOBK reduced 1, saved 1 χ pair(s) (0 not written);");
     h.get_by_label_contains(refused);
@@ -5869,6 +5876,7 @@ fn a_chi_files_header_names_its_groups_settings() {
         &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
     );
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
     click(&mut h, "Autobk");
     for (i, kmax) in [(0, 12.0), (1, 9.0)] {
@@ -5988,6 +5996,7 @@ fn a_number_typed_counts_for_what_starts_before_its_field_is_left() {
     ];
     for (what, start) in runs {
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
         h.state_mut().session.current = Some(0);
         h.state_mut().tab = Tab::Autobk;
@@ -6697,6 +6706,7 @@ fn groups_of_the_same_name_keep_files_of_their_own() {
     }
     let out = dir.join("out");
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     h.state_mut().session.folders.autobk_dir = Some(out.clone());
     h.state_mut().session.folders.feffit_dir = Some(out.clone());
     // The k-space files written since the last look, and whose they are.
@@ -6815,6 +6825,7 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     // The file a new session names on loading `name` alone.
     let wrote = |name: &str| {
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         let ctx = h.ctx.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let paths = vec![dir.join(name)];
@@ -6840,11 +6851,14 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     for name in ["scan.xmu", "scan_2.xmu"] {
         std::fs::remove_file(dir.join(name)).unwrap();
     }
-    load(&mut harness(), &both);
+    let mut h = harness();
+    h.state_mut().saving = Saving::Text;
+    load(&mut h, &both);
     assert_eq!(start("scan.xmu"), e0, "loaded together");
     assert_eq!(start("scan_2.xmu"), e0 - 2.0, "loaded together");
 
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     let ctx = h.ctx.clone();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let args = serde_json::json!({ "stage": both, "number_outputs": true, "start": true });
@@ -6889,8 +6903,11 @@ fn a_built_xmu_with_a_number_missing_is_its_scans() {
     for time in ["first", "again"] {
         for (scan, xmu) in [("gap.dat", "gap.xmu"), ("gap.txt", "gap_2.xmu")] {
             let paths = vec![dir.join(scan)];
-            let told = output_files::ask(&mut harness(), |reply| {
-                crate::mcp::McpRequest::LoadData { paths, reply }
+            let mut h = harness();
+            h.state_mut().saving = Saving::Text;
+            let told = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
+                paths,
+                reply,
             });
             let told = told.unwrap();
             let built = told.lines().next().unwrap();
@@ -6922,6 +6939,7 @@ fn a_built_xmu_passes_over_a_name_it_cannot_read() {
     mode("cu.xmu", 0);
     let load = |name: &str| {
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         let ctx = h.ctx.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let paths = vec![dir.join(name)];
@@ -6949,6 +6967,7 @@ fn beside_an_output(test: &str, name: &str) -> (Harness<'static, XafsViewApp>, s
     std::fs::create_dir(&out).unwrap();
     std::fs::write(out.join(name), shifted(1.0)).unwrap();
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     let folders = &mut h.state_mut().session.folders;
     folders.autobk_dir = Some(out.clone());
     folders.feffit_dir = Some(out.clone());
@@ -7039,6 +7058,7 @@ fn a_groups_files_go_only_over_its_own() {
 
     for run in ["first", "second"] {
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         let app = h.state_mut();
         app.session.folders.autobk_dir = Some(out.clone());
         app.session.folders.feffit_dir = Some(out.clone());
@@ -7087,6 +7107,7 @@ fn the_files_of_a_group_tell_of_an_e0_left_behind_by_a_shift() {
     let out = dir.join("out");
     std::fs::create_dir(&out).unwrap();
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     let folders = &mut h.state_mut().session.folders;
     folders.autobk_dir = Some(out.clone());
     folders.feffit_dir = Some(out.clone());
@@ -7236,6 +7257,8 @@ mod output_files {
             /// Files that carry no mark of what they are for: one is the run's own
             /// only when it is the same to the byte.
             unmarked: bool,
+            /// Its call asks for the files, which it writes in every saving mode.
+            asked: bool,
         },
         /// The one file its argument names, on an app with groups and a fit.
         Named(NamedRun),
@@ -7261,6 +7284,15 @@ mod output_files {
                 ready,
                 run,
                 unmarked: false,
+                asked: false,
+            }
+        }
+        fn asked(ready: Ready, run: ChosenRun) -> Writes {
+            Writes::Chosen {
+                ready,
+                run,
+                unmarked: false,
+                asked: true,
             }
         }
 
@@ -7308,7 +7340,7 @@ mod output_files {
                 let mode = Some("fit".to_owned());
                 ask(h, |reply| Ask::RunFit { mode, reply })
             }),
-            "feffit_batch" => chosen(fitted, |h, _| {
+            "feffit_batch" => asked(fitted, |h, _| {
                 for args in [
                     json!({ "action": "run_all" }),
                     json!({ "action": "save_chi" }),
@@ -7326,6 +7358,7 @@ mod output_files {
                     ask(h, |reply| Ask::RunFeff { backend, reply })
                 },
                 unmarked: true,
+                asked: true,
             },
             "insitu_map" => Writes::Named(|h, path| {
                 let args = from_value(json!({ "channel": "xanes", "save": path })).unwrap();
@@ -7375,7 +7408,7 @@ mod output_files {
             | "data" | "set_params" | "deglitch" | "edit_mu" | "data_type" | "set_e0"
             | "theory" | "build_feff_inp" => SETS,
             "merge" | "align" | "difference" | "self_absorption" | "rebin" => ADDS,
-            "folders" => chosen(fitted, |h, _| {
+            "folders" => asked(fitted, |h, _| {
                 let args = from_value(json!({ "write_text_files": true })).unwrap();
                 ask(h, |reply| Ask::Folders { args, reply })
             }),
@@ -7504,6 +7537,7 @@ mod output_files {
     /// prepared it with folders elsewhere.
     fn app_on(dir: &std::path::Path, project: &str, ready: Ready) -> Harness<'static, XafsViewApp> {
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         let folders = |h: &mut Harness<'static, XafsViewApp>, project: &str| {
             let project = dir.join(project);
             let folders = &mut h.state_mut().session.folders;
@@ -7668,6 +7702,7 @@ mod output_files {
                     ready,
                     run,
                     unmarked,
+                    ..
                 } => chosen.push((name, ready, run, unmarked)),
                 Writes::Named(run) => named.push((name, run)),
             }
@@ -7698,6 +7733,7 @@ mod output_files {
         let dir = folder("plainname", &[("10:30.dat", CU_XMU)]);
         let out = dir.join("project/out");
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         load(&mut h, &[dir.join("10:30.dat")]);
         let loaded = files_under(&dir);
         assert!(loaded.contains_key(&dir.join("10_30.xmu")));
@@ -7953,6 +7989,7 @@ mod output_files {
         ];
         let dir = folder("whichfolder", &[("cu.dat", CU_XMU), ("low.dat", CU_XMU)]);
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         fitted(&mut h, &dir);
         h.state_mut().tab = Tab::Feffit;
         let name = "feffit_batch".to_owned();
@@ -8103,6 +8140,7 @@ mod output_files {
     fn write_text_files_names_no_two_files_alike() {
         let dir = folder("writetwo", &[("cu.dat", CU_XMU)]);
         let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         load(&mut h, &[dir.join("cu.dat")]);
         let again = h.state().session.groups[0].clone();
         h.state_mut().session.add_group(again);
@@ -8134,6 +8172,235 @@ mod output_files {
             assert_eq!(made(&dir), [&["cu.xmu", "cu_2.xmu"][..], &chi].concat());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What the app wrote under `dir`, by name and content: not the scans.
+    fn written_under(
+        dir: &std::path::Path,
+    ) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = files_under(dir);
+        files.retain(|path, _| {
+            let scan = path
+                .extension()
+                .is_some_and(|ext| ext.to_str().is_some_and(|ext| ext.parse::<u32>().is_ok()));
+            !scan && !["cu.dat", "low.dat", "high.dat"].contains(&&*file_name_of(path))
+        });
+        files
+    }
+
+    /// In the HDF5 mode a run leaves no file and speaks of none, in the other two
+    /// the same ones; what a call asks for is written in each.
+    #[test]
+    fn a_run_writes_as_the_saving_mode_says() {
+        let mut tools: Vec<(String, Ready, ChosenRun, bool)> = vec![(
+            "autobk_buttons".to_owned(),
+            fitted,
+            press_the_autobk_buttons,
+            false,
+        )];
+        for tool in crate::mcp::XafsMcp::tool_router().list_all() {
+            if let Writes::Chosen {
+                ready, run, asked, ..
+            } = writes(&tool.name)
+            {
+                tools.push((tool.name.into_owned(), ready, run, asked));
+            }
+        }
+        let sweep = |tool: &str, ready: Ready, run: ChosenRun, asked: bool| {
+            let in_mode = |saving: Saving| {
+                let dir = sweep_folder(&format!("{tool}-{}", saving.name()));
+                let mut h = app_on(&dir, "project", ready);
+                h.state_mut().saving = saving;
+                for path in written_under(&dir).keys() {
+                    std::fs::remove_file(path).unwrap();
+                }
+                let said = run(&mut h, &dir).unwrap();
+                settle(&mut h);
+                let said = format!("{said}\n{}", h.state().status.line());
+                let files: Vec<_> = written_under(&dir)
+                    .keys()
+                    .map(|path| path.strip_prefix(&dir).unwrap().to_owned())
+                    .collect();
+                std::fs::remove_dir_all(dir).unwrap();
+                (files, said)
+            };
+            let (text, _) = in_mode(Saving::Text);
+            assert!(!text.is_empty(), "wrote nothing");
+            assert_eq!(in_mode(Saving::Both).0, text);
+            let (files, said) = in_mode(Saving::Project);
+            if asked {
+                assert_eq!(files, text);
+            } else {
+                assert!(files.is_empty(), "{files:?}");
+                let lower = said.to_lowercase();
+                for word in ["saved", "wrote", "written", ".xmu"] {
+                    assert!(!lower.contains(word), "{said}");
+                }
+            }
+        };
+        let failed: Vec<String> = std::thread::scope(|scope| {
+            let mut runs = Vec::new();
+            for (tool, ready, run, asked) in tools {
+                let thread = std::thread::Builder::new().name(tool.clone());
+                let name = tool.clone();
+                let sweep = move || sweep(&name, ready, run, asked);
+                runs.push((tool, thread.spawn_scoped(scope, sweep).unwrap()));
+            }
+            (runs.into_iter())
+                .filter_map(|(tool, run)| run.join().is_err().then_some(tool))
+                .collect()
+        });
+        assert!(failed.is_empty(), "{failed:?} failed, as told above");
+    }
+
+    /// Where a run writes no file, neither a missing folder nor a name that is
+    /// none stands in its way.
+    #[test]
+    fn a_run_that_writes_nothing_needs_no_folder() {
+        let dir = folder(
+            "nofolder",
+            &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+        );
+        let mut h = app_on(&dir, "project", fitted);
+        let app = h.state_mut();
+        app.session.folders = Folders::default();
+        for i in 0..2 {
+            app.session.change(i, |g| g.filename = None);
+        }
+        app.session.selected = [0].into();
+        app.session.current = Some(0);
+        app.tab = Tab::Autobk;
+        h.run();
+        h.get_by_label("Output file").click();
+        h.run();
+        h.get_by_label("Output file").type_text("a/b");
+        h.run();
+
+        type Ask = fn(crate::mcp::TextReply) -> crate::mcp::McpRequest;
+        let runs: [(&str, Ask); 3] = [
+            ("run_autobk", |reply| crate::mcp::McpRequest::RunAutobk {
+                reply,
+            }),
+            ("run_multi_autobk", |reply| {
+                crate::mcp::McpRequest::RunMultiAutobk { reply }
+            }),
+            ("run_fit", |reply| crate::mcp::McpRequest::RunFit {
+                mode: None,
+                reply,
+            }),
+        ];
+        for saving in Saving::ALL {
+            h.state_mut().saving = saving;
+            for (name, run) in runs {
+                let errors = h.state().status.error_count();
+                let said = ask(&mut h, run);
+                let runs_write = saving != Saving::Project;
+                assert_eq!(said.is_err(), runs_write, "{name}, {saving:?}: {said:?}");
+                let told = h.state().status.error_count() > errors;
+                assert_eq!(told, runs_write, "{name}, {saving:?}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The mode is chosen in Settings or by the folders tool, is told where files of
+    /// a run are expected, and touches no file itself.
+    #[test]
+    fn the_saving_mode_is_chosen_in_settings_and_over_mcp() {
+        const NOTE: &str = "A run writes no text file (Settings: HDF5 project).";
+        let dir = folder("savingmode", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        assert_eq!(h.state().saving, Saving::Project);
+        load(&mut h, &[dir.join("cu.dat")]);
+        let before = files_under(&dir);
+        let folders = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+            let args = serde_json::from_value(args).unwrap();
+            ask(h, |reply| crate::mcp::McpRequest::Folders { args, reply })
+        };
+        for (saving, label, name, writes) in [
+            (Saving::Text, "Text files", "text", "its text files"),
+            (Saving::Both, "Both", "BOTH", "its text files"),
+            (Saving::Project, "HDF5 project", "project", "no text file"),
+        ] {
+            let other = Saving::ALL.into_iter().find(|&of| of != saving).unwrap();
+            h.state_mut().saving = other;
+            h.run();
+            click(&mut h, "Settings");
+            click(&mut h, label);
+            assert_eq!(h.state().saving, saving);
+            h.key_press(egui::Key::Escape);
+            h.state_mut().saving = other;
+            let said = folders(&mut h, serde_json::json!({ "saving": name })).unwrap();
+            assert_eq!(h.state().saving, saving);
+            let line = format!("saving: {} (a run writes {writes})", saving.name());
+            assert!(said.lines().any(|of| of == line), "{said}");
+            for (tab, of) in [(Tab::Folders, "Folders"), (Tab::Autobk, "Autobk")] {
+                h.state_mut().tab = tab;
+                h.run();
+                let told = h.query_by_label(NOTE).is_some();
+                assert_eq!(told, saving == Saving::Project, "{label}, {of}");
+            }
+        }
+        let data = h.state().session.folders.data_dir.clone();
+        let args = serde_json::json!({ "saving": "xml", "data": dir.join("other") });
+        let refused = folders(&mut h, args).unwrap_err();
+        assert_eq!(
+            refused,
+            "unknown saving \"xml\"; one of project, text, both"
+        );
+        assert_eq!(h.state().session.folders.data_dir, data);
+        assert_eq!(h.state().saving, Saving::Project);
+        assert!(files_under(&dir) == before);
+        let hints = Saving::ALL.map(Saving::hint);
+        assert!(hints[0] != hints[1] && hints[1] != hints[2] && hints[2] != hints[0]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The mode is remembered like the theme; preferences that hold none, as those
+    /// of 0.4.1, are read for the rest and mean the HDF5 mode.
+    #[test]
+    fn the_saving_mode_is_remembered() {
+        #[derive(Default)]
+        struct Kept(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Kept {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.to_owned(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let started = |kept: Kept| {
+            let kept: &'static Kept = Box::leak(Box::new(kept));
+            Harness::builder().wgpu().build_eframe(|cc| {
+                cc.storage = Some(kept);
+                XafsViewApp::new(cc, None)
+            })
+        };
+        let mut h = harness();
+        h.state_mut().dark_mode = false;
+        for saving in Saving::ALL {
+            h.state_mut().saving = saving;
+            let mut kept = Kept::default();
+            eframe::App::save(h.state_mut(), &mut kept);
+            let again = started(kept);
+            assert_eq!(again.state().saving, saving);
+            assert!(!again.state().dark_mode);
+        }
+
+        let mut kept = Kept::default();
+        eframe::App::save(h.state_mut(), &mut kept);
+        let prefs = kept.0.get_mut(PREFS_KEY).unwrap();
+        let without = prefs.replace("saving:Both,", "");
+        assert_ne!(*prefs, without, "holds the mode");
+        *prefs = without;
+        let old = started(kept);
+        assert_eq!(old.state().saving, Saving::Project);
+        assert!(!old.state().dark_mode, "the rest is read");
     }
 
     /// A file may be named by where the program was started, and the Data folder
@@ -11520,6 +11787,7 @@ fn a_sent_fit_lies_on_the_files_of_its_space() {
     use crate::mcp::McpRequest;
     let dir = folder("sentpart", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat")]);
     assert!(h.state_mut().run_multi_autobk());
     settle(&mut h);
@@ -11932,6 +12200,7 @@ fn a_feff_path_that_is_not_added_is_told_on_the_status_line() {
 fn the_xmu_of_a_weak_signal_holds_its_digits() {
     let dir = folder("weakxmu", &[("current.dat", &weak_signal())]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     let paths = vec![dir.join("current.dat")];
     output_files::ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
         paths,
@@ -14929,7 +15198,7 @@ mod held_results {
         "build_feff_inp": atoms_tab;
         "run_feff": feff_tab, feff_inp;
         "plot_sites": plot_sites;
-        "folders": sub_base_draft;
+        "folders": sub_base_draft, saving;
         "about": about_open;
         "log": status;
         _: jobs, project_file, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
@@ -20146,6 +20415,7 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     use feffit::xasdata::DataType;
     let dir = folder("datatype", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
+    h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat")]);
     let chi = dir.join("cuk.chi");
     std::fs::remove_file(&chi).unwrap();
@@ -20160,7 +20430,7 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
 
     assert!(h.state_mut().run_reduction());
     settle(&mut h);
-    h.get_by_label_contains("XANES, normalized only (no background, no χ written)");
+    h.get_by_label_contains("XANES, normalized only (no background, no χ)");
     assert!(h.state().session.groups[0].chi.is_none() && !chi.exists());
 
     click(&mut h, "norm(E)");
@@ -23270,7 +23540,8 @@ impl ToolBench {
                 ("report.txt", "a report\n"),
             ],
         );
-        let h = harness();
+        let mut h = harness();
+        h.state_mut().saving = Saving::Text;
         let client = crate::mcp::TestClient::new(h.ctx.clone());
         std::fs::create_dir(dir.join("project")).unwrap();
         let mut bench = Self { h, client, dir };
@@ -23389,6 +23660,7 @@ impl ToolBench {
                 json!({
                     "sub_base": at("project"), "data": at("d"), "autobk": at("b"),
                     "feffit": at("f"), "atoms": at("feff"), "results": at("r"),
+                    "saving": "text",
                 }),
             ),
             (
@@ -24457,6 +24729,7 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
         ("feffit_batch", &["action"], DOES),
         ("folders", &["sub_base"], "the other folders are made in it"),
         ("folders", &["write_text_files"], DOES),
+        ("folders", &["saving"], "chosen in the Settings menu"),
         ("group_values", &["save"], DOES),
         ("insitu_map", &["file", "save"], DOES),
         (

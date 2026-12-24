@@ -106,6 +106,7 @@ impl XafsViewApp {
             ui_scale: _,
             ui_scale_edited: _,
             dark_mode: _,
+            saving: _,
             mcp: _,
             mcp_port: _,
             mcp_shot_replies: _,

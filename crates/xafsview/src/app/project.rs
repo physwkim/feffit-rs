@@ -182,6 +182,7 @@ impl XafsViewApp {
         self.ui_scale = old.ui_scale;
         self.ui_scale_edited = old.ui_scale_edited;
         self.dark_mode = old.dark_mode;
+        self.saving = old.saving;
         self.mcp = old.mcp;
         self.mcp_port = old.mcp_port;
         self.mcp_shot_replies = old.mcp_shot_replies;

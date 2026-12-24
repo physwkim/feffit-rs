@@ -178,6 +178,13 @@ versioned independently.
   with whether the search gave up, and none where it found none.
 - Library: the energy of a `MuSpec` is an `EnergyColumn`, a column with
   its unit; `EnergyColumn::guessed(index)` goes by the file.
+- **The work is kept in a project file, and runs write no text files by
+  themselves**: an import, AUTOBK, a fit and the Data watcher put no
+  `.xmu`, `.chi`, `.bkg`, `.dat` or `.fit` file into the folders any
+  more, and need no folder. Settings → Keep the work as brings them back
+  (Text files, or Both); the choice is remembered. File → Write text
+  files writes them at any time. FEFF's files and what a button writes
+  are as before. MCP: `saving` of `folders`.
 
 ### Fixed
 

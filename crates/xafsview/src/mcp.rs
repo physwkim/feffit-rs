@@ -1199,10 +1199,16 @@ pub struct FoldersArgs {
     pub atoms: Option<McpPath>,
     /// Results folder override.
     pub results: Option<McpPath>,
+    /// How the work is kept, as in Settings: "project" (an import, a reduction
+    /// and a fit write no text file), "text" (each writes its `.xmu`, `.chi`,
+    /// `.bkg`, `.dat` and `.fit` files into the folders) or "both". The choice
+    /// itself writes and deletes nothing.
+    pub saving: Option<String>,
     /// true writes, once the folders above are set, the files of every group
     /// there is, checked or not, as the File menu's "Write text files" does: the
     /// `.xmu` of each built from a scan, the χ files of each with a χ(R) and the
-    /// `.dat`/`.fit` files of the Feffit tab's last fits.
+    /// `.dat`/`.fit` files of the Feffit tab's last fits. It writes in every
+    /// `saving` mode.
     pub write_text_files: Option<bool>,
 }
 
@@ -1656,7 +1662,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Run AUTOBK background removal + Fourier transforms on the current group (or every checked group) with the current parameters, writing the χ output files. A group of χ(k) alone gets the Fourier transforms only."
+        description = "Run AUTOBK background removal + Fourier transforms on the current group (or every checked group) with the current parameters, writing the χ output files unless the `saving` of folders is \"project\". A group of χ(k) alone gets the Fourier transforms only."
     )]
     async fn run_autobk(&self) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunAutobk { reply })
@@ -1968,7 +1974,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Press an Edit μ(E) button on the current group: find / remove_auto (automatic glitches at `nsig` σ), remove_point (`energy`, or the graph's pinned pick when omitted), remove_range (`side`, `e1`, `e2`), trim (`lo`, `hi`), smooth (`sigma`, `form`), or undo. Each edit re-reduces the current group as a live preview (E₀ and k-point count in the reply; no χ file is written) — run_autobk writes the files."
+        description = "Press an Edit μ(E) button on the current group: find / remove_auto (automatic glitches at `nsig` σ), remove_point (`energy`, or the graph's pinned pick when omitted), remove_range (`side`, `e1`, `e2`), trim (`lo`, `hi`), smooth (`sigma`, `form`), or undo. Each edit re-reduces the current group as a live preview (E₀ and k-point count in the reply), which writes no file in any saving mode."
     )]
     async fn edit_mu(
         &self,
@@ -2039,7 +2045,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Folders tab: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder, and write the text files of all groups there are; returns the six paths."
+        description = "The Folders tab: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder, choose whether the runs write text files (`saving`), and write those of all groups there are; returns the six paths and the saving mode."
     )]
     async fn folders(
         &self,
@@ -2204,7 +2210,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters and write each group's χ files (a group of χ(k) alone gets the FT only); returns the summary when the job finishes."
+        description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters (a group of χ(k) alone gets the FT only), writing each group's χ files unless the `saving` of folders is \"project\"; returns the summary when the job finishes."
     )]
     async fn run_multi_autobk(&self) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunMultiAutobk { reply })
@@ -2239,7 +2245,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. The other tools drive the pop-up windows and the tabs without the mouse (a window's tool goes by the window's open_window name); graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments, or for what its action needs first (a group, a fit, a free job slot), changes nothing; an action that runs and fails keeps the settings the call made and says why."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. The runs (load_data, open_data, watcher, run_autobk, run_multi_autobk, run_fit) write their text files into the folders only where the `saving` of folders is \"text\" or \"both\"; the session is kept by project. The other tools drive the pop-up windows and the tabs without the mouse (a window's tool goes by the window's open_window name); graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments, or for what its action needs first (a group, a fit, a free job slot), changes nothing; an action that runs and fails keeps the settings the call made and says why."
 )]
 impl ServerHandler for XafsMcp {}
 

@@ -52,6 +52,12 @@ Autobk나 Feffit 폴더가 비어 있으면 Data 폴더에, 그것도 비어 있
 있던 폴더에 저장합니다. 쓸 폴더가 하나도 없으면 저장하지 않고 그 까닭을 알려
 줍니다.
 
+처음 설정(Settings → Keep the work as → **HDF5 project**)에서는 처리나 피팅이
+끝나도 결과 파일을 저절로 쓰지 않으며, 폴더를 정하지 않아도 됩니다. **Text
+files**나 **Both**를 고르면 끝날 때마다 저장하고, **File → Write text files**로는
+설정과 상관없이 모든 group의 파일을 한꺼번에 저장합니다. Atoms·Feff 탭의 파일과
+저장 단추로 쓰는 파일은 늘 저장됩니다.
+
 ## 4. 데이터 열기와 μ(E) 만들기
 
 Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
@@ -69,9 +75,10 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
    Raw μ가 아니면 기준 포일 ln(IT/I_ref)(10C의 IR)도 group 안에 함께 남아
    Align / Calibrate의 기준 포일 정렬에 쓰입니다. 포일이 없으면 I_ref를 none으로
    둡니다.
-3. **Autobk Start**를 누르면 선택한 파일마다 μ(E)를 만들어 **group**으로 등록하고
-   `*.xmu`로 저장한 뒤, 곧바로 배경 제거까지 끝냅니다. 같은 이름의 원본이나 다른
-   스캔의 `*.xmu`가 이미 있으면 덮어쓰지 않고 `_2`, `_3`을 붙입니다.
+3. **Autobk Start**를 누르면 선택한 파일마다 μ(E)를 만들어 **group**으로 등록하고,
+   곧바로 배경 제거까지 끝냅니다. 설정이 Text files나 Both이면 `*.xmu`로도
+   저장하는데, 같은 이름의 원본이나 다른 스캔의 `*.xmu`가 이미 있으면 덮어쓰지
+   않고 `_2`, `_3`을 붙입니다.
 
 여러 파일을 한꺼번에 넣으면 첫 파일의 열 설정이 모두에 적용됩니다. in-situ
 시리즈는 이렇게 한 번에 여는 것이 편합니다. 이미 만들어 둔 `*.xmu`도 같은 방법으로
@@ -189,11 +196,10 @@ auto이면 파일마다 숫자와 열 이름을 보고 단위를 정하며, 괄�
   불러오지 않으며, 쓰던 표준이 그대로 남습니다.
 - χ(k)만 든 group은 FT와 Back FT 칸만 쓰입니다. E₀·normalization·Spline·Theory
   칸은 꺼지고 그 까닭이 위에 적힙니다.
-- **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산하고 `*k.chi`,
-  `*r.chi`, `*.bkg`를 Autobk 폴더에 저장합니다.
-- **Multiple AUTOBK**: 불러온 모든 group을 지금 파라미터로 일괄 처리하고 각각
-  저장합니다. 두 단추 모두 χ(k)만 든 group은 그 χ(k)를 푸리에 변환만 해서
-  `*k.chi`, `*r.chi`를 저장합니다.
+- **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산합니다. 설정이 Text
+  files나 Both이면 `*k.chi`, `*r.chi`, `*.bkg`를 Autobk 폴더에 저장합니다.
+- **Multiple AUTOBK**: 불러온 모든 group을 지금 파라미터로 일괄 처리합니다. 두
+  단추 모두 χ(k)만 든 group은 그 χ(k)를 푸리에 변환만 합니다.
 
 그래프는 **Graph type**으로 바꿉니다. `XMU + BKG`(μ(E)와 배경), `*K.CHI`(kʷχ(k)),
 `*R.CHI`(|χ(R)|), `*Q.CHI`, 미분 그래프, `Normalize`(정규화 μ(E)).
@@ -287,7 +293,8 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 4. **Fit** 드롭다운: `Fit`(최소제곱 피팅), `No fit`(현재 값으로 모델만 계산),
    `Only FT`(데이터만 변환).
 5. **Run**. 그래프에 data와 fit이 겹쳐 그려지고, 상태 표시줄에 χ²ᵣ, R-factor,
-   독립 변수 수가 나옵니다. 결과 파일은 Feffit 폴더에 저장됩니다.
+   독립 변수 수가 나옵니다. 설정이 Text files나 Both이면 결과 파일은 Feffit 폴더에
+   저장됩니다.
 
 **변수 범위**: **Global variables**와 **Per-path parameters**에서 `guess`인 값
 옆에는 칸이 두 개 더 있습니다. 앞 칸이 최솟값(min), 뒤 칸이 최댓값(max)이고,
@@ -645,8 +652,9 @@ Pearson7의 exponent는 0.5보다 크고 100 이하입니다. 시작 값이 이 
 
 **Data watcher**는 Athena처럼 측정 중인 폴더를 지켜보다가 끝난 스캔을 하나씩
 불러옵니다. 먼저 Open data로 같은 시리즈의 스캔 하나를 열어 열(column)을 정해
-두어야 하며, 감시로 불러오는 파일은 모두 그 열 설정으로 읽고 Open data와 같이
-.xmu, χ 파일을 쓰고 Autobk 탭의 값으로 처리합니다.
+두어야 하며, 감시로 불러오는 파일은 모두 그 열 설정으로 읽고 Autobk
+탭의 값으로 처리합니다. 설정이 Text files나 Both이면 Open data와 같이 .xmu, χ
+파일도 씁니다.
 
 **Folder**와 **File pattern**으로 볼 파일을 정합니다. **File basename**은
 "패턴.확장자" 이름(예: sample.001)을, **Wildcard**는 `*`(아무 글자 여럿)와
@@ -739,6 +747,11 @@ series**로 단일 맞춤과 연속 맞춤 결과 사이를 오가고, **Save se
 
 - **Font size** 슬라이더와 **Toggle dark / light**(어두운·밝은 테마). 글꼴, 테마,
   작업 폴더, 창 크기는 저장되어 다음 실행 때 복원됩니다.
+- **Keep the work as**: 작업을 무엇으로 남길지 고릅니다. **HDF5 project**(처음
+  설정)는 실행할 때 텍스트 파일을 쓰지 않고 작업은 프로젝트로 저장합니다. **Text
+  files**는 실행할 때마다 결과 파일을 폴더에 쓰고, **Both**는 둘 다 합니다. 설정을
+  바꿔도 이미 있는 파일은 쓰거나 지우지 않습니다. 고른 값은 다음 실행 때도
+  유지됩니다.
 - **MCP server**: 체크하면 `localhost:8787`에 제어 서버가 열립니다. Claude Code 같은
   AI 에이전트가 이 서버로 데이터 열기, 파라미터 설정, AUTOBK, 피팅, 화면 캡처를
   대신 할 수 있습니다. 실행 시 `xafsview --mcp [포트]`로도 켤 수 있습니다. 이
@@ -747,7 +760,8 @@ series**로 단일 맞춤과 연속 맞춤 결과 사이를 오가고, **Save se
 
 ## 13. 출력 파일 이름
 
-group 이름이 `NAME_000`일 때:
+Text files나 Both 설정에서 저절로, 또는 **File → Write text files**로 쓰는
+파일입니다. group 이름이 `NAME_000`일 때:
 
 | 파일 | 내용 |
 | --- | --- |

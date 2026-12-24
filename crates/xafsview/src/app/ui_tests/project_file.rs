@@ -38,6 +38,7 @@ impl Program {
         let harness = || harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
         let mut bench = ToolBench::with(harness, test);
         let app = bench.h.state_mut();
+        app.saving = Default::default();
         app.open_data = Default::default();
         app.atoms_tab.restore(app.atoms_tab.saved());
         let theory = bench.dir.join("theory.chi");
@@ -359,7 +360,7 @@ fn nothing_is_left_of_the_session_before() {
         bench.call("edit_mu", &trim).unwrap();
         let look = |program: &mut Program| {
             let app = program.bench.h.state_mut();
-            (app.dark_mode, app.ui_scale) = (false, 1.25);
+            (app.dark_mode, app.ui_scale, app.saving) = (false, 1.25, Saving::Both);
             program.bench.h.step();
         };
         look(&mut program);
