@@ -244,6 +244,65 @@ fn a_project_opens_as_it_was_saved() {
     });
 }
 
+/// Not as unsaved work, for one. The groups are of every kind there is, those
+/// of an Athena project opened twice among them.
+#[test]
+fn a_project_opened_and_saved_is_the_file_it_was() {
+    with_room(|| {
+        let mut program = Program::full("projectagain");
+        let dir = program.bench.dir.clone();
+        let copper = ["cu_000", "cu_001", "cu_002"];
+        let difference_of = json!({"mode": "difference", "standard": "cu_000",
+            "data": "cu_001", "form": "norm", "multiplier": 1, "xmin": -20, "xmax": 30,
+            "make_group": true});
+        let align = json!({"mode": "align", "standard": "cu_001", "data": ["cu_002"],
+            "emin": -20, "emax": 50, "apply": true});
+        let import = |mode: &str| {
+            json!({"dir": dir, "clear": true, "stage": ["raw.dat"], "mode": mode,
+                "energy": "0", "i0": "1", "it": "2", "iref": "3", "channels": ["2"],
+                "import": true})
+        };
+        for (tool, args) in [
+            (
+                "merge",
+                json!({"space": "mu", "weight": "importance", "groups": copper}),
+            ),
+            (
+                "merge",
+                json!({"space": "norm", "weight": "edge_step", "groups": copper}),
+            ),
+            (
+                "merge",
+                json!({"space": "chi", "weight": "importance", "groups": copper}),
+            ),
+            ("difference", difference_of),
+            ("align", align),
+            (
+                "align",
+                json!({"mode": "calibrate", "group": "cu_001", "from": 8979, "to": 8980}),
+            ),
+            ("rebin", json!({"groups": ["cu_000"], "make_group": true})),
+            ("data_type", json!({"to": "xanes", "groups": ["cu_001"]})),
+            ("athena", json!({"action": "open", "path": ATHENA_PRJ})),
+            ("athena", json!({"action": "open", "path": ATHENA_PRJ})),
+            ("open_data", import("transmission")),
+            ("open_data", import("fluorescence")),
+            ("load_data", json!({"path": dir.join("theory.chi")})),
+        ] {
+            program.bench.call(tool, &args).unwrap();
+        }
+        let root = program.file();
+        let mut other = Program::started(Folders::default());
+        for _ in 0..2 {
+            other.open(&root);
+            assert_eq!(difference(&root, &other.file()), None);
+        }
+        let digests = [&program, &other].map(|program| digest(&program.file()));
+        assert_eq!(digests[0], digests[1]);
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
 /// The group has another fit by then, and is another itself.
 #[test]
 fn a_fit_sent_to_plot_data_is_in_the_file() {
