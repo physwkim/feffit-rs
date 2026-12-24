@@ -6,7 +6,7 @@
 //! a name are those of one run ([`Places::write`]). A program that names its
 //! files itself runs in a folder of its own first ([`run_into`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _};
@@ -268,6 +268,35 @@ impl Sources {
 
     fn hold(&self, path: &Path) -> bool {
         path.canonicalize().is_ok_and(|p| self.0.contains(&p))
+    }
+}
+
+/// Where the `.xmu` files written together go: no two under one name in a
+/// folder, also where two groups were built from one scan.
+pub(crate) struct ScanPlaces {
+    sources: Sources,
+    used: HashMap<Option<PathBuf>, HashSet<String>>,
+}
+
+impl ScanPlaces {
+    pub(crate) fn of(groups: &[XasGroup]) -> Self {
+        Self {
+            sources: Sources::of(groups),
+            used: HashMap::new(),
+        }
+    }
+
+    /// The place in `dir` of what was built from `scan` and is called `label`.
+    pub(crate) fn place(
+        &mut self,
+        label: &str,
+        dir: Option<PathBuf>,
+        scan: Option<String>,
+    ) -> Place<1> {
+        let used = self.used.entry(dir.clone()).or_default();
+        let place = (XMU.under(label, dir, Owner::Scan(scan))).free(&self.sources, used);
+        used.insert(place.stem().folded());
+        place
     }
 }
 

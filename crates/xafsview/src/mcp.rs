@@ -1199,6 +1199,11 @@ pub struct FoldersArgs {
     pub atoms: Option<McpPath>,
     /// Results folder override.
     pub results: Option<McpPath>,
+    /// true writes, once the folders above are set, the files of every group
+    /// there is, checked or not, as the File menu's "Write text files" does: the
+    /// `.xmu` of each built from a scan, the χ files of each with a χ(R) and the
+    /// `.dat`/`.fit` files of the Feffit tab's last fits.
+    pub write_text_files: Option<bool>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -2034,7 +2039,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Folders tab: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder; returns the six paths."
+        description = "The Folders tab: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder, and write the text files of all groups there are; returns the six paths."
     )]
     async fn folders(
         &self,

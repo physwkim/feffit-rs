@@ -24,8 +24,8 @@ XAFSView 0.4.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
 
 ![메인 창](images/xv-main-folders.png)
 
-- **메뉴**: File(Athena 프로젝트 열기·저장), Periodic table(주기율표),
-  Tools(도구 모음), Settings(글꼴·테마·MCP), Help(About).
+- **메뉴**: File(Athena 프로젝트 열기·저장, 모든 결과의 텍스트 저장),
+  Periodic table(주기율표), Tools(도구 모음), Settings(글꼴·테마·MCP), Help(About).
 - **탭**: Folders → Autobk → Feffit → Fit report → Atoms → Feff. 왼쪽부터
   일상적인 작업 순서입니다. 오른쪽의 **Plot Data…** 버튼은 파일 겹쳐 보기 창을
   엽니다.

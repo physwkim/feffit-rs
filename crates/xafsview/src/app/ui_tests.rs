@@ -7375,7 +7375,10 @@ mod output_files {
             | "data" | "set_params" | "deglitch" | "edit_mu" | "data_type" | "set_e0"
             | "theory" | "build_feff_inp" => SETS,
             "merge" | "align" | "difference" | "self_absorption" | "rebin" => ADDS,
-            "folders" => Writes::Nothing("only makes the folders"),
+            "folders" => chosen(fitted, |h, _| {
+                let args = from_value(json!({ "write_text_files": true })).unwrap();
+                ask(h, |reply| Ask::Folders { args, reply })
+            }),
             other => panic!("{other}: what does this tool write? Add it to `writes`"),
         }
     }
@@ -8004,6 +8007,132 @@ mod output_files {
         let here = std::fs::read_dir(".").unwrap();
         let mut here = here.map(|entry| entry.unwrap().file_name());
         assert!(!here.any(|name| name.to_string_lossy().starts_with(&label)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The files the runs of a session wrote are there again, whatever is checked.
+    #[test]
+    fn write_text_files_writes_what_the_runs_wrote() {
+        let dir = folder(
+            "writetext",
+            &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+        );
+        let mut h = app_on(&dir, "project", fitted);
+        let read_as = "low".to_owned();
+        h.state_mut().session.change(1, |g| g.label = read_as);
+        let folders = h.state().session.folders.clone();
+        std::fs::remove_dir_all(dir.join("elsewhere")).unwrap();
+        for name in ["run_multi_autobk", "run_fit"] {
+            let mode = Some("fit".to_owned());
+            let ran = ask(&mut h, |reply| match name {
+                "run_fit" => crate::mcp::McpRequest::RunFit { mode, reply },
+                _ => crate::mcp::McpRequest::RunMultiAutobk { reply },
+            });
+            ran.unwrap();
+        }
+        let of_runs = files_under(&dir);
+        let own = |path: &std::path::Path| !["cu.dat", "low.dat"].iter().any(|n| path.ends_with(n));
+        let made: Vec<_> = of_runs.keys().filter(|path| own(path)).collect();
+        assert_eq!(made.len(), 2 + 2 * 4 + 2 * 6, "{made:#?}");
+
+        let differ = |dir: &std::path::Path, want: &std::collections::BTreeMap<_, _>, by: &str| {
+            let now = files_under(dir);
+            let names = now.keys().chain(want.keys());
+            let differ: Vec<_> = names
+                .filter(|name| now.get(*name) != want.get(*name))
+                .collect();
+            assert!(differ.is_empty(), "{by}: {differ:#?}");
+        };
+        h.state_mut().session.clear_selected();
+        for by in ["menu", "folders"] {
+            made.iter()
+                .for_each(|path| std::fs::remove_file(path).unwrap());
+            if by == "menu" {
+                click(&mut h, "File");
+                click(&mut h, "Write text files");
+            } else {
+                let args = serde_json::json!({ "write_text_files": true });
+                let args = serde_json::from_value(args).unwrap();
+                let said = ask(&mut h, |reply| crate::mcp::McpRequest::Folders {
+                    args,
+                    reply,
+                });
+                let said = said.unwrap();
+                assert_eq!(said.lines().next(), Some(h.state().status.line()), "{said}");
+            }
+            assert_eq!(
+                h.state().status.line(),
+                format!(
+                    "Saved 2 .xmu, 8 χ, 12 .dat/.fit file(s) to {} and other folders.",
+                    dir.display()
+                )
+            );
+            differ(&dir, &of_runs, by);
+            // Once more they go over their own.
+            h.state_mut().write_text_files().unwrap();
+            differ(&dir, &of_runs, &format!("{by}, again"));
+        }
+
+        // Without a folder none is written, and without a group none is there.
+        let kinds = |h: &Harness<'static, XafsViewApp>| h.state().status.line().to_owned();
+        h.state_mut().session.folders = Folders::default();
+        for i in 0..2 {
+            h.state_mut().session.change(i, |g| g.filename = None);
+        }
+        let left = files_under(&dir);
+        h.state_mut().write_text_files().unwrap_err();
+        assert_eq!(
+            kinds(&h),
+            "Saved 0 .xmu, 0 χ, 0 .dat/.fit file(s) (16 failed)."
+        );
+        assert!(files_under(&dir) == left);
+        h.state_mut().session.folders = folders;
+        h.state_mut().clear_groups();
+        h.state_mut().write_text_files().unwrap_err();
+        assert!(
+            kinds(&h).starts_with("No text file to write: "),
+            "{}",
+            kinds(&h)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A group of the same scan as another has a file of its own, and the current
+    /// one's χ files go under the name typed for it.
+    #[test]
+    fn write_text_files_names_no_two_files_alike() {
+        let dir = folder("writetwo", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        let again = h.state().session.groups[0].clone();
+        h.state_mut().session.add_group(again);
+        let made = |dir: &std::path::Path| -> Vec<String> {
+            let files = files_under(dir);
+            let mut names: Vec<String> = files.keys().map(|p| file_name_of(p)).collect();
+            names.retain(|name| name.ends_with(".xmu") || name.ends_with("k.chi"));
+            names.sort();
+            names
+        };
+        ask(&mut h, |reply| crate::mcp::McpRequest::RunMultiAutobk {
+            reply,
+        })
+        .unwrap();
+        h.state_mut().session.current = Some(1);
+        h.state_mut().tab = Tab::Autobk;
+        h.run();
+        for (typed, chi) in [
+            ("mine", ["cu_2k.chi", "cuk.chi", "minek.chi"]),
+            ("a/b", ["cu_2k.chi", "cuk.chi", "minek.chi"]),
+        ] {
+            h.get_by_label("Output file").click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label("Output file").type_text(typed);
+            h.run();
+            let said = h.state_mut().write_text_files();
+            assert_eq!(said.is_ok(), typed == "mine", "{said:?}");
+            assert_eq!(made(&dir), [&["cu.xmu", "cu_2.xmu"][..], &chi].concat());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -9388,14 +9517,8 @@ mod output_files {
             ("app.rs save_chi_outputs", "k.chi r.chi e.bkg k.bkg"),
             ("app.rs save_feffit_result_to", "fit.txt"),
             ("app.rs write_athena", "saved.prj"),
-            (
-                "app.rs write_feffit_output_files",
-                "k.dat r.dat q.dat k.fit r.fit q.fit",
-            ),
-            (
-                "app.rs write_feffit_outputs",
-                "as write_feffit_output_files",
-            ),
+            ("app.rs write_fits", "k.dat r.dat q.dat k.fit r.fit q.fit"),
+            ("app.rs write_feffit_outputs", "as write_fits"),
             ("app.rs write_saved_items", "save_items_e0.txt"),
             ("app.rs write_xmu_output", "cu_000.xmu"),
             (
@@ -9473,9 +9596,9 @@ mod output_files {
                 }
             }
             app.session.change(0, |of| *of = g);
-            app.save_chi_outputs([0], None);
-            let sources = Sources::of(&app.session.groups);
-            app.write_xmu_output(&sources, 0, None).unwrap();
+            app.save_chi_outputs([0], Ok(None));
+            let mut places = ScanPlaces::of(&app.session.groups);
+            app.write_xmu_output(&mut places, 0, None).unwrap();
             bench
                 .call("select_groups", &json!({"indices": [0]}))
                 .unwrap();
@@ -24333,6 +24456,7 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
         ("difference", &["make_group"], DOES),
         ("feffit_batch", &["action"], DOES),
         ("folders", &["sub_base"], "the other folders are made in it"),
+        ("folders", &["write_text_files"], DOES),
         ("group_values", &["save"], DOES),
         ("insitu_map", &["file", "save"], DOES),
         (

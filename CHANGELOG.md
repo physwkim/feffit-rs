@@ -133,6 +133,9 @@ versioned independently.
   numbers and labels and shows what it takes the file for, eV or keV. A
   unit chosen by hand holds for every file read with that format, the
   watcher's too.
+- **File → Write text files** writes the `.xmu`, χ, `.bkg`, `.dat` and
+  `.fit` files of every group there is, as the runs write them (MCP
+  `folders` `write_text_files`).
 
 ### Changed
 

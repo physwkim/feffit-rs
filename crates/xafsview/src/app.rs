@@ -25,7 +25,7 @@ use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
-use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode, TabRunFits};
+use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode, OutputFiles, TabRunFits};
 use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
@@ -35,7 +35,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
-use crate::outputs::{self, Owner, Places, Sources, Stem, Written};
+use crate::outputs::{self, Owner, Places, ScanPlaces, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
@@ -1567,10 +1567,13 @@ impl XafsViewApp {
                 *slot = (!p.as_os_str().is_empty()).then(|| p.to_path_buf());
             }
         }
+        let write = a.write_text_files == Some(true) && not_made.is_none();
+        let written = write.then(|| self.write_text_files());
         let rows = self.folders_text();
-        match not_made {
-            Some(e) => Err(format!("{e}\n{rows}")),
-            None => Ok(rows),
+        match (not_made, written) {
+            (Some(e), _) | (None, Some(Err(e))) => Err(format!("{e}\n{rows}")),
+            (None, Some(Ok(done))) => Ok(format!("{done}\n{rows}")),
+            (None, None) => Ok(rows),
         }
     }
 
@@ -2859,9 +2862,9 @@ impl XafsViewApp {
                 let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file"); a single Calc XMU is never numbered.
-                let sources = Sources::of(&self.session.groups);
-                let xmu = match self.write_xmu_output(&sources, idx, None) {
-                    Ok(name) => format!(" · wrote {name}"),
+                let mut places = ScanPlaces::of(&self.session.groups);
+                let xmu = match self.write_xmu_output(&mut places, idx, None) {
+                    Ok(path) => format!(" · wrote {}", file_name_of(&path)),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
@@ -2878,14 +2881,14 @@ impl XafsViewApp {
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
     /// to its source file (else in the Data or the Autobk folder), under the
     /// source's name. `number`, when set, is appended to the stem zero-padded
-    /// ("Output file numbering"). Returns the written file name, or a reason on
+    /// ("Output file numbering"). Returns the written file, or a reason on
     /// failure.
     fn write_xmu_output(
         &self,
-        sources: &Sources,
+        places: &mut ScanPlaces,
         idx: usize,
         number: Option<usize>,
-    ) -> Result<String, String> {
+    ) -> Result<std::path::PathBuf, String> {
         let g = &self.session.groups[idx];
         let input = g.filename.as_deref();
         let folders = &self.session.folders;
@@ -2903,11 +2906,9 @@ impl XafsViewApp {
             stem.push_str(&format!("{i:04}"));
         }
         let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
-        let written = outputs::XMU
-            .place(sources, &stem, dir, Owner::Scan(source))
-            .write([Some(content)])
-            .whole()?;
-        Ok(file_name_of(&written.paths[0]))
+        let place = places.place(&stem, dir, source);
+        let mut written = place.write([Some(content)]).whole()?;
+        Ok(written.paths.remove(0))
     }
 
     /// Recompute the reduction (normalize → AUTOBK → FT) of the group at `at`
@@ -3027,13 +3028,10 @@ impl XafsViewApp {
             }
             _ => Ok(None),
         };
-        let typed = match typed {
-            Ok(typed) => typed,
-            Err(e) => {
-                self.status.error(e);
-                return false;
-            }
-        };
+        if let Err(e) = typed {
+            self.status.error(e);
+            return false;
+        }
         let current = self.session.current_stamp();
         let targets_len = targets.len();
         let total = items.len();
@@ -3087,7 +3085,7 @@ impl XafsViewApp {
         &mut self,
         outcomes: Vec<Reduced>,
         targets_len: usize,
-        typed: Option<Stem>,
+        typed: Result<Option<Stem>, String>,
         current: Option<Stamp>,
     ) {
         let single = targets_len == 1;
@@ -3121,7 +3119,7 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed.as_ref());
+        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed);
         let fail = if write_failed.is_empty() {
             String::new()
         } else {
@@ -3182,10 +3180,10 @@ impl XafsViewApp {
     fn save_chi_outputs(
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
-        typed: Option<&Stem>,
+        typed: Result<Option<Stem>, String>,
     ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
         let idxs: Vec<usize> = idxs.into_iter().collect();
-        let mut places = self.chi_places(if typed.is_some() { &[] } else { &idxs });
+        let mut places = self.chi_places(if typed == Ok(None) { &idxs } else { &[] });
         let mut saved = Vec::new();
         let mut failed = Vec::new();
         for i in idxs {
@@ -3193,14 +3191,17 @@ impl XafsViewApp {
             if g.k.as_deref().is_none_or(<[f64]>::is_empty) || g.r.is_none() {
                 continue;
             }
-            let files = match self.chi_files(g) {
-                Ok(files) => files,
+            let of = typed
+                .clone()
+                .and_then(|typed| Ok((typed, self.chi_files(g)?)));
+            let (typed, files) = match of {
+                Ok(of) => of,
                 Err(e) => {
                     failed.push(format!("{}: χ not written: {e}", g.label));
                     continue;
                 }
             };
-            let written = match typed {
+            let written = match &typed {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
                     let owner = Owner::of_group(&self.session.groups, i);
@@ -3315,7 +3316,13 @@ impl XafsViewApp {
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
     fn write_feffit_output_files(&mut self) -> Result<String, String> {
-        let files = self.feffit_batch.feffit_output_files(&self.session.groups);
+        let written = self.write_fits(self.feffit_batch.feffit_output_files(&self.session.groups));
+        let what = format!("{} χ data+fit", written.paths.len());
+        self.report_written(written, &what, Vec::new())
+    }
+
+    /// Write the files of each fit, given with the index of its group.
+    fn write_fits(&self, files: Vec<(usize, OutputFiles)>) -> Written {
         let fitted: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
         let mut places = self.feffit_places(&fitted);
         let mut written = Written::default();
@@ -3328,11 +3335,65 @@ impl XafsViewApp {
                 }
             }
         }
-        self.report_written(written, "χ data+fit", Vec::new())
+        written
     }
 
-    /// Report how many `what` files a batch save put where, why each of the
-    /// others is not there, and the fitted paths they do not have.
+    /// The File menu's "Write text files": the files a run writes, of every group
+    /// there is, whatever is checked: the `.xmu` of each built from a scan, the χ
+    /// files of each with a χ(R), and those of the Feffit tab's last fits.
+    fn write_text_files(&mut self) -> Result<String, String> {
+        let all = 0..self.session.groups.len();
+        let mut xmu = Written::default();
+        let mut places = ScanPlaces::of(&self.session.groups);
+        for i in all.clone() {
+            let g = &self.session.groups[i];
+            if g.columns_read.is_none() || g.mu.is_empty() {
+                continue;
+            }
+            match self.write_xmu_output(&mut places, i, None) {
+                Ok(path) => xmu.paths.push(path),
+                Err(e) => (xmu.failed).push(format!("{}: .xmu not written: {e}", g.label)),
+            }
+        }
+        let mut chi = Written::default();
+        // First, as it goes over a file of its name, which the others go beside.
+        let current = Pick::of(&self.session.groups, self.session.current);
+        let typed = self.reduction.typed_stem(current);
+        let named = self.session.current.filter(|_| typed != Ok(None));
+        let others: Vec<usize> = all.filter(|&i| Some(i) != named).collect();
+        for (idxs, typed) in [(Vec::from_iter(named), typed), (others, Ok(None))] {
+            let (paths, failed) = self.save_chi_outputs(idxs, typed);
+            chi.paths.extend(paths.into_iter().flatten());
+            chi.failed.extend(failed);
+        }
+        let groups = &self.session.groups;
+        let focused = self.feffit_tab_run.focused_place(groups);
+        let focused = focused.zip(self.feffit.plot());
+        let others = self.feffit_tab_run.placed(groups);
+        let fits = (focused.into_iter())
+            .chain(others.map(|(i, _, plot)| (i, plot)))
+            .map(|(i, plot)| (i, plot.output_files(&groups[i])))
+            .collect();
+        let fits = self.write_fits(fits);
+
+        let (mut written, mut what) = (Written::default(), Vec::new());
+        for (kind, of) in [(".xmu", xmu), ("χ", chi), (".dat/.fit", fits)] {
+            if !of.paths.is_empty() || !of.failed.is_empty() {
+                what.push(format!("{} {kind}", of.paths.len()));
+            }
+            written.add(of);
+        }
+        if what.is_empty() {
+            let e = "No text file to write: no group was built from a scan or has a χ(R), \
+                     and the Feffit tab has no fit.";
+            self.status.error(e);
+            return Err(e.to_owned());
+        }
+        self.report_written(written, &what.join(", "), Vec::new())
+    }
+
+    /// Report the files `what` that a save put where, why each of the others is
+    /// not there, and the fitted paths they do not have.
     fn report_written(
         &mut self,
         written: Written,
@@ -3357,8 +3418,7 @@ impl XafsViewApp {
             [dir, ..] => format!(" to {} and other folders", dir.display()),
         };
         let msg = format!(
-            "Saved {} {what} file(s){to}{extra}{}{without}.",
-            written.paths.len(),
+            "Saved {what} file(s){to}{extra}{}{without}.",
             beside_fits_note(written.beside.len())
         );
         let outcome = if written.failed.is_empty() {
@@ -3438,7 +3498,7 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), None);
+        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), Ok(None));
         let n = reduced.len();
         let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let saved = saved.len();
@@ -3596,19 +3656,19 @@ impl XafsViewApp {
             .into_iter()
             .map(|(group, number)| (self.session.add_group(group), number))
             .collect();
-        let sources = Sources::of(&self.session.groups);
+        let mut places = ScanPlaces::of(&self.session.groups);
         for ((idx, number), outcome) in added.into_iter().zip(outcomes) {
             let label = &self.session.groups[idx].label;
             match outcome {
                 Ok(()) => reduced.push(idx),
                 Err(e) => failed.push(format!("{label}: {e}")),
             }
-            if let Err(e) = self.write_xmu_output(&sources, idx, number) {
+            if let Err(e) = self.write_xmu_output(&mut places, idx, number) {
                 xmu_failed.push(format!("{label}: .xmu not written: {e}"));
             }
         }
         let written = built - xmu_failed.len();
-        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, None);
+        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, Ok(None));
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             // Show every μ(E) just built at once, not just the last group.
@@ -4280,7 +4340,8 @@ impl XafsViewApp {
         let written = outputs::SAVE_ITEMS
             .place(&Sources::of(groups), "", Some(dir), Owner::Table(rows))
             .write(files);
-        self.report_written(written, "item", left_out)
+        let what = format!("{} item", written.paths.len());
+        self.report_written(written, &what, left_out)
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
@@ -5627,6 +5688,20 @@ impl XafsViewApp {
                 {
                     ui.close();
                     self.save_athena_dialog();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(any, egui::Button::new("Write text files"))
+                    .on_hover_text(
+                        "Write the .xmu, χ and .dat/.fit files of all groups there are, \
+                         whether checked or not, into the folders of the Folders tab.",
+                    )
+                    .on_disabled_hover_text("Load data first.")
+                    .clicked()
+                {
+                    ui.close();
+                    // The status line has told it.
+                    let _ = self.write_text_files();
                 }
             });
             ui.menu_button("Periodic table", |ui| {
