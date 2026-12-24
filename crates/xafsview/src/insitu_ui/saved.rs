@@ -2,7 +2,7 @@
 //! from, with every value of it: the groups it was built of may have changed
 //! since, and its file may be gone.
 
-use feffit::project::{Attribute, Group, Member, PlaceInList, ProjectError, Stored};
+use feffit::project::{Group, Member, PlaceInList, ProjectError, Stored};
 
 use super::{
     BuiltOn, E_STEPS, FIT_PEAKS, FitOf, Grid, InsituWindow, LIMIT_STEPS, MapView, ProfileFit,
@@ -140,15 +140,15 @@ fn a_row_each(map: &SeriesMap, group: &mut Group) -> Result<(), ProjectError> {
         let problem = format!("has {} names for {scans} scans", map.labels.len());
         return Err(ProjectError::at("/labels", problem));
     }
-    if let Some(Member::Data(x)) = group.members.get_mut("x") {
-        let units = match map.kind {
-            SeriesKind::Xanes => "eV",
-            SeriesKind::Rdf => "angstrom",
-        };
-        let units = Attribute::Text(units.to_owned());
-        x.attributes.insert("units".to_owned(), units);
-    }
+    group.describe("x", "units", units_of_x(map.kind));
     Ok(())
+}
+
+fn units_of_x(kind: SeriesKind) -> &'static str {
+    match kind {
+        SeriesKind::Xanes => "eV",
+        SeriesKind::Rdf => "angstrom",
+    }
 }
 
 fn on_the_map(saved: &MapSaved, group: &mut Group) -> Result<(), ProjectError> {
@@ -170,7 +170,36 @@ fn on_the_map(saved: &MapSaved, group: &mut Group) -> Result<(), ProjectError> {
         }
     }
     group.plot("map", "map/x", &["values"]);
+    let along_x = |of: &FitOf| of.mode == ProfileMode::Scan;
+    if saved.fit.settings().is_some_and(along_x) {
+        units_of_the_fit(saved, group);
+    }
     Ok(())
+}
+
+/// Along a trace, x is the number of the scan, and has none. The unit of |χ(R)|
+/// hangs on the k-weight of each group, so an area has one only where the
+/// values are normalized.
+fn units_of_the_fit(saved: &MapSaved, group: &mut Group) {
+    let (kind, x) = (saved.map.kind, units_of_x(saved.map.kind));
+    group.describe("fit/result/x", "units", x);
+    let curve = "fit/result/curve";
+    if kind == SeriesKind::Xanes {
+        group.describe(&format!("{curve}/slope"), "units", "1/eV");
+    }
+    let peaks = saved
+        .fit
+        .held()
+        .and_then(|fit| Some(&fit.as_ref().ok()?.fit.peaks));
+    for i in 0..peaks.map_or(0, Vec::len) {
+        let peak = format!("{curve}/peaks/{}", PlaceInList(i).member());
+        for value in ["center", "fwhm", "area"] {
+            if value != "area" || kind == SeriesKind::Xanes {
+                group.describe(&format!("{peak}/{value}"), "units", x);
+                group.describe(&format!("{peak}/{value}_stderr"), "units", x);
+            }
+        }
+    }
 }
 
 fn as_long_as_its_data(_: &ProfileFit, group: &mut Group) -> Result<(), ProjectError> {
@@ -303,7 +332,7 @@ impl Part for InsituWindow {
 #[cfg(test)]
 mod tests {
     use eframe::{egui, egui_wgpu::RenderState};
-    use feffit::project::{Grid as Table, Value};
+    use feffit::project::{Attribute, Grid as Table, Value, put};
     use feffit::xasdata::XasGroup;
 
     use super::super::Built;
@@ -364,6 +393,30 @@ mod tests {
         view.select((2, 20));
         view.fit_profile(profile, 2);
         h
+    }
+
+    #[test]
+    fn a_fit_says_its_units_along_a_scan() {
+        let of = |channel| {
+            let mut root = Group::default();
+            let mut h = mapped(channel, ProfileMode::Scan);
+            let Stage { window, session } = h.state_mut();
+            let (view, _) = window.view.get_mut(&session.groups).unwrap();
+            view.reference = None;
+            view.fit_profile(ProfileMode::Scan, 1);
+            put(&mut root, "map", &h.state().window.saved()).unwrap();
+            ["peaks/00001/center", "peaks/00001/area", "slope"].map(|value| {
+                let value = format!("/map/result/fit/result/curve/{value}");
+                match root.member(&value) {
+                    Some(Member::Data(data)) => data.attributes.get("units").cloned(),
+                    _ => panic!("no {value}"),
+                }
+            })
+        };
+        let unit = |text: &str| Some(Attribute::Text(text.to_owned()));
+        let energy = [unit("eV"), unit("eV"), unit("1/eV")];
+        assert_eq!(of(SeriesKind::Xanes), energy);
+        assert_eq!(of(SeriesKind::Rdf), [unit("angstrom"), None, None]);
     }
 
     fn of_a_file(marked: bool) -> Screen<InsituWindow> {

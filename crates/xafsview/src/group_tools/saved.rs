@@ -64,6 +64,12 @@ impl<S: Field, T: Field> Stored for Saying<S, T> {
     }
 }
 
+impl<S, T> Said<S, T> {
+    pub fn settings(&self) -> Option<&S> {
+        self.0.as_ref().map(|saying| &saying.with)
+    }
+}
+
 impl<S: Field, T: Field> Field for Said<S, T> {
     fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
         self.0.put(name, attributes, group)
