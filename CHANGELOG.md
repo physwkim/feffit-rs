@@ -782,6 +782,21 @@ versioned independently.
 - A `feffit.inp` that numbers a path below 0 or above 999999999 is
   refused with its line; such a line was passed over, or the next path
   added got the number 0.
+- A `feffit.inp` that sets a parameter for path 0 (`s02 0 amp`) gives it
+  to every path that sets none itself, as Demeter does; before, path 0
+  was listed as a path without a file and its values were lost.
+- Load inp reads a `feffit.inp` in every spelling Demeter reads: other
+  names (`kw`, `dk1`, `ss2`, `amp`, `qspfit`, `nodegen`), blanks, tabs,
+  `=` or `,` between them, upper case and `*` comments. Before, a line
+  in another spelling than XAFSView's was left out and the fit ran
+  without it.
+- Load inp says what it does not read. A `feffit.inp` whose fit would be
+  another one in the tab (a second data set after `next`, `include`,
+  `local`, a path parameter the tab has not, `path 2.5`) is refused with
+  its line, and the tab stays as it was; any other line that is not read
+  (`epsdat`, `bkg = yes`, a number that is none, lines after `end`) is
+  named in the Log. A path with parameters but no file line is named as
+  that.
 
 ## [0.4.1] - 2026-12-17
 
