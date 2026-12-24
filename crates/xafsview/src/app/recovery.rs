@@ -75,16 +75,21 @@ impl Files {
         let _ = fs::remove_file(self.folder.join(format!(".{}.h5.saving", self.name)));
     }
 
-    /// Write `root`, unless its [`digest`], which is returned, is in `known`.
+    /// Write `root`, unless its [`digest`] is that of what these files have, or
+    /// `in_project`.
     fn write(
         &self,
         mut root: Group,
         notes: &Notes,
-        known: [Option<u64>; 2],
-    ) -> Result<u64, String> {
+        has: Option<u64>,
+        in_project: Option<u64>,
+    ) -> Result<Kept, String> {
         let digest = digest(&root);
-        if known.contains(&Some(digest)) {
-            return Ok(digest);
+        if has == Some(digest) && self.work().exists() {
+            return Ok(Kept::Here(digest));
+        }
+        if in_project == Some(digest) {
+            return Ok(Kept::InProject(digest));
         }
         notes.put(&mut root.attributes);
         let version = env!("CARGO_PKG_VERSION");
@@ -93,8 +98,17 @@ impl Files {
             self.clear_work();
             return Err("its folder was cleared".to_owned());
         }
-        written.map(|_| digest).map_err(|e| e.to_string())
+        (written.map(|_| Kept::Here(digest))).map_err(|e| e.to_string())
     }
+}
+
+/// Where the work was found or put, by its [`digest`].
+enum Kept {
+    /// In the recovery file.
+    Here(u64),
+    /// In the project file as that was when the work was gathered. The recovery
+    /// file has something else, or there is none.
+    InProject(u64),
 }
 
 /// The [`Files`] this program holds locked, until it ends or drops this.
@@ -378,9 +392,8 @@ pub(super) struct Recovery {
 }
 
 struct Writing {
-    /// The [`digest`] of the work.
-    written: Receiver<Result<u64, String>>,
-    /// Whether that is all there is.
+    written: Receiver<Result<Kept, String>>,
+    /// Whether the work is all there is.
     whole: bool,
 }
 
@@ -452,8 +465,16 @@ impl Recovery {
     /// Take note that the session as it was at `asked` is in its file, which has
     /// the [`digest`] `kept`.
     pub(super) fn saved(&mut self, asked: Instant, kept: Option<u64>) {
-        if self.gathered <= asked || self.has == kept {
+        if self.gathered <= asked || (self.writing.is_none() && self.has == kept) {
             self.leave();
+        }
+    }
+
+    /// Take note that the save asked for at `asked` changed what the project file
+    /// has: work gathered since was compared with what it had before.
+    pub(super) fn look_again(&mut self, asked: Instant) {
+        if self.gathered > asked {
+            self.touch();
         }
     }
 
@@ -550,7 +571,8 @@ impl Recovery {
         let files = self.own.insert(own).files.clone();
         let Saved { root, left_out } = saved;
         let whole = left_out.is_empty();
-        let known = [notes.kept.filter(|_| whole), self.has];
+        let has = self.has;
+        let in_project = notes.kept.filter(|_| whole);
         let names = left_out.iter().map(|(name, _)| name.replace('_', " "));
         notes.without = names.collect();
         let (tx, written) = channel();
@@ -559,7 +581,7 @@ impl Recovery {
         std::thread::spawn(move || {
             #[cfg(test)]
             super::project_file::wait(held);
-            let _ = tx.send(files.write(root, &notes, known));
+            let _ = tx.send(files.write(root, &notes, has, in_project));
             then();
         });
         self.writing = Some(Writing { written, whole });
@@ -702,13 +724,18 @@ impl XafsViewApp {
 
     /// Take note of the recovery file `written`, whose writer died where there is
     /// nothing.
-    fn end_recovery(&mut self, written: Option<Result<u64, String>>) {
+    fn end_recovery(&mut self, written: Option<Result<Kept, String>>) {
         let writing = self.recovery.writing.take();
         let whole = writing.is_some_and(|writing| writing.whole);
         let died = || Err("the writing stopped unexpectedly".to_owned());
         match written.unwrap_or_else(died) {
-            Ok(has) if whole && self.project_file.kept() == Some(has) => self.recovery.leave(),
-            Ok(has) => {
+            Ok(Kept::Here(digest) | Kept::InProject(digest))
+                if whole && self.project_file.kept() == Some(digest) =>
+            {
+                self.recovery.leave();
+            }
+            Ok(Kept::InProject(_)) => {}
+            Ok(Kept::Here(has)) => {
                 self.recovery.has = Some(has);
                 self.recovery.told = false;
             }

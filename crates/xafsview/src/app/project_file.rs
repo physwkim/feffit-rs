@@ -894,6 +894,7 @@ impl XafsViewApp {
                 if left_out.is_empty() {
                     self.recovery.saved(asked, known.kept);
                 }
+                self.recovery.look_again(asked);
                 self.project_file.at = Some(known);
                 self.project_file.notes.remove(&path);
                 let note = note.map_or_else(String::new, |note| {
@@ -922,6 +923,7 @@ impl XafsViewApp {
                         if let Some(known) = &mut self.project_file.at {
                             known.kept = None;
                         }
+                        self.recovery.look_again(asked);
                     }
                     _ => {}
                 }

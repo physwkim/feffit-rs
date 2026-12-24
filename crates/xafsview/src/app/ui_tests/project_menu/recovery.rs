@@ -753,6 +753,71 @@ fn recovered_work_that_is_not_opened_is_offered_again() {
     });
 }
 
+/// What was done during a save is compared with what the file had before it.
+#[test]
+fn work_taken_back_during_a_save_is_kept() {
+    with_room(|| {
+        for (written_after, refused) in [(false, false), (true, false), (false, true)] {
+            let mut user = User::at_work("recback");
+            user.save_as("a.h5");
+            user.wait();
+            user.work();
+            user.work();
+            user.after(130);
+            assert_eq!(kept(), Some(3));
+            user.h.state_mut().remove_group(2);
+            let save = User::hold();
+            user.save();
+            if refused {
+                user.changed_by_another("a.h5");
+            }
+            user.h.state_mut().remove_group(1);
+            user.key();
+            let writer = written_after.then(User::hold);
+            LATER.set(LATER.get() + Duration::from_secs(130));
+            user.step();
+            if !written_after {
+                user.rest();
+            }
+            save.send(()).unwrap();
+            user.saves();
+            let not = if refused {
+                "a.h5: not saved: "
+            } else {
+                "Saved 2 "
+            };
+            assert!(user.line().starts_with(not), "{}", user.line());
+            if let Some(writer) = writer {
+                writer.send(()).unwrap();
+            }
+            user.rest();
+            assert_eq!(kept(), written_after.then_some(3));
+            user.after(130);
+            assert_eq!(kept(), Some(1), "{written_after} {refused}");
+            user.over();
+        }
+    });
+}
+
+#[test]
+fn a_save_leaves_the_writing_of_later_work_alone() {
+    let mut user = User::at_work("reclater");
+    user.work();
+    user.after(130);
+    let save = User::hold();
+    user.save_as("a.h5");
+    user.work();
+    let writer = User::hold();
+    LATER.set(LATER.get() + Duration::from_secs(130));
+    user.step();
+    save.send(()).unwrap();
+    user.saves();
+    writer.send(()).unwrap();
+    user.rest();
+    assert_eq!(kept(), Some(3));
+    user.over();
+}
+
 #[test]
 fn a_save_does_not_wait_for_the_recovery_file() {
     let mut user = User::at_work("recheld");
