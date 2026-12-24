@@ -210,6 +210,9 @@ const NO_READERS: &[(&str, &str)] = &[
     ("mod.rs run_in", "FEFF reads the input"),
     ("mod.rs save", "writes"),
     ("mod.rs write", "writes"),
+    ("newfile.rs beside", "writes"),
+    ("newfile.rs followed", "the links alone"),
+    ("newfile.rs is_at", "which file it is, not what it holds"),
     ("plot.rs check_length", "the names of two lists"),
     ("textio.rs read_to_string_lenient", "takes any text"),
 ];
