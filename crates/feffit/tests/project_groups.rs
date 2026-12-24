@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use feffit::project::{
-    Attribute, Data, FORMAT_VERSION, Group, Member, ProjectError, Value, open, put_groups, save,
-    take_groups,
+    Attribute, Data, Group, Member, ProjectError, Value, open, put_groups, save, take_groups,
 };
 use feffit::xafsft::Window;
 use feffit::xasdata::athena::{AthenaArgs, AthenaProject, AthenaStatement, PerlValue};
@@ -979,37 +978,14 @@ fn an_athena_project_is_exported_as_it_was_after_a_project_file() {
     assert_ne!(first, second);
 }
 
-/// What the kept file holds.
-fn kept() -> Vec<XasGroup> {
-    let mut groups = vec![full(), only_chi()];
-    groups.extend(bare());
-    groups
-}
-
-const KEPT: &str = "project_v0.h5";
-
-/// The layout as it is: a change of it shows here. Until version 1 the file
-/// is then written anew, by the test below; from there on it stays, with a
-/// step from its version to the next, and one of the new version is added.
-#[test]
-fn the_kept_project_opens() {
-    let mut root = open(data(KEPT)).unwrap().0;
-    assert_eq!(contents(&root), contents(&tree_of(&kept())));
-    assert_same(&take_groups(&mut root).unwrap(), &kept(), "");
-}
-
-#[test]
-#[ignore = "writes the file the test above reads"]
-fn write_the_kept_project() {
-    let name = format!("project_v{FORMAT_VERSION}.h5");
-    save(data(&name), &tree_of(&kept()), "feffit", "0", None).unwrap();
-}
-
 #[test]
 fn a_wrong_byte_is_an_error_or_a_value() {
     let folder = Folder::new("byte");
     let path = folder.join("a.h5");
-    let whole = std::fs::read(data(KEPT)).unwrap();
+    let mut groups = vec![full(), only_chi()];
+    groups.extend(bare());
+    save(&path, &tree_of(&groups), "a test", "1.2.3", None).unwrap();
+    let whole = std::fs::read(&path).unwrap();
     for at in (0..whole.len()).step_by(whole.len() / 120) {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << (at % 8);

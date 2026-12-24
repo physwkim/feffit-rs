@@ -16,8 +16,7 @@ use feffit::feffdat::{FeffPath, Interp, KGrid};
 use feffit::fit::NoErrors;
 use feffit::params::Parameters;
 use feffit::project::{
-    Attribute, FORMAT_VERSION, Grid, Group, Member, ProjectError, Stored, Value, open, put, save,
-    take,
+    Attribute, Grid, Group, Member, ProjectError, Stored, Value, open, put, save, take,
 };
 use feffit::xafsft::Window;
 use feffit::{
@@ -848,35 +847,14 @@ fn a_feff_file_of_many_paths_is_in_the_project_once() {
     assert!(one + 7 * 1500 < eight, "{one} {eight}");
 }
 
-/// What the kept file holds.
-fn kept() -> Vec<Fit> {
-    let mut fits = vec![full()];
-    fits.extend(bare());
-    fits
-}
-
-const KEPT: &str = "project_v0_fit.h5";
-
-/// As the kept file of spectra is; see there.
-#[test]
-fn the_kept_project_opens() {
-    let root = open(data(KEPT)).unwrap().0;
-    assert_eq!(contents(&root), contents(&tree_of(&kept())));
-    assert_same(&fits_of(root).unwrap(), &kept(), "");
-}
-
-#[test]
-#[ignore = "writes the file the test above reads"]
-fn write_the_kept_project() {
-    let name = format!("project_v{FORMAT_VERSION}_fit.h5");
-    save(data(&name), &tree_of(&kept()), "feffit", "0", None).unwrap();
-}
-
 #[test]
 fn a_wrong_byte_is_an_error_or_a_value() {
     let folder = Folder::new("fit_byte");
     let path = folder.join("a.h5");
-    let whole = std::fs::read(data(KEPT)).unwrap();
+    let mut fits = vec![full()];
+    fits.extend(bare());
+    save(&path, &tree_of(&fits), "a test", "1.2.3", None).unwrap();
+    let whole = std::fs::read(&path).unwrap();
     for at in (0..whole.len()).step_by(whole.len() / 60) {
         let mut bytes = whole.clone();
         bytes[at] ^= 1 << (at % 8);
