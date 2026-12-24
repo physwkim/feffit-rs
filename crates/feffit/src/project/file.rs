@@ -327,7 +327,8 @@ fn array<T: H5Type>(
     shape: &[usize],
     values: &[T],
 ) -> rust_hdf5::Result<H5Dataset> {
-    let filters = FilterPipeline::shuffle_deflate(4);
+    // Higher levels take much longer and leave hardly less of numbers.
+    let filters = FilterPipeline::shuffle_deflate(1);
     array_through(filters, to, name, shape, values)
 }
 
