@@ -257,6 +257,39 @@ fn an_athena_save_tells_of_the_groups_an_lcf_series_fitted() {
 }
 
 #[test]
+fn an_athena_save_tells_of_an_in_situ_map_and_its_peak_fit() {
+    let (session, dir) = reduced("athenamap");
+    let mut bench = holding(&session, &dir);
+    let mut told = |args: serde_json::Value, press: &[&str]| {
+        bench.call("insitu_map", &args).unwrap();
+        bench.h.run();
+        for name in press {
+            click(&mut bench.h, name);
+        }
+        bench.left_out(3)
+    };
+    let left_out = |work: &str| format!(" Not in the file: {work}.");
+    let both = left_out("the in-situ map, the peak fit of an in-situ profile");
+    let file = dir.join("map.dat");
+    let build = json!({"channel": "xanes", "scan": 1, "x": 9000, "save": file});
+    let again = json!({"channel": "xanes"});
+    let open = json!({"file": file, "scan": 1, "x": 9000});
+
+    assert_eq!(told(build, &[]), left_out("the in-situ map"));
+    assert_eq!(told(json!({}), &["Fit peaks"]), both);
+    // Another profile hides the fit, which is there again with the first.
+    assert_eq!(told(json!({"scan": 2}), &[]), both);
+    assert_eq!(told(again, &[]), left_out("the in-situ map"));
+
+    assert_eq!(told(open, &[]), "");
+    let fit = left_out("the peak fit of an in-situ profile");
+    assert_eq!(told(json!({}), &["Fit peaks"]), fit);
+    // Three scans are too few points for a fit.
+    assert_eq!(told(json!({}), &["Time trace", "Fit peaks"]), "");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_athena_save_tells_of_a_feff_run_and_its_input_apart() {
     let (session, dir) = reduced("athenafeff");
     let inp = std::fs::read_to_string(dir.join("feff/feff.inp")).unwrap();

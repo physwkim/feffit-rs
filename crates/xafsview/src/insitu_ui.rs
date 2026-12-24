@@ -811,9 +811,14 @@ pub struct InsituWindow {
 }
 
 impl Work for InsituWindow {
+    /// A map of a file is still on the disk.
     fn work(&self, groups: &Groups) -> Vec<Made> {
-        let map = self.view.get(groups).map(|_| Made::One("the in-situ map"));
-        map.into_iter().collect()
+        let view = self.view.get(groups).map(|(view, _)| view);
+        let built = view.and_then(MapView::built);
+        let map = built.map(|_| Made::One("the in-situ map"));
+        let fit = view.and_then(|view| view.fit.held()?.as_ref().ok());
+        let fit = fit.map(|_| Made::One("the peak fit of an in-situ profile"));
+        map.into_iter().chain(fit).collect()
     }
 }
 

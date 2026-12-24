@@ -137,6 +137,12 @@ impl<S: PartialEq, T> Said<S, T> {
         (with == now).then_some(said)
     }
 
+    /// What was said, whatever the settings are now. To tell that it is there,
+    /// not to show it.
+    pub fn held(&self) -> Option<&T> {
+        self.0.as_ref().map(|saying| &saying.said)
+    }
+
     pub fn get_mut(&mut self, now: &S) -> Option<&mut T> {
         let Saying { with, said } = self.0.as_mut()?;
         (with == now).then_some(said)
