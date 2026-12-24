@@ -1,37 +1,48 @@
-//! Picked and marked groups in a project file: each by its
-//! [`Stamp::id`](crate::session::Stamp::id), which the group opened from the
-//! same file has too. What was said, with the settings it was said for.
+//! Picked and marked groups in a project file, by their
+//! [`Stamp::id`](crate::session::Stamp::id), which the groups opened from the
+//! same file have too. What was said, with the settings it was said for.
 
 use feffit::project::{Field, Group, Member, ProjectError, Stored, Tag};
 
 use super::{KeptE0Note, Marks, Pick, Said, Saying};
 
+/// Whichever state it is in.
+#[derive(Clone)]
+struct OfGroup {
+    id: u64,
+}
+
+feffit::record! {
+    struct OfGroup: "NXcollection" in columns { id: number }
+}
+
 impl Field for Pick {
     fn put(&self, name: &str, attributes: &[Tag], group: &mut Group) -> Result<(), ProjectError> {
-        self.0.put(name, attributes, group)
+        let of = self.0.map(|id| OfGroup { id });
+        of.put(name, attributes, group)
     }
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
-        Field::take(name, group).map(Self)
+        let of: Option<OfGroup> = Field::take(name, group)?;
+        Ok(Self(of.map(|OfGroup { id }| id)))
     }
 }
 
 feffit::record! {
-    struct KeptE0Note: "NXcollection" { of, line }
+    struct KeptE0Note: "NXcollection" in columns { of: flat, line }
 }
 
 impl Stored for Marks {
     fn store(&self) -> Result<Member, ProjectError> {
         let mut ids: Vec<u64> = self.0.iter().copied().collect();
         ids.sort_unstable();
-        let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-        ids.store()
+        let of = ids.into_iter().map(|id| OfGroup { id });
+        of.collect::<Vec<_>>().store()
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
-        let ids = Vec::<String>::read(member)?;
-        let ids = ids.iter().map(|id| u64::read(&id.store()?));
-        ids.collect::<Result<_, _>>().map(Self)
+        let of = Vec::<OfGroup>::read(member)?;
+        Ok(Self(of.into_iter().map(|OfGroup { id }| id).collect()))
     }
 }
 
@@ -65,7 +76,7 @@ impl<S: Field, T: Field> Field for Said<S, T> {
 
 #[cfg(test)]
 mod tests {
-    use feffit::project::{put, take};
+    use feffit::project::{Value, put, take};
 
     use super::*;
     use crate::project::reopened;
@@ -156,20 +167,30 @@ mod tests {
 
     #[test]
     fn a_mark_that_is_no_number_or_there_twice_is_refused() {
-        let marks = |ids: &[&str]| {
-            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        let marks = |ids: Value| {
+            let mut marks = Group::of_class("NXcollection");
+            marks.members.insert("id".to_owned(), ids.into());
             let mut root = Group::default();
-            put(&mut root, "marks", &ids).unwrap();
+            root.members.insert("marks".to_owned(), marks.into());
             take::<Marks>(&mut root, "marks").map_err(|e| e.to_string())
         };
-        assert!(marks(&["7", "9"]).is_ok());
-        assert_eq!(
-            marks(&["7", "x"]).unwrap_err(),
-            "/marks: is \"x\", not a whole number"
-        );
-        assert_eq!(
-            marks(&["7", "7"]).unwrap_err(),
-            "/marks: is not as this program writes it"
-        );
+        assert!(marks(Value::Wholes(vec![7, 9])).is_ok());
+        for (ids, problem) in [
+            (
+                Value::Wholes(vec![7, -1]),
+                "is -1, out of the range of what it stands for",
+            ),
+            (
+                Value::Wholes(vec![7, 7]),
+                "is not as this program writes it",
+            ),
+            (
+                Value::Whole(7),
+                "is a whole number, not a list of whole numbers",
+            ),
+        ] {
+            let problem = format!("/marks/id: {problem}");
+            assert_eq!(marks(ids).unwrap_err(), problem);
+        }
     }
 }

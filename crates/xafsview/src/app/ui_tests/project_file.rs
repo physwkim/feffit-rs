@@ -686,8 +686,12 @@ fn a_fit_of_no_group_of_the_file_is_not_opened() {
         let mut program = Program::full("projectnogroup");
         let mut root = program.file();
         assert_eq!(fits(&root), [true; 3]);
-        let others = ["1 1 1", "2 2 2", "3 3 3"].map(str::to_owned).to_vec();
-        *member(&mut root, "project/selection/stamps") = others.store().unwrap();
+        let groups = Session::take(&mut root, Folders::default()).unwrap().groups;
+        let mut others = Session::new();
+        for group in groups.iter() {
+            others.add_group(group.clone());
+        }
+        others.put(&mut root).unwrap();
         program.open(&root);
         assert_eq!(fits(&program.file()), [false; 3]);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();

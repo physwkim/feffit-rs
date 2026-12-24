@@ -2,39 +2,113 @@
 //! of each group a result was computed from as it is, so what became of a
 //! result's groups is told from the stamps alone, before the project is saved
 //! and after it is opened.
+//!
+//! A reference to a group is a group of the file with an `id`, or a list of
+//! them with a list of `id`s, and nothing else has that name. Beside it is the
+//! place of the group in the file, `group`, for other programs: the session
+//! puts it there and takes it off again, so that no part has to know it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use feffit::project::{
-    Field, Group, Member, PlaceInList, ProjectError, Stored, Tag, put_groups, record, take_groups,
+    Data, Field, Group, Member, Number, PlaceInList, ProjectError, Stored, Tag, Value,
+    place_of_group, put_groups, record, take_groups,
 };
 use feffit::xasdata::Folders;
 
 use super::{Groups, Held, Holding, Input, Kept, Session, Stamp, fresh};
-use crate::project::{put_value, take_value};
+use crate::project::{each_with, put_value, take_value};
 
-/// As its three numbers.
-impl Stored for Stamp {
-    fn store(&self) -> Result<Member, ProjectError> {
-        let Stamp { id, rev, name } = self;
-        format!("{id} {rev} {name}").store()
-    }
-
-    fn read(member: &Member) -> Result<Self, ProjectError> {
-        let text = String::read(member)?;
-        let numbers: Result<Vec<u64>, _> = text.split(' ').map(str::parse).collect();
-        match numbers.as_deref() {
-            Ok(&[id, rev, name]) => Ok(Stamp { id, rev, name }),
-            _ => {
-                let problem = format!("is {text:?}, not three whole numbers");
-                Err(ProjectError::at("", problem))
-            }
-        }
+record! {
+    struct Stamp: "NXcollection" in columns {
+        id: number,
+        rev: number as "revision",
+        name: number as "name_revision",
     }
 }
 
 record! {
-    struct Input: "NXcollection" { stamp, label }
+    struct Input: "NXcollection" in columns { stamp: flat, label }
+}
+
+const ID: &str = "id";
+const GROUP: &str = "group";
+
+/// The places of the groups in the file, by their [`Stamp::id`].
+struct Places(HashMap<i64, String>);
+
+/// What `group` is beside an `id`, or beside a list of them. That of a group
+/// which is gone is unset, or an empty text.
+enum Named {
+    One(Option<String>),
+    Each(Vec<String>),
+}
+
+impl Places {
+    fn of(stamps: &[Stamp]) -> Result<Self, ProjectError> {
+        let places = stamps.iter().enumerate();
+        let places = places.map(|(i, stamp)| {
+            let id = i64::read(&Number(stamp.id).store()?)?;
+            Ok((id, place_of_group(i)))
+        });
+        places.collect::<Result<_, _>>().map(Self)
+    }
+
+    /// `None` where `id` is no whole number, which whoever takes it refuses.
+    fn named(&self, id: &Member) -> Option<Named> {
+        let place = |id| self.0.get(id).cloned();
+        match id {
+            Member::Data(Data { value, .. }) => match value {
+                Value::Whole(id) => Some(Named::One(place(id))),
+                Value::Wholes(ids) => {
+                    let places = ids.iter().map(|id| place(id).unwrap_or_default());
+                    Some(Named::Each(places.collect()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn put(&self, root: &mut Group) -> Result<(), ProjectError> {
+        each_with(ID, root, &mut |of| match self.named(&of.members[ID]) {
+            Some(Named::One(place)) => place.put(GROUP, &[], of),
+            Some(Named::Each(places)) => places.put(GROUP, &[], of),
+            None => Ok(()),
+        })
+    }
+
+    fn take(&self, root: &mut Group) -> Result<(), ProjectError> {
+        each_with(ID, root, &mut |of| match self.named(&of.members[ID]) {
+            Some(Named::One(place)) => {
+                let found: Option<String> = of.take_field(GROUP)?;
+                is_that_of_the_id(found.as_deref(), place.as_deref())
+            }
+            Some(Named::Each(places)) => {
+                let found: Vec<String> = of.take_field(GROUP)?;
+                if found.len() != places.len() {
+                    let problem = format!("has {} places for {} ids", found.len(), places.len());
+                    return Err(ProjectError::at("/group", problem));
+                }
+                let mut pairs = found.iter().zip(&places);
+                pairs.try_for_each(|(found, place)| {
+                    let [found, place] =
+                        [found, place].map(|p| Some(p.as_str()).filter(|p| !p.is_empty()));
+                    is_that_of_the_id(found, place)
+                })
+            }
+            None => Ok(()),
+        })
+    }
+}
+
+fn is_that_of_the_id(found: Option<&str>, place: Option<&str>) -> Result<(), ProjectError> {
+    if found == place {
+        return Ok(());
+    }
+    let said = |place: Option<&str>| place.map_or("no group".to_owned(), |p| format!("{p:?}"));
+    let problem = format!("has {}, and the id is of {}", said(found), said(place));
+    Err(ProjectError::at("/group", problem))
 }
 
 impl<T> Kept<T> {
@@ -59,16 +133,15 @@ impl<T: Field> Stored for Holding<T> {
         let Holding { value, of } = self;
         let mut group = Group::of_class("NXcollection");
         value.put("value", &[], &mut group)?;
-        Stamps(of.clone()).put("stamps", &[], &mut group)?;
+        of.put("groups", &[], &mut group)?;
         Ok(group.into())
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
         let group = member.as_group()?;
-        let Stamps(of) = Field::take("stamps", group)?;
         Ok(Holding {
             value: Field::take("value", group)?,
-            of,
+            of: Field::take("groups", group)?,
         })
     }
 }
@@ -86,43 +159,26 @@ impl<T: Field> Field for Held<T> {
 /// The groups of the session beside their contents: the stamp of each, in the
 /// order of the list, and the places in it of the current and the checked.
 struct Selection {
-    stamps: Stamps,
+    stamps: Vec<Stamp>,
     current: Option<usize>,
     checked: Vec<usize>,
 }
 
-struct Stamps(Vec<Stamp>);
-
 record! {
-    struct Selection: "NXparameters" { stamps, current: place, checked: place } with of_its_groups
+    struct Selection: "NXparameters" { stamps as "groups", current: place, checked: place }
+    with of_its_groups
 }
 
-impl Stored for Stamps {
-    fn store(&self) -> Result<Member, ProjectError> {
-        let mut texts = Vec::new();
-        for stamp in &self.0 {
-            texts.push(String::read(&stamp.store()?)?);
-        }
-        texts.store()
-    }
-
-    fn read(member: &Member) -> Result<Self, ProjectError> {
-        let texts = Vec::<String>::read(member)?;
-        let stamps = texts.iter().map(|text| Stamp::read(&text.store()?));
-        stamps.collect::<Result<_, _>>().map(Self)
-    }
-}
-
-fn of_its_groups(selection: &Selection, _: &mut Group) -> Result<(), ProjectError> {
+fn of_its_groups(selection: &Selection, group: &mut Group) -> Result<(), ProjectError> {
     let Selection {
-        stamps: Stamps(stamps),
+        stamps,
         current,
         checked,
     } = selection;
     let mut seen = HashSet::new();
     if let Some(i) = stamps.iter().position(|stamp| !seen.insert(stamp.id)) {
         let problem = format!("has the group at {} twice", PlaceInList(i));
-        return Err(ProjectError::at("/stamps", problem));
+        return Err(ProjectError::at("/groups/id", problem));
     }
     let count = stamps.len();
     if let Some(i) = current.filter(|&i| i >= count) {
@@ -137,6 +193,10 @@ fn of_its_groups(selection: &Selection, _: &mut Group) -> Result<(), ProjectErro
         let problem = "is not in the order of the groups, each once";
         return Err(ProjectError::at("/checked", problem));
     }
+    if let Some(Member::Group(groups)) = group.members.get_mut("groups") {
+        let places: Vec<String> = (0..count).map(place_of_group).collect();
+        places.put(GROUP, &[], groups)?;
+    }
     Ok(())
 }
 
@@ -144,7 +204,8 @@ const SELECTION: &str = "selection";
 
 impl Session {
     /// Puts the groups into `root`, for a project file, with their stamps and
-    /// which of them are current and checked.
+    /// which of them are current and checked. The parts are in it already, so
+    /// that what they have of a group is given its place.
     pub fn put(&self, root: &mut Group) -> Result<(), ProjectError> {
         let Session {
             groups:
@@ -159,15 +220,17 @@ impl Session {
             undo: _,
         } = self;
         put_groups(root, list)?;
+        Places::of(stamps)?.put(root)?;
         let selection = Selection {
-            stamps: Stamps(stamps.clone()),
+            stamps: stamps.clone(),
             current: *current,
             checked: self.checked(),
         };
         put_value(root, SELECTION, &selection)
     }
 
-    /// The session [`put`](Self::put) put into `root`, with nothing to undo.
+    /// The session [`put`](Self::put) put into `root`, with nothing to undo,
+    /// taken before the parts are.
     /// The folders are the program's and not the project's.
     ///
     /// It takes the place of the session there is. The groups of a file that
@@ -176,15 +239,16 @@ impl Session {
     pub fn take(root: &mut Group, folders: Folders) -> Result<Session, ProjectError> {
         let list = take_groups(root)?;
         let Selection {
-            stamps: Stamps(stamps),
+            stamps,
             current,
             checked,
         } = take_value(root, SELECTION)?;
         if stamps.len() != list.len() {
             let problem = format!("is of {} groups, not of {}", stamps.len(), list.len());
-            let place = format!("/project/{SELECTION}/stamps");
+            let place = format!("/project/{SELECTION}/groups");
             return Err(ProjectError::at(place, problem));
         }
+        Places::of(&stamps)?.take(root)?;
         Ok(Session {
             groups: Groups {
                 list,
@@ -203,6 +267,7 @@ impl Session {
 mod tests {
     use std::path::PathBuf;
 
+    use feffit::project::Attribute;
     use feffit::xasdata::XasGroup;
 
     use super::super::{Computed, Found, first, start};
@@ -225,6 +290,25 @@ mod tests {
         let mut root = Group::default();
         s.put(&mut root).unwrap();
         root
+    }
+
+    fn inner<'a>(group: &'a mut Group, name: &str) -> &'a mut Group {
+        match group.members.get_mut(name) {
+            Some(Member::Group(inner)) => inner,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    fn part<'a>(root: &'a mut Group, name: &str) -> &'a mut Group {
+        inner(inner(root, "project"), name)
+    }
+
+    fn opened_with<T: Stored>(root: &Group, name: &str) -> Result<T, String> {
+        let mut root = reopened(root);
+        Session::take(&mut root, Folders::default()).map_err(|e| e.to_string())?;
+        let part = take_value(&mut root, name).map_err(|e| e.to_string())?;
+        all_taken(&root).unwrap();
+        Ok(part)
     }
 
     fn opened(root: &Group) -> Result<Session, String> {
@@ -293,8 +377,9 @@ mod tests {
             };
             assert_eq!(marked(&results, &s).as_deref(), mark, "{what}");
 
-            let mut root = saved(&s);
+            let mut root = Group::default();
             put_value(&mut root, "results", &results).unwrap();
+            s.put(&mut root).unwrap();
             let mut root = reopened(&root);
             let mut s = Session::take(&mut root, Folders::default()).unwrap();
             let results: Results = take_value(&mut root, "results").unwrap();
@@ -307,6 +392,103 @@ mod tests {
                     .starts_with("changed since the run: A"),
                 "{what}, opened and changed"
             );
+        }
+    }
+
+    struct References {
+        one: Input,
+        gone: Input,
+        each: Vec<Input>,
+        none: Vec<Input>,
+    }
+
+    record! {
+        struct References: "NXcollection" { one: flat, gone, each, none }
+    }
+
+    /// What an undamaged file refers to is taken, and what `damage` made of it
+    /// refused.
+    fn references(damage: impl FnOnce(&mut Group)) -> Result<Group, String> {
+        let mut s = session(&["A", "B", "C"]);
+        let [one, gone] = [1, 0].map(|i| s.groups.input(i));
+        let each = s.groups.inputs(&[2, 0, 1]);
+        s.remove_group(0);
+        let references = References {
+            one,
+            gone,
+            each,
+            none: Vec::new(),
+        };
+        let mut root = Group::default();
+        put_value(&mut root, "references", &references).unwrap();
+        s.put(&mut root).unwrap();
+        let put = part(&mut root, "references").clone();
+        damage(part(&mut root, "references"));
+        opened_with::<References>(&root, "references")?;
+        Ok(put)
+    }
+
+    #[test]
+    fn a_reference_says_where_its_group_is() {
+        let put = references(|_| ()).unwrap();
+        let group = |place: &str| match put.member(place) {
+            Some(Member::Data(data)) => data.value.clone(),
+            other => panic!("{place}: {other:?}"),
+        };
+        let unset = Attribute::Texts(vec![GROUP.to_owned()]);
+        assert_eq!(group("group"), Value::Text("/g00001".to_owned()));
+        assert!(put.member("gone/group").is_none());
+        let gone = put.member("gone").unwrap().as_group().unwrap();
+        assert_eq!(gone.attributes.get("unset"), Some(&unset));
+        let each = ["/g00002", "", "/g00001"].map(str::to_owned).to_vec();
+        assert_eq!(group("each/group"), Value::Texts(each));
+        assert_eq!(group("none/group"), Value::Texts(Vec::new()));
+    }
+
+    #[test]
+    fn a_reference_to_another_group_than_its_id_is_refused_with_its_place() {
+        let texts = |texts: &[&str]| {
+            let texts = texts.iter().map(|text| text.to_string()).collect();
+            Member::from(Value::Texts(texts))
+        };
+        let text = |text: &str| Member::from(Value::Text(text.to_owned()));
+        for (place, group, problem) in [
+            (
+                "/group",
+                Some(text("/g00002")),
+                "has \"/g00002\", and the id is of \"/g00001\"",
+            ),
+            ("/group", None, "is not there, nor said to be unset"),
+            (
+                "/gone/group",
+                Some(text("/g00001")),
+                "is there, and said to be unset",
+            ),
+            (
+                "/each/group",
+                Some(texts(&["/g00002", "/g00003", "/g00001"])),
+                "has \"/g00003\", and the id is of no group",
+            ),
+            (
+                "/each/group",
+                Some(texts(&["/g00002", ""])),
+                "has 2 places for 3 ids",
+            ),
+            ("/each/group", None, "is not there"),
+        ] {
+            let damaged = references(|part| {
+                let (home, name) = place.rsplit_once('/').unwrap();
+                let home = match home.trim_start_matches('/') {
+                    "" => part,
+                    home => inner(part, home),
+                };
+                match group {
+                    Some(group) => home.members.insert(name.to_owned(), group),
+                    None => home.members.remove(name),
+                };
+            });
+            let problem = format!("/project/references{place}: {problem}");
+            assert_eq!(damaged.unwrap_err(), problem);
         }
     }
 
@@ -360,35 +542,22 @@ mod tests {
     fn a_selection_that_is_not_of_the_groups_is_refused_with_its_place() {
         let refused = |field: &str, value: Member| {
             let mut root = saved(&session(&["A", "B"]));
-            let Some(Member::Group(project)) = root.members.get_mut("project") else {
-                panic!("no parts");
+            let selection = part(&mut root, SELECTION);
+            let (group, field) = match field.split_once('/') {
+                Some((group, field)) => (inner(selection, group), field),
+                None => (selection, field),
             };
-            let Some(Member::Group(selection)) = project.members.get_mut(SELECTION) else {
-                panic!("no selection");
-            };
-            selection.members.insert(field.to_owned(), value);
+            group.members.insert(field.to_owned(), value);
             opened(&root).err().expect(field)
-        };
-        let stamps = |texts: &[&str]| {
-            let texts: Vec<String> = texts.iter().map(|text| text.to_string()).collect();
-            texts.store().unwrap()
         };
         let places = |places: &[i64]| places.to_vec().store().unwrap();
         for (field, value, problem) in [
+            ("groups/id", places(&[7, 7]), "has the group at 2 twice"),
+            ("groups/revision", places(&[7]), "has 1 rows, and group 2"),
             (
-                "stamps",
-                stamps(&["1 2 3", "1 4 5"]),
-                "has the group at 2 twice",
-            ),
-            (
-                "stamps",
-                stamps(&["1 2 3", "2 4"]),
-                "is \"2 4\", not three whole numbers",
-            ),
-            (
-                "stamps",
-                stamps(&["1 2 3", "02 4 5"]),
-                "is not as this program writes it",
+                "groups/name_revision",
+                places(&[7, -7]),
+                "is -7, out of the range of what it stands for",
             ),
             ("current", 3_i64.store().unwrap(), "is 3, of 2 groups"),
             (
@@ -415,7 +584,7 @@ mod tests {
         root.members.remove("g00002");
         assert_eq!(
             opened(&root).err().unwrap(),
-            "/project/selection/stamps: is of 2 groups, not of 1"
+            "/project/selection/groups: is of 2 groups, not of 1"
         );
     }
 

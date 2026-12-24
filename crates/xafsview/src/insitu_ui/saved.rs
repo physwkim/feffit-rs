@@ -422,11 +422,7 @@ mod tests {
     fn a_damaged_map_is_refused_at_its_place_or_shown() {
         let of_groups = mapped(SeriesKind::Xanes, ProfileMode::Scan);
         let of_a_file = of_a_file(true);
-        let shorter = [
-            "result/fit/result/curve/peaks: one fewer",
-            "result/source/built/skipped: one fewer",
-            "result/source/built/used: one fewer",
-        ];
+        let shorter = ["result/fit/result/curve/peaks: one fewer"];
         for (mut h, shorter) in [(of_groups, &shorter[..]), (of_a_file, &[])] {
             let taken = damaged(&mut h, |window, session| {
                 let Some((view, since)) = window.view.get_mut(&session.groups) else {

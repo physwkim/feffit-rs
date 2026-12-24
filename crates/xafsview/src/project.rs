@@ -57,11 +57,47 @@ pub fn put_value<T: Stored>(root: &mut Group, name: &str, value: &T) -> Result<(
 
 /// Takes what [`put_value`] put out of `root`.
 pub fn take_value<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectError> {
-    let taken = match root.members.get_mut(PROJECT) {
-        Some(Member::Group(project)) => take(project, name),
-        _ => take(&mut Group::default(), name),
+    let taken = match parts(root) {
+        Some(project) => take(project, name),
+        None => take(&mut Group::default(), name),
     };
     taken.map_err(|e| e.inside(PROJECT))
+}
+
+/// The group of the parts.
+fn parts(root: &mut Group) -> Option<&mut Group> {
+    match root.members.get_mut(PROJECT) {
+        Some(Member::Group(project)) => Some(project),
+        _ => None,
+    }
+}
+
+/// Does `to` to every group within the parts that has a member `name`.
+pub fn each_with(
+    name: &str,
+    root: &mut Group,
+    to: &mut impl FnMut(&mut Group) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
+    let Some(project) = parts(root) else {
+        return Ok(());
+    };
+    each_within(name, project, to).map_err(|e| e.inside(PROJECT))
+}
+
+fn each_within(
+    name: &str,
+    group: &mut Group,
+    to: &mut impl FnMut(&mut Group) -> Result<(), ProjectError>,
+) -> Result<(), ProjectError> {
+    for (place, member) in &mut group.members {
+        if let Member::Group(inner) = member {
+            each_within(name, inner, to).map_err(|e| e.inside(place))?;
+        }
+    }
+    if group.members.contains_key(name) {
+        to(group)?;
+    }
+    Ok(())
 }
 
 /// [`take_value`] of what a file may be without.

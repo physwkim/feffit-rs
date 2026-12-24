@@ -132,7 +132,6 @@ impl XafsViewApp {
             root: Group::default(),
             left_out: Vec::new(),
         };
-        session.put(&mut saved.root)?;
         let tab = FeffitTab {
             fit: feffit.saved(),
             of_groups: feffit_tab_run.saved(),
@@ -151,6 +150,7 @@ impl XafsViewApp {
         saved.part(atoms_tab);
         saved.part(feff_tab);
         saved.put(FEFF_INPUT, feff_inp);
+        session.put(&mut saved.root)?;
         Ok(saved)
     }
 

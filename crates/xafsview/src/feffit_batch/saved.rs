@@ -7,7 +7,7 @@ use super::*;
 use crate::project::Part;
 
 record! {
-    struct GroupRun: "NXcollection" { of as "group", label, ran as "run" }
+    struct GroupRun: "NXcollection" { of: flat, label, ran as "run" }
 }
 
 /// [`BatchRuns`] with their paths as [`FitInputs::in_file`] has them.
@@ -215,9 +215,9 @@ mod tests {
                 editor.ft_mut().kmin = 2.5;
             }
             let mut root = Group::default();
-            s.put(&mut root).unwrap();
             put_part(&mut root, &editor).unwrap();
             put_part(&mut root, &batch).unwrap();
+            s.put(&mut root).unwrap();
             let mut root = reopened(&root);
             let s = Session::take(&mut root, Folders::default()).unwrap();
             let mut editor = FeffitUi::default();

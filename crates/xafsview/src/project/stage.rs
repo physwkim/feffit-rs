@@ -93,8 +93,8 @@ pub fn opened<P: Shown>(h: &mut Screen<P>) -> Screen<P> {
     h.run();
     let Stage { window, session } = h.state();
     let mut root = Group::default();
-    session.put(&mut root).unwrap();
     put_part(&mut root, window).unwrap();
+    session.put(&mut root).unwrap();
 
     let mut file = reopened(&root);
     let session = Session::take(&mut file, Folders::default()).unwrap();
@@ -112,8 +112,8 @@ pub fn opened<P: Shown>(h: &mut Screen<P>) -> Screen<P> {
     let differing = pairs.filter(|(a, b)| a.abs_diff(**b) > 1).count();
     assert_eq!((there.len(), differing), (here.len(), 0), "pixels");
     let mut again = Group::default();
-    other.state().session.put(&mut again).unwrap();
     put_part(&mut again, &other.state().window).unwrap();
+    other.state().session.put(&mut again).unwrap();
     // As text, where a NaN is the same as another.
     assert!(format!("{again:?}") == format!("{root:?}"), "saved again");
     other

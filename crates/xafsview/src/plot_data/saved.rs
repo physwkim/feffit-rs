@@ -77,7 +77,7 @@ record! {
 }
 
 record! {
-    struct GroupTrace: "NXcollection" { of as "group", label, item as "graph_item", gaps }
+    struct GroupTrace: "NXcollection" { of: number as "id", label, item as "graph_item", gaps }
     "curve": "NXdata" { x, y }
     with a_curve_of_a_group
 }
@@ -652,7 +652,8 @@ mod tests {
         let mut h = in_k();
         let window = &mut h.state_mut().window;
         window.toggle_highlight(CurveOf::Trace("cuk.dat [2]".to_owned()));
-        let group = window.loaded.groups()[0].of.to_string();
+        let id = window.loaded.groups()[0].of;
+        let id = Value::Whole(id.try_into().unwrap());
         let text = |text: &str| Value::Text(text.to_owned());
         let two = || Value::Reals(vec![0.5; 2]);
         let of_a_group = r#"not one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r""#;
@@ -687,11 +688,7 @@ mod tests {
                 text("cuk.dat"),
                 r#"is "cuk.dat", the name of another curve"#,
             ),
-            (
-                "plotted/groups/00002/group",
-                text(&group),
-                "is that of another curve",
-            ),
+            ("plotted/groups/00002/id", id, "is that of another curve"),
             (
                 "plotted/groups/00002/graph_item",
                 text("data_chi_k"),

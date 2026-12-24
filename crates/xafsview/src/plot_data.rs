@@ -2059,7 +2059,7 @@ mod loaded {
         }
         let mut of = HashSet::new();
         if let Some(i) = loaded.groups.iter().position(|t| !of.insert(t.of)) {
-            return wrong("groups", i, "group", "is that of another curve".to_owned());
+            return wrong("groups", i, "id", "is that of another curve".to_owned());
         }
         let of_none = |peak: &&CaughtPeak| !labels.contains(&peak.label);
         match loaded.peaks.iter().find(of_none) {

@@ -453,7 +453,7 @@ record! {
 }
 
 record! {
-    struct GroupFit: "NXcollection" { of as "group", plot as "curves" }
+    struct GroupFit: "NXcollection" { of: flat, plot as "curves" }
 }
 
 impl Part for TabRunFits {
@@ -680,9 +680,9 @@ mod tests {
             }
 
             let mut root = Group::default();
-            s.put(&mut root).unwrap();
             put_part(&mut root, &ui).unwrap();
             put_part(&mut root, &fits).unwrap();
+            s.put(&mut root).unwrap();
             let mut root = reopened(&root);
             let s = Session::take(&mut root, Folders::default()).unwrap();
             ui.restore(take_part::<FeffitUi>(&mut root).unwrap());

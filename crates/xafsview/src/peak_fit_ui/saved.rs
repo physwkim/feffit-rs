@@ -62,7 +62,7 @@ record! {
 }
 
 record! {
-    struct SeqRow: "NXcollection" { group, fit }
+    struct SeqRow: "NXcollection" { group: flat, fit }
 }
 
 record! {
@@ -339,13 +339,8 @@ mod tests {
             window.fit_sequence(&session.groups, &[0, 3]);
         });
         let wanted = [
-            "fit/before",
-            "fit/skipped",
-            "in_turn/e0_notes",
-            "in_turn/left_out",
             "in_turn/rows",
             "lineshapes",
-            "remarks/result/warnings/stamps",
             "remarks/result/warnings/value",
             "remarks/settings/lineshapes",
         ];

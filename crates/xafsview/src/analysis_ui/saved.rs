@@ -69,7 +69,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct SeriesRow: "NXcollection" { group, fit }
+    struct SeriesRow: "NXcollection" { group: flat, fit }
 }
 
 fn a_weight_for_each_standard(result: &LcfResult, group: &mut Group) -> Result<(), ProjectError> {
@@ -490,9 +490,8 @@ mod tests {
             let of_a_fit = ["on_bound", "shared/cut_by"];
             let of = |fit| of_a_fit.map(|list| format!("{fit}/{list}: one fewer"));
             let mut wanted = Vec::from(of("fit/fit"));
-            wanted.push("series/e0_notes: one fewer".to_owned());
             wanted.extend(of("series/rows/00003/fit"));
-            wanted.extend(["series/rows: one fewer", "standards: one fewer"].map(str::to_owned));
+            wanted.extend(["series/rows: one fewer", "standards/id: one fewer"].map(str::to_owned));
             assert_eq!(taken, wanted);
         }
     }
@@ -551,13 +550,7 @@ mod tests {
             window.fit_unknown(&session.groups);
             window.train(&session.groups);
         });
-        let wanted = [
-            "reconstruction/left_out",
-            "reconstruction/trained_on",
-            "trained/settings/left_out",
-            "trained/shared/cut_by",
-            "training",
-        ];
+        let wanted = ["trained/shared/cut_by", "training/id"];
         assert_eq!(taken, wanted.map(|list| format!("{list}: one fewer")));
     }
 }
