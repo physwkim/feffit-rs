@@ -50,7 +50,7 @@ pub mod feffrun;
 mod linear;
 pub mod lm;
 #[cfg(feature = "hdf5")]
-mod newfile;
+pub mod newfile;
 mod number;
 pub mod params;
 #[cfg(feature = "hdf5")]

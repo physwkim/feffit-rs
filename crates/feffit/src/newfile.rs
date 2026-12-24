@@ -1,9 +1,17 @@
 //! A new file that takes the name of an old one in one step, once it is whole.
+//! It is behind the feature `hdf5`, as [`project::save`](crate::project::save) is.
+//!
+//! Until then the [`NewFile`] is a hidden one in the same folder, and the old one
+//! is as it was at every moment. Its lock says who may write to the name: of
+//! two programs that write so to one place at a time, one is refused. A program
+//! that is stopped leaves the hidden file, which the next to write there removes.
+//! Whether the old file may be replaced is for the caller to say.
 
 #[cfg(unix)]
 mod access;
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
@@ -14,21 +22,19 @@ mod access {
     use std::fs::OpenOptions;
     use std::path::Path;
 
-    pub(crate) fn private(_: &mut OpenOptions) {}
+    pub(super) fn private(_: &mut OpenOptions) {}
 
-    pub(crate) fn share(_: &Path, _: &Path) -> Option<String> {
+    pub(super) fn share(_: &Path, _: &Path) -> Option<String> {
         None
     }
 }
-
-pub(crate) use access::{private, share};
 
 /// How long a lock can still be there that was only just given back.
 pub(crate) const SOON: Duration = Duration::from_millis(100);
 
 /// `path`, or what it leads to where it is a symbolic link, whether or not
 /// there is a file yet.
-pub(crate) fn followed(path: &Path) -> io::Result<PathBuf> {
+pub fn followed(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
     // As many links as Linux follows.
     for _ in 0..40 {
@@ -42,31 +48,53 @@ pub(crate) fn followed(path: &Path) -> io::Result<PathBuf> {
 
 type IsLeft = fn(&fs::File) -> io::Result<bool>;
 
-/// The new file of a save. Every save to one place gives it the same name, so
-/// that no more than one is ever left there, and no save to another place does.
-pub(crate) struct NewFile {
-    pub(crate) path: PathBuf,
-    pub(crate) file: fs::File,
+/// A file that is to take the name `target`. Every one for that name has the
+/// same hidden name, so that no more than one is ever left there, and none for
+/// another name has it. Dropped before it took its place, it is removed.
+pub struct NewFile {
+    target: PathBuf,
+    path: PathBuf,
+    file: fs::File,
+    owned: bool,
 }
 
 impl NewFile {
-    /// An empty file made with `options` in the folder of `target`: only within
-    /// one folder does a rename replace a file in one step. A file that has its
-    /// name is removed if it `is_left` of a save that was stopped.
-    pub(crate) fn beside(
+    /// An empty file in the folder of `target`, which is no symbolic link (see
+    /// [`followed`]): only within one folder does a rename replace a file in one
+    /// step. Where it `replaces` a file, nobody else may open it until
+    /// [`share`](NewFile::share).
+    ///
+    /// A file that has its name is removed if it `is_left` of a program that was
+    /// stopped. If another program has the lock of that file, and keeps it for
+    /// longer than `patience`, this is refused as [`io::ErrorKind::WouldBlock`].
+    pub fn beside(
         target: &Path,
-        options: &fs::OpenOptions,
+        replaces: bool,
+        patience: Duration,
         is_left: IsLeft,
     ) -> io::Result<NewFile> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        if replaces {
+            access::private(&mut options);
+        }
+        let make = |name| -> io::Result<NewFile> {
+            let path = target.with_file_name(name);
+            Ok(NewFile {
+                file: NewFile::at(&path, &options, patience, is_left)?,
+                target: target.to_path_buf(),
+                path,
+                owned: false,
+            })
+        };
         let name = target.file_name().unwrap_or_default();
-        let folder = target.parent().unwrap_or(Path::new(""));
         let mut whole = OsString::from(".");
         whole.push(name);
         whole.push(".saving");
-        match NewFile::at(folder.join(whole), options, is_left) {
+        match make(whole) {
             // `name` can be as long as the system allows without the rest.
             Err(e) if e.kind() == io::ErrorKind::InvalidFilename => {
-                NewFile::at(folder.join(NewFile::short(name)), options, is_left)
+                make(NewFile::short(name).into())
             }
             made => made,
         }
@@ -84,28 +112,32 @@ impl NewFile {
         format!(".{start}.saving-{:08x}", sum.sum())
     }
 
-    fn at(path: PathBuf, options: &fs::OpenOptions, is_left: IsLeft) -> io::Result<NewFile> {
+    fn at(
+        path: &Path,
+        options: &fs::OpenOptions,
+        patience: Duration,
+        is_left: IsLeft,
+    ) -> io::Result<fs::File> {
         for _ in 0..10 {
-            match options.open(&path) {
-                Ok(file) => return Ok(NewFile { path, file }),
+            match options.open(path) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    NewFile::clear(&path, is_left)?
+                    NewFile::clear(path, patience, is_left)?
                 }
-                Err(e) => return Err(e),
+                made => return made,
             }
         }
         Err(busy())
     }
 
-    /// Removes the file that a save left at `path` when it was stopped. What is
-    /// being written or is not of a save is refused.
-    fn clear(path: &Path, is_left: IsLeft) -> io::Result<()> {
+    /// Removes the file that a program left at `path` when it was stopped. What
+    /// is being written or is something else is refused.
+    fn clear(path: &Path, patience: Duration, is_left: IsLeft) -> io::Result<()> {
         let clear = || {
             if !fs::symlink_metadata(path)?.is_file() {
                 return Err(io::Error::other("this is not a file"));
             }
             let left = fs::File::options().read(true).write(true).open(path)?;
-            own(&left, SOON)?;
+            own(&left, patience)?;
             if !is_left(&left)? {
                 return Err(io::Error::other("this file is not of a save"));
             }
@@ -126,16 +158,75 @@ impl NewFile {
         })
     }
 
-    /// Keeps the file, once it is written, from other saves for as long as it
-    /// is open. Where one has put its own in its place, this is refused.
-    pub(crate) fn own(&self) -> io::Result<()> {
-        // A program that is being started here shares the lock until it runs.
-        own(&self.file, Duration::from_secs(5))?;
-        match is_at(&self.file, &self.path)? {
+    /// Where it is until it takes its place.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn file(&self) -> &fs::File {
+        &self.file
+    }
+
+    /// Keeps the hidden name from every other program for as long as this is
+    /// there, where the file system has locks. If another one has it by now, or
+    /// keeps the lock for longer than `patience`, this is refused as
+    /// [`io::ErrorKind::WouldBlock`].
+    pub fn own(&mut self, patience: Duration) -> io::Result<()> {
+        own(&self.file, patience)?;
+        self.owned = is_at(&self.file, &self.path)?;
+        match self.owned {
             true => Ok(()),
             false => Err(busy()),
         }
     }
+
+    /// Writes `content` to its end. An error that Linux tells only when a file is
+    /// closed, as it can where the disk is another machine's, is returned too. It
+    /// does not wait for the disk.
+    pub fn write(&self, content: &[u8]) -> io::Result<()> {
+        (&self.file).write_all(content)?;
+        closed(&self.file)
+    }
+
+    /// Opens it to those the file at its target is open to, as far as the system
+    /// lets it, and to nobody else. Returns what to say where it does not.
+    pub fn share(&self) -> Option<String> {
+        access::share(&self.path, &self.target)
+    }
+
+    /// Has it be the file at its target, in place of one that is there. It keeps
+    /// its lock. Not every system replaces a file that is open.
+    pub fn take_place(&self) -> io::Result<()> {
+        fs::rename(&self.path, &self.target)
+    }
+}
+
+impl Drop for NewFile {
+    fn drop(&mut self) {
+        // Another program can be about to clear it and to make its own there.
+        let owned = self.owned || self.own(Duration::ZERO).is_ok();
+        if owned && is_at(&self.file, &self.path).unwrap_or(false) {
+            let _ = fs::remove_file(&self.path);
+        }
+        // A program that is being started here has the file open until it runs.
+        let _ = self.file.unlock();
+    }
+}
+
+/// What the system says of `file` at a close, which a [`fs::File`] does not tell.
+#[cfg(target_os = "linux")]
+fn closed(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd as _;
+    Ok(rustix::io::retry_on_intr(|| {
+        let another = rustix::io::fcntl_dupfd_cloexec(file, 0)?.into_raw_fd();
+        // SAFETY: nothing else has this descriptor.
+        unsafe { rustix::io::try_close(another) }
+    })?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn closed(_: &fs::File) -> io::Result<()> {
+    Ok(())
 }
 
 /// Has the new file at `target` still be the one there after a power cut. The
@@ -151,7 +242,7 @@ pub(crate) fn sync_names_beside(_: &Path) {}
 
 /// Whether `file` is the one at `path`, where another can have come since it
 /// was opened.
-pub(crate) fn is_at(file: &fs::File, path: &Path) -> io::Result<bool> {
+pub fn is_at(file: &fs::File, path: &Path) -> io::Result<bool> {
     match fs::metadata(path) {
         Ok(found) => Ok(which(&file.metadata()?) == which(&found)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),

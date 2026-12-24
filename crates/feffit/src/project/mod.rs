@@ -18,9 +18,9 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::newfile::{self, NewFile};
+use crate::newfile::{self, NewFile, SOON};
 
 pub use crate::record;
 pub use file::FileState;
@@ -190,35 +190,25 @@ pub fn save(
         .collect();
     let target = newfile::followed(path.as_ref())?;
     let before = replaceable(&target, expected)?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    if before.is_some() {
-        newfile::private(&mut options);
-    }
-    let new = NewFile::beside(&target, &options, file::is_left)?;
-    let written = file::write(&new.path, &new.file, &head, root);
-    // From here on no other save takes its place.
-    if let Err(lost) = new.own() {
+    let mut new = NewFile::beside(&target, before.is_some(), SOON, file::is_left)?;
+    let written = file::write(new.path(), new.file(), &head, root);
+    // From here on no other save takes its place. A program that is being started
+    // here shares the lock until it runs.
+    if let Err(lost) = new.own(Duration::from_secs(5)) {
         return written.and(Err(lost.into()));
     }
     let arrived = written.and_then(|()| {
-        let state = FileState::of(&new.file)?;
+        let state = FileState::of(new.file())?;
         // Another save can have been first, and not every program knows locks.
         let old = replaceable(&target, expected)?;
-        let note = match old {
-            Some(_) => newfile::share(&new.path, &target),
-            None => None,
-        };
-        // Not every system replaces a file that is open.
+        let note = old.as_ref().and_then(|_| new.share());
         drop((before, old));
-        fs::rename(&new.path, &target)?;
+        new.take_place()?;
         Ok((state, note))
     });
-    if arrived.is_err() {
-        let _ = fs::remove_file(&new.path);
-    } else {
+    drop(new);
+    if arrived.is_ok() {
         // The disk can take its time: others may open the file by now.
-        drop(new);
         newfile::sync_names_beside(&target);
     }
     arrived
