@@ -49,10 +49,15 @@ pub(crate) fn fresh() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Where the numbers of a run start, at random: of 2⁶³ places, so that those
-/// of two runs do not meet, and with as many left to count on to.
+/// Where the numbers of a run start, at random: of 2⁶² places, so that those
+/// of two runs do not meet, and with as many left to count on to below 2⁶³,
+/// where the whole numbers of a project end.
 fn first() -> u64 {
-    (RandomState::new().build_hasher().finish() >> 1) + 1
+    start(RandomState::new().build_hasher().finish())
+}
+
+fn start(random: u64) -> u64 {
+    (random >> 2) + 1
 }
 
 /// A group a result was computed from, with the label it had then. Two are

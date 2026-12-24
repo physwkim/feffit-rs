@@ -205,7 +205,7 @@ mod tests {
 
     use feffit::xasdata::XasGroup;
 
-    use super::super::{Computed, Found, first};
+    use super::super::{Computed, Found, first, start};
     use super::*;
     use crate::project::{all_taken, reopened};
 
@@ -423,6 +423,15 @@ mod tests {
     fn the_numbers_of_two_runs_do_not_meet() {
         let (one, other) = (first(), first());
         assert!(one.abs_diff(other) > 1 << 32, "{one} {other}");
-        assert!([one, other].iter().all(|n| (1..=1 << 63).contains(n)));
+        assert!([one, other].iter().all(|n| (1..=1 << 62).contains(n)));
+    }
+
+    #[test]
+    fn a_number_of_a_run_is_a_whole_number_of_a_project() {
+        const COUNTED: u64 = (1 << 62) - 1;
+        for random in [0, u64::MAX] {
+            assert!(start(random) > 0);
+            assert!(i64::try_from(start(random) + COUNTED).is_ok(), "{random}");
+        }
     }
 }
