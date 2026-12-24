@@ -40,6 +40,8 @@ XAFSView 0.4.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
 **Sub base folder**에서 프로젝트 폴더 하나를 고르면 그 아래에 `Data`, `Autobk`,
 `Feffit`, `Atoms`, `Results` 다섯 폴더가 만들어지고 각 작업 폴더로 지정됩니다.
 필요하면 폴더마다 따로 바꿀 수 있습니다. 폴더 설정은 다음 실행 때도 유지됩니다.
+전체 경로가 아니라 이름만 적으면 Sub base folder 안의 폴더로 읽고, Sub base
+folder가 없으면 받지 않습니다.
 
 | 폴더 | 들어가는 것 |
 | --- | --- |

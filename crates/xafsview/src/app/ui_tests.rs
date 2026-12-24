@@ -8972,6 +8972,39 @@ mod output_files {
         assert!(!old.state().dark_mode, "the rest is read");
     }
 
+    /// Preferences up to 0.4.1 may hold relative folders. What becomes of each is
+    /// told.
+    #[test]
+    fn a_relative_folder_in_the_preferences_is_not_where_the_program_starts() {
+        let mut h = harness();
+        let base = std::env::temp_dir();
+        let mut kept = |sub_base: Option<&std::path::Path>| {
+            let folders = &mut h.state_mut().session.folders;
+            folders.sub_base = sub_base.map(Into::into);
+            folders.data_dir = Some(base.join("data"));
+            folders.feffit_dir = Some("fits".into());
+            let (folders, told) = Prefs::capture(h.state()).folders();
+            assert_eq!(folders.data_dir, Some(base.join("data")));
+            (folders.sub_base, folders.feffit_dir, told)
+        };
+        let fits = base.join("fits");
+        let moved = format!(
+            "Feffit folder: fits is {} now, in the sub base folder.",
+            fits.display()
+        );
+        assert_eq!(
+            kept(Some(&base)),
+            (Some(base.clone()), Some(fits), vec![moved])
+        );
+        let refused = "Feffit folder not set: fits is not a whole path, and no sub base \
+                       folder is set.";
+        assert_eq!(kept(None), (None, None, vec![refused.to_owned()]));
+        let (sub_base, feffit, told) = kept(Some("here".as_ref()));
+        assert_eq!((sub_base, feffit), (None, None));
+        let no_base = "Sub base folder not set: here is not a whole path.";
+        assert_eq!(told, [no_base, refused]);
+    }
+
     /// A file may be named by where the program was started, and the Data folder
     /// says where that is.
     #[cfg(unix)]
@@ -15773,7 +15806,7 @@ mod held_results {
         "build_feff_inp": atoms_tab;
         "run_feff": feff_tab, feff_inp;
         "plot_sites": plot_sites;
-        "folders": sub_base_draft, saving;
+        "folders": folder_draft, saving;
         "about": about_open;
         "log": status;
         _: jobs, project_file, recovery, left_runs, gpu, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
@@ -23182,6 +23215,72 @@ fn a_path_typed_for_the_sub_base_is_taken_when_its_tab_is_left() {
         std::fs::remove_dir_all(dir).unwrap();
     }
     assert_eq!(found, [(false, true, true); 2]);
+}
+
+/// A folder is taken once its field is left. A relative one lies in the sub base;
+/// without one it is refused, as the folder the program was started from is no
+/// choice of the user's.
+#[test]
+fn a_relative_folder_lies_in_the_sub_base_or_is_refused() {
+    let dir = folder("relfolder", &[]);
+    let whole = dir.join("typed");
+    let no_base = "Autobk folder not changed: out/run7 is not a whole path, \
+                   and no sub base folder is set.";
+    for (sub_base, typed, want, told) in [
+        (None, whole.to_str().unwrap(), Some(whole.clone()), None),
+        (None, "out/run7", Some(dir.join("before")), Some(no_base)),
+        (Some(&dir), "out/run7", Some(dir.join("out/run7")), None),
+        (None, " ", None, None),
+    ] {
+        let mut h = harness();
+        let folders = &mut h.state_mut().session.folders;
+        folders.autobk_dir = Some(dir.join("before"));
+        folders.sub_base = sub_base.cloned();
+        h.run();
+        h.get_by_label("Autobk folder").focus();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.to_owned()));
+        h.run();
+        let set = |h: &Harness<XafsViewApp>| h.state().session.folders.autobk_dir.clone();
+        assert_eq!(set(&h), Some(dir.join("before")), "{typed} being typed");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(set(&h), want, "{typed}");
+        let shown = want.map(|dir| dir.display().to_string());
+        let field = h.get_by_label("Autobk folder").accesskit_node().value();
+        assert_eq!(field, Some(shown.unwrap_or_default()), "{typed}");
+        if let Some(told) = told {
+            assert_eq!(h.state().status.line(), told);
+        }
+        assert!(!dir.join("out").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The `folders` tool takes a relative path as the tab does, and sets none of
+/// the folders of a call it refuses one of.
+#[test]
+fn the_folders_tool_refuses_a_relative_folder_without_a_sub_base() {
+    let dir = folder("relcall", &[]);
+    let mut h = harness();
+    let app = h.state_mut();
+    let mut call = |args| app.apply_mcp_folders(serde_json::from_value(args).unwrap());
+    let unset = call(json!({})).unwrap();
+    for (args, told) in [
+        (
+            json!({"data": dir, "atoms": "feff", "saving": "both"}),
+            "atoms feff is not a whole path, and no sub base folder is set",
+        ),
+        (json!({"sub_base": "."}), "sub_base . is not a whole path"),
+    ] {
+        assert_eq!(call(args).unwrap_err(), told);
+        assert_eq!(call(json!({})).unwrap(), unset);
+    }
+    let both = call(json!({"sub_base": dir, "atoms": "feff"})).unwrap();
+    let atoms = format!("atoms: {} (", dir.join("feff").display());
+    assert!(both.contains(&atoms), "{both}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The harness checks after every run that each input has an accessible name.

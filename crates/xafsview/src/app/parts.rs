@@ -102,7 +102,7 @@ impl XafsViewApp {
             drawn: _,
 
             // Of the program, whatever it has open.
-            sub_base_draft: _,
+            folder_draft: _,
             ui_scale: _,
             ui_scale_edited: _,
             dark_mode: _,

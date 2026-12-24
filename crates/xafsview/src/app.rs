@@ -99,6 +99,74 @@ impl Tab {
     }
 }
 
+/// A folder of the Folders tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    SubBase,
+    Data,
+    Autobk,
+    Feffit,
+    Atoms,
+    Results,
+}
+
+impl Folder {
+    /// Those made in the sub base.
+    const WORKING: [Self; 5] = [
+        Self::Data,
+        Self::Autobk,
+        Self::Feffit,
+        Self::Atoms,
+        Self::Results,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SubBase => "Sub base folder",
+            Self::Data => "Data folder",
+            Self::Autobk => "Autobk folder",
+            Self::Feffit => "Feffit folder",
+            Self::Atoms => "Atoms folder",
+            Self::Results => "Results folder",
+        }
+    }
+
+    fn of(self, folders: &mut Folders) -> &mut Option<std::path::PathBuf> {
+        match self {
+            Self::SubBase => &mut folders.sub_base,
+            Self::Data => &mut folders.data_dir,
+            Self::Autobk => &mut folders.autobk_dir,
+            Self::Feffit => &mut folders.feffit_dir,
+            Self::Atoms => &mut folders.atoms_dir,
+            Self::Results => &mut folders.results_dir,
+        }
+    }
+
+    /// The whole path meant by `path`, which was typed, sent or kept for this
+    /// folder: a relative one lies in the sub base, and is refused without one,
+    /// as the folder the program was started from is no choice of the user's.
+    /// An empty one is none.
+    fn whole(
+        self,
+        folders: &Folders,
+        path: &std::path::Path,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        if path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let base = folders.sub_base.as_ref().filter(|_| self != Self::SubBase);
+        let whole = base.map_or_else(|| path.to_path_buf(), |base| base.join(path));
+        if whole.is_absolute() {
+            return Ok(Some(whole));
+        }
+        let no_base = match (self, base) {
+            (Self::SubBase, _) | (_, Some(_)) => "",
+            (_, None) => ", and no sub base folder is set",
+        };
+        Err(format!("{} is not a whole path{no_base}", path.display()))
+    }
+}
+
 /// The eframe application: the data [`Session`], the active tab, and the shared
 /// plot (one `rsplot::Plot1D` reused across the plot-bearing tabs).
 /// The pop-up an MCP `screenshot` targets: its detached-window id and MCP name.
@@ -268,9 +336,8 @@ pub struct XafsViewApp {
     plot_sites: PlotSitesWindow,
     /// The shared `feff.inp` text, written by Atoms and edited/run by Feff.
     feff_inp: String,
-    /// The Sub base path being typed, until the field loses focus; `None`
-    /// shows the committed `folders.sub_base`.
-    sub_base_draft: Option<String>,
+    /// The path being typed in the Folders tab, until its field loses focus.
+    folder_draft: Option<(Folder, String)>,
     /// What the shared plot was last drawn for (see
     /// [`redraw_graph`](Self::redraw_graph)).
     last_tab: Tab,
@@ -383,13 +450,36 @@ impl Prefs {
         }
     }
 
-    fn apply_folders(&self, f: &mut Folders) {
-        f.sub_base = self.sub_base.clone();
-        f.data_dir = self.data_dir.clone();
-        f.autobk_dir = self.autobk_dir.clone();
-        f.feffit_dir = self.feffit_dir.clone();
-        f.atoms_dir = self.atoms_dir.clone();
-        f.results_dir = self.results_dir.clone();
+    /// The folders, and a line for each that is not the one kept: 0.4.1 and
+    /// before kept relative paths too.
+    fn folders(&self) -> (Folders, Vec<String>) {
+        let mut folders = Folders::default();
+        let mut told = Vec::new();
+        for (folder, kept) in [
+            (Folder::SubBase, &self.sub_base),
+            (Folder::Data, &self.data_dir),
+            (Folder::Autobk, &self.autobk_dir),
+            (Folder::Feffit, &self.feffit_dir),
+            (Folder::Atoms, &self.atoms_dir),
+            (Folder::Results, &self.results_dir),
+        ] {
+            let Some(kept) = kept else { continue };
+            let label = folder.label();
+            match folder.whole(&folders, kept) {
+                Ok(whole) => {
+                    if let Some(whole) = whole.as_ref().filter(|whole| *whole != kept) {
+                        told.push(format!(
+                            "{label}: {} is {} now, in the sub base folder.",
+                            kept.display(),
+                            whole.display()
+                        ));
+                    }
+                    *folder.of(&mut folders) = whole;
+                }
+                Err(e) => told.push(format!("{label} not set: {e}.")),
+            }
+        }
+        (folders, told)
     }
 }
 
@@ -528,7 +618,11 @@ impl XafsViewApp {
             app.ui_scale = p.ui_scale;
             app.dark_mode = p.dark;
             app.saving = p.saving;
-            p.apply_folders(&mut app.session.folders);
+            let (folders, told) = p.folders();
+            app.session.folders = folders;
+            for line in told {
+                app.status.detail_error(line);
+            }
         }
         cc.egui_ctx.set_zoom_factor(app.ui_scale);
         if !app.dark_mode {
@@ -634,7 +728,7 @@ impl XafsViewApp {
             left_runs: Vec::new(),
             plot_sites,
             feff_inp: String::new(),
-            sub_base_draft: None,
+            folder_draft: None,
             last_tab: Tab::Atoms,
             drawn: None,
             glitches: Held::default(),
@@ -1604,28 +1698,32 @@ impl XafsViewApp {
     /// [`apply_sub_base`]: Self::apply_sub_base
     fn apply_mcp_folders(&mut self, a: mcp::FoldersArgs) -> Result<String, String> {
         let saving = a.saving.as_deref().map(Saving::named).transpose()?;
-        let mut not_made = None;
-        if let Some(root) = &a.sub_base {
-            let p = root.to_path_buf();
+        let mut folders = self.session.folders.clone();
+        let mut root = None;
+        if let Some(p) = &a.sub_base {
+            let named = |e| format!("sub_base {e}");
+            root = Folder::SubBase.whole(&folders, p).map_err(named)?;
             if !p.is_dir() {
-                return Err(format!(
-                    "sub_base {} is not an existing folder",
-                    p.display()
-                ));
+                return Err(named(format!("{} is not an existing folder", p.display())));
             }
-            not_made = self.apply_sub_base(p).err();
+            folders.sub_base = root.clone();
         }
-        let f = &mut self.session.folders;
-        for (arg, slot) in [
-            (a.data, &mut f.data_dir),
-            (a.autobk, &mut f.autobk_dir),
-            (a.feffit, &mut f.feffit_dir),
-            (a.atoms, &mut f.atoms_dir),
-            (a.results, &mut f.results_dir),
+        let mut given = Vec::new();
+        for (name, folder, path) in [
+            ("data", Folder::Data, a.data),
+            ("autobk", Folder::Autobk, a.autobk),
+            ("feffit", Folder::Feffit, a.feffit),
+            ("atoms", Folder::Atoms, a.atoms),
+            ("results", Folder::Results, a.results),
         ] {
-            if let Some(p) = arg {
-                *slot = (!p.as_os_str().is_empty()).then(|| p.to_path_buf());
+            if let Some(path) = path {
+                let whole = folder.whole(&folders, &path);
+                given.push((folder, whole.map_err(|e| format!("{name} {e}"))?));
             }
+        }
+        let not_made = root.and_then(|root| self.apply_sub_base(root).err());
+        for (folder, dir) in given {
+            *folder.of(&mut self.session.folders) = dir;
         }
         self.saving = saving.unwrap_or(self.saving);
         let write = a.write_text_files == Some(true) && not_made.is_none();
@@ -6035,23 +6133,32 @@ impl XafsViewApp {
         outcome
     }
 
-    /// Take the path typed for the sub base, once its field is left.
-    fn end_sub_base_draft(&mut self) {
-        let Some(draft) = self.sub_base_draft.take() else {
+    /// Take the path typed for a folder, once its field is left.
+    fn end_folder_draft(&mut self) {
+        let Some((folder, typed)) = self.folder_draft.take() else {
             return;
         };
-        if draft.trim().is_empty() {
-            return;
-        }
-        let root = std::path::PathBuf::from(draft.trim());
-        if !root.is_dir() {
-            self.status.error(format!(
-                "Sub base not changed: {} is not an existing folder.",
-                root.display()
-            ));
-        } else if self.session.folders.sub_base.as_ref() != Some(&root) {
-            // The outcome is on the status line.
-            let _ = self.apply_sub_base(root);
+        let whole = folder.whole(&self.session.folders, typed.trim().as_ref());
+        let taken = whole.and_then(|dir| match (folder, dir) {
+            (Folder::SubBase, None) => Ok(()),
+            (Folder::SubBase, Some(root)) if !root.is_dir() => {
+                Err(format!("{} is not an existing folder", root.display()))
+            }
+            (Folder::SubBase, Some(root)) => {
+                if self.session.folders.sub_base.as_ref() != Some(&root) {
+                    // The outcome is on the status line.
+                    let _ = self.apply_sub_base(root);
+                }
+                Ok(())
+            }
+            (_, dir) => {
+                *folder.of(&mut self.session.folders) = dir;
+                Ok(())
+            }
+        });
+        if let Err(e) = taken {
+            let label = folder.label();
+            self.status.error(format!("{label} not changed: {e}."));
         }
     }
 
@@ -6066,7 +6173,6 @@ impl XafsViewApp {
     /// working folders (Data / Autobk / Feffit / Atoms / Results); each is also
     /// editable individually.
     fn folders_panel(&mut self, ui: &mut egui::Ui) {
-        let mut sub_base_pick: Option<std::path::PathBuf> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             // `auto_shrink` off on the horizontal axis: otherwise the scroll area
             // collapses its width to the content, which clamps the path fields'
@@ -6089,68 +6195,91 @@ impl XafsViewApp {
                     ui.scope(|ui| {
                         ui.set_max_width(960.0);
 
-                        // Sub base row: a Browse pick — or a committed typed path that
-                        // already exists and differs from the current one — creates the
-                        // five subfolders and fills the rows below. A half-typed path is
-                        // not turned into a tree: only an existing directory is accepted.
-                        ui.horizontal(|ui| {
-                            let name = form::label(ui, FOLDER_LABEL_W, "Sub base folder");
-                            let mut text = self.sub_base_draft.clone().unwrap_or_else(|| {
-                                self.session
-                                    .folders
-                                    .sub_base
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default()
-                            });
-                            let resp = form::fill(
-                                ui,
-                                |ui| {
-                                    if crate::widgets::action(
-                                        ui,
-                                        "Browse…",
-                                        crate::widgets::BROWSE_BTN,
-                                    )
-                                    .clicked()
-                                        && let Some(picked) =
-                                            crate::desktop::FileDialog::new().pick_folder()
-                                    {
-                                        sub_base_pick = Some(picked);
-                                    }
-                                },
-                                |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut text)
-                                            .hint_text("(pick a project folder)")
-                                            .desired_width(ui.available_width()),
-                                    )
-                                    .labelled_by(name.id)
-                                },
-                            );
-                            if resp.changed() {
-                                self.sub_base_draft = Some(text);
-                            }
-                            if !resp.has_focus() {
-                                self.end_sub_base_draft();
-                            }
-                        });
+                        self.folder_row(ui, Folder::SubBase);
 
                         ui.add_space(6.0);
                         ui.weak("Working folders (auto-filled from the sub base; each editable):");
                         ui.add_space(4.0);
 
-                        folder_row(ui, "Data folder", &mut self.session.folders.data_dir);
-                        folder_row(ui, "Autobk folder", &mut self.session.folders.autobk_dir);
-                        folder_row(ui, "Feffit folder", &mut self.session.folders.feffit_dir);
-                        folder_row(ui, "Atoms folder", &mut self.session.folders.atoms_dir);
-                        folder_row(ui, "Results folder", &mut self.session.folders.results_dir);
+                        for folder in Folder::WORKING {
+                            self.folder_row(ui, folder);
+                        }
                     });
                 });
         });
-        if let Some(root) = sub_base_pick {
+    }
+
+    /// One labelled folder row — fixed label column, a path field filling up to
+    /// the trailing Browse button that opens a native folder picker. A pick, or
+    /// a typed path once its field is left, is taken; one for the sub base makes
+    /// the folders in it and fills the other rows, so it has to be there already.
+    fn folder_row(&mut self, ui: &mut egui::Ui, folder: Folder) {
+        let set = folder.of(&mut self.session.folders).clone();
+        let drafted = |draft: &Option<(Folder, String)>| match draft {
+            Some((of, typed)) if *of == folder => Some(typed.clone()),
+            _ => None,
+        };
+        let draft = drafted(&self.folder_draft);
+        // A path that does not exist yet is said so under its field, instead of
+        // a silently accepted typo: the writers make it on the first save.
+        let missing = folder != Folder::SubBase
+            && draft.is_none()
+            && set.as_ref().is_some_and(|dir| !dir.is_dir());
+        ui.horizontal(|ui| {
+            let name = form::label(ui, FOLDER_LABEL_W, folder.label());
+            let mut text = draft
+                .or_else(|| set.map(|dir| dir.display().to_string()))
+                .unwrap_or_default();
+            let mut picked = None;
+            let resp = form::fill(
+                ui,
+                |ui| {
+                    if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN).clicked()
+                    {
+                        picked = crate::desktop::FileDialog::new().pick_folder();
+                    }
+                },
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text(match folder {
+                                Folder::SubBase => "(pick a project folder)",
+                                _ => "(not set)",
+                            })
+                            .desired_width(ui.available_width()),
+                    )
+                    .labelled_by(name.id)
+                },
+            );
+            if resp.changed() {
+                if drafted(&self.folder_draft).is_none() {
+                    self.end_folder_draft();
+                }
+                self.folder_draft = Some((folder, text.clone()));
+            }
+            if !resp.has_focus() && drafted(&self.folder_draft).is_some() {
+                self.end_folder_draft();
+            }
             // The outcome is on the status line.
-            let _ = self.apply_sub_base(root);
-        }
+            match picked {
+                Some(root) if folder == Folder::SubBase => {
+                    let _ = self.apply_sub_base(root);
+                }
+                Some(_) => *folder.of(&mut self.session.folders) = picked,
+                None => {}
+            }
+            // A deep path can still outrun the field; show the whole path on hover
+            // so it stays readable.
+            if !text.is_empty() {
+                resp.on_hover_text(text);
+            }
+        });
+        when_some(ui, missing.then_some(()), |ui, ()| {
+            ui.horizontal(|ui| {
+                ui.add_space(FOLDER_LABEL_W + ui.spacing().item_spacing.x);
+                ui.colored_label(ui.visuals().warn_fg_color, "⚠ folder does not exist yet");
+            });
+        });
     }
 }
 
@@ -6164,6 +6293,7 @@ impl eframe::App for XafsViewApp {
         self.poll_saves(ctx);
         self.keep_recovery(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.end_folder_draft();
             self.before_closing(ctx);
         }
     }
@@ -6269,7 +6399,7 @@ impl eframe::App for XafsViewApp {
         );
 
         if self.tab != Tab::Folders {
-            self.end_sub_base_draft();
+            self.end_folder_draft();
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Folders => self.folders_panel(ui),
@@ -6514,60 +6644,6 @@ fn about_text() -> String {
 /// Label-column width of the Autobk Data box rows (Group / Title / Data File /
 /// Output file / Theory share one aligned column).
 const INFO_LABEL_W: f32 = 80.0;
-
-/// One labelled folder row — fixed label column, a path field filling up to
-/// the trailing Browse button that opens a native folder picker.
-fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBuf>) {
-    ui.horizontal(|ui| {
-        let name = form::label(ui, FOLDER_LABEL_W, label);
-        // Editable path text (mirrors the original's typeable folder field), kept in
-        // sync with the PathBuf; an empty string clears it.
-        let mut text = dir
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let resp = form::fill(
-            ui,
-            |ui| {
-                if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN).clicked()
-                    && let Some(picked) = crate::desktop::FileDialog::new().pick_folder()
-                {
-                    *dir = Some(picked);
-                }
-            },
-            |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .hint_text("(not set)")
-                        .desired_width(ui.available_width()),
-                )
-                .labelled_by(name.id)
-            },
-        );
-        if resp.changed() {
-            *dir = if text.trim().is_empty() {
-                None
-            } else {
-                Some(std::path::PathBuf::from(text.clone()))
-            };
-        }
-        // A deep path can still outrun the field; show the whole path on hover
-        // so it stays readable.
-        if !text.is_empty() {
-            resp.on_hover_text(text);
-        }
-    });
-    // A typed path is kept as typed (the writers create a missing output folder
-    // on first save), but a path that does not exist yet is said so here, under
-    // its field, instead of a silently accepted typo.
-    let missing = dir.as_ref().filter(|d| !d.is_dir());
-    when_some(ui, missing, |ui, _| {
-        ui.horizontal(|ui| {
-            ui.add_space(FOLDER_LABEL_W + ui.spacing().item_spacing.x);
-            ui.colored_label(ui.visuals().warn_fg_color, "⚠ folder does not exist yet");
-        });
-    });
-}
 
 /// Whether the x ranges of two curves overlap (touching counts). A curve with
 /// no finite x overlaps nothing.

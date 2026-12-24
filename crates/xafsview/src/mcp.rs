@@ -1194,7 +1194,9 @@ pub struct FoldersArgs {
     /// `<sub base>/{Data, Autobk, Feffit, Atoms, Results}`, as Browse… does.
     /// Applied before the per-folder overrides below.
     pub sub_base: Option<McpPath>,
-    /// Data folder override; "" clears it, as emptying the field does.
+    /// Data folder override; "" clears it, as emptying the field does. A
+    /// relative path of this and the folders below lies in the sub base, and is
+    /// refused without one.
     pub data: Option<McpPath>,
     /// Autobk folder override.
     pub autobk: Option<McpPath>,

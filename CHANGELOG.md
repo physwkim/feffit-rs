@@ -871,6 +871,11 @@ versioned independently.
 - An unanswered question about deleting files goes with its window. It
   came back at the next opening of the picker or Open data, over another
   selection.
+- A relative path in the Folders tab, of the `folders` tool or in kept
+  settings lies in the Sub base folder, and is refused with the reason
+  without one; it meant a folder below the one the program was started
+  from. A path counts once its field is left, so nothing is written into
+  half a name.
 
 ## [0.4.1] - 2026-12-17
 

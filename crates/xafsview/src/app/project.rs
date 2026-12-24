@@ -178,7 +178,7 @@ impl XafsViewApp {
         }
         self.data_window_reveal = self.data_window_open;
         self.tab = old.tab;
-        self.sub_base_draft = old.sub_base_draft;
+        self.folder_draft = old.folder_draft;
         self.ui_scale = old.ui_scale;
         self.ui_scale_edited = old.ui_scale_edited;
         self.dark_mode = old.dark_mode;
