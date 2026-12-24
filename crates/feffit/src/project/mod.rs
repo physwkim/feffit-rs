@@ -101,7 +101,7 @@ impl fmt::Display for ProjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ProjectError::Io(e) => write!(f, "{e}"),
-            ProjectError::NotAProject(why) => write!(f, "not a project file: {why}"),
+            ProjectError::NotAProject(why) => write!(f, "not an XAFSView project: {why}"),
             ProjectError::Newer { version, creator } => write!(
                 f,
                 "the project has format version {version}, written by {creator}; \
@@ -135,7 +135,9 @@ impl From<io::Error> for ProjectError {
 /// Writes `root` to the file at `path`, for the program `creator` of version
 /// `creator_version`. An older file there is replaced only by a complete new
 /// one: when this fails, it is as it was and nothing else is left beside it.
-/// One that another program is writing is not replaced.
+/// One that another program is writing is not replaced, and neither is one that
+/// is no project, unless it is empty. A project that [`open`] refuses, of a later
+/// version or damaged, is replaced as long as its root says what it is.
 ///
 /// The new file is a hidden one in the same folder until it is complete. A
 /// program that is stopped while it writes leaves that one, and the next save
@@ -179,19 +181,10 @@ pub fn save(
         ])
         .collect();
     let target = followed(path.as_ref())?;
-    let old = match file::is_regular(&target) {
-        Ok(()) => {
-            // Only the folder has to allow a rename: ask the file as well.
-            let old = fs::File::options().read(true).write(true).open(&target)?;
-            file::hold(&old)?;
-            Some(old)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
+    let before = replaceable(&target)?;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
-    if old.is_some() {
+    if before.is_some() {
         access::private(&mut options);
     }
     let new = New::beside(&target, &options)?;
@@ -201,12 +194,14 @@ pub fn save(
         return written.and(Err(lost.into()));
     }
     let arrived = written.and_then(|()| {
+        // Programs that know no locks can have put something else there.
+        let old = replaceable(&target)?;
         let note = match old {
             Some(_) => access::share(&new.path, &target),
             None => None,
         };
         // Not every system replaces a file that is open.
-        drop(old);
+        drop((before, old));
         fs::rename(&new.path, &target)?;
         Ok(note)
     });
@@ -214,6 +209,27 @@ pub fn save(
         let _ = fs::remove_file(&new.path);
     }
     arrived
+}
+
+/// The file at `target`, if there is one, once a project may take its place. No
+/// other program writes it for as long as it is open, if the file system has
+/// locks.
+fn replaceable(target: &Path) -> Result<Option<fs::File>, ProjectError> {
+    // Only the folder has to allow a rename: ask the file as well.
+    let open = |()| fs::File::options().read(true).write(true).open(target);
+    let old = match file::is_regular(target).and_then(open) {
+        Ok(old) => old,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    file::hold(&old)?;
+    if old.metadata()?.len() > 0 {
+        is_project(&file::Project::open(target)?.head(&HEAD))?;
+    }
+    match file::is_at(&old, target)? {
+        true => Ok(Some(old)),
+        false => Err(file::busy().into()),
+    }
 }
 
 /// Reads the project at `path` whole and closes the file.
@@ -233,17 +249,20 @@ fn upgrade(root: &mut Group, version: i64, steps: &[Step]) -> Result<(), Project
     steps.iter().skip(done).try_for_each(|step| step(root))
 }
 
+/// Refuses a file with `head` at its root that is no project of any version.
+fn is_project(head: &Attributes) -> Result<(), ProjectError> {
+    match head.get("format") {
+        Some(Attribute::Text(format)) if format == FORMAT => Ok(()),
+        _ => Err(ProjectError::NotAProject(format!(
+            "it does not say that its format is {FORMAT}"
+        ))),
+    }
+}
+
 /// The format version of a file with `head` at its root, once it is one that
 /// a program whose own is `latest` reads.
 fn version(head: &Attributes, latest: i64) -> Result<i64, ProjectError> {
-    match head.get("format") {
-        Some(Attribute::Text(format)) if format == FORMAT => {}
-        _ => {
-            return Err(ProjectError::NotAProject(format!(
-                "it does not say that its format is {FORMAT}"
-            )));
-        }
-    }
+    is_project(head)?;
     let version = match head.get("format_version") {
         Some(&Attribute::Whole(version)) if version >= 0 => version,
         _ => {

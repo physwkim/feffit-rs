@@ -7526,7 +7526,8 @@ mod output_files {
         folder(&format!("sweep-{tool}"), &scans)
     }
 
-    /// Each tool writes over the file it was given, and touches no other.
+    /// Each tool writes over the file it was given, and touches no other. A
+    /// project replaces only an empty file or another project.
     fn sweep_named(tools: &[(String, NamedRun)]) {
         let dir = sweep_folder("named");
         let mut h = app_on(&dir, "project", fitted);
@@ -7534,6 +7535,12 @@ mod output_files {
             let target = dir.join("named.txt");
             std::fs::write(&target, THEIRS).unwrap();
             let mut before = files_under(&dir);
+            if tool == "project" {
+                let refusal = run(&mut h, target.to_str().unwrap()).unwrap_err();
+                assert!(refusal.contains("not an XAFSView project"), "{refusal}");
+                assert!(files_under(&dir) == before, "{tool} touched a file");
+                std::fs::write(&target, "").unwrap();
+            }
             if let Err(e) = run(&mut h, target.to_str().unwrap()) {
                 panic!("{tool}: {e}");
             }

@@ -279,7 +279,7 @@ fn a_refused_file_leaves_the_session_as_it_was() {
     for (name, why) in [
         ("gone.h5", "No such file"),
         ("folder.h5", "not a file."),
-        ("cu.dat", "not a project file: "),
+        ("cu.dat", "not an XAFSView project: "),
         ("later.h5", "/project/later: is not known to this program."),
         ("written.h5", "another program is writing the file."),
     ] {
@@ -721,7 +721,7 @@ fn the_tool_project_says_why_nothing_was_written_or_read() {
             format!("{dir}/no/a.h5: no folder {dir}/no"),
         ),
         ("gone.h5", true, "No such file".to_owned()),
-        ("cu.dat", true, "not a project file: ".to_owned()),
+        ("cu.dat", true, "not an XAFSView project: ".to_owned()),
     ] {
         let answer = match opens {
             true => user.call_open(name),

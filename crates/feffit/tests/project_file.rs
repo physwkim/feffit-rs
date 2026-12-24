@@ -574,7 +574,7 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
     let file = H5File::create(&path).unwrap();
     unknown(&file);
     file.close().unwrap();
-    let not_ours = "not a project file: it does not say that its format is xafsview-project";
+    let not_ours = "not an XAFSView project: it does not say that its format is xafsview-project";
     assert_eq!(open(&path).unwrap_err().to_string(), not_ours);
     let file = H5File::create(&path).unwrap();
     file.set_attr_string("format", "xafsview-projects").unwrap();
@@ -586,7 +586,7 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
         fs::write(&path, bytes).unwrap();
         let error = open(&path).unwrap_err().to_string();
         assert!(
-            error.starts_with("not a project file: it cannot be read as HDF5"),
+            error.starts_with("not an XAFSView project: it cannot be read as HDF5"),
             "{error}"
         );
     }
@@ -1125,6 +1125,113 @@ fn a_save_replaces_the_whole_file() {
     write(&path, &group([("a", Value::Whole(1).into())])).unwrap();
     assert_eq!(open(&path).unwrap().members.len(), 1);
     assert_eq!(beside(&path).len(), 1);
+}
+
+#[test]
+fn a_file_that_is_no_project_is_not_replaced() {
+    let folder = Folder::new("not_ours");
+    let path = folder.join("a.h5");
+    let scan = |format: Option<&str>| {
+        let file = H5File::create(&path).unwrap();
+        if let Some(format) = format {
+            file.set_attr_string("format", format).unwrap();
+        }
+        let made = file.new_dataset::<f64>().shape([3]).create("x");
+        made.unwrap().write_raw(&[1f64, 2.0, 3.0]).unwrap();
+        file.close().unwrap();
+        fs::read(&path).unwrap()
+    };
+    let files = [
+        scan(None),
+        scan(Some("measured")),
+        b"# energy mu\n8979 0.1\n".to_vec(),
+        vec![0; 5000],
+    ];
+    for bytes in files {
+        fs::write(&path, &bytes).unwrap();
+        let error = write(&path, &small()).unwrap_err();
+        assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
+        let error = error.to_string();
+        assert!(error.starts_with("not an XAFSView project: it "), "{error}");
+        assert!(fs::read(&path).unwrap() == bytes);
+        assert_eq!(beside(&path), ["a.h5"]);
+    }
+
+    fs::write(&path, "").unwrap();
+    write(&path, &small()).unwrap();
+    assert_eq!(contents(&open(&path).unwrap()), contents(&small()));
+}
+
+#[test]
+fn a_project_that_cannot_be_opened_is_replaced_if_it_says_what_it_is() {
+    let folder = Folder::new("not_opened");
+    let path = folder.join("a.h5");
+    foreign(&path, 7, |_| {});
+    assert!(matches!(open(&path), Err(ProjectError::Newer { .. })));
+    write(&path, &small()).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let mut seen = [0, 0];
+    for at in (0..whole.len()).step_by(37) {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 0x10;
+        fs::write(&path, &bytes).unwrap();
+        let saved = |saved| match saved {
+            Ok(_) => contents(&open(&path).unwrap()) == contents(&small()),
+            Err(_) => fs::read(&path).unwrap() == bytes,
+        };
+        let is_foreign = match open(&path) {
+            Ok(_) => continue,
+            Err(e) => matches!(e, ProjectError::NotAProject(_)),
+        };
+        let written = write(&path, &small());
+        assert_eq!(
+            matches!(written, Err(ProjectError::NotAProject(_))),
+            is_foreign,
+            "{at}: {written:?}"
+        );
+        assert!(saved(written), "{at}");
+        seen[usize::from(is_foreign)] += 1;
+    }
+    assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
+}
+
+/// Runs `then` while `root` is written to `path`, before it takes its place.
+fn write_while(path: &Path, root: &Group, then: impl FnOnce()) -> Result<(), ProjectError> {
+    thread::scope(|scope| {
+        let saver = scope.spawn(|| write(path, root));
+        while !beside(path).iter().any(|name| name.starts_with('.')) {
+            assert!(!saver.is_finished());
+        }
+        then();
+        saver.join().unwrap().map(|_| ())
+    })
+}
+
+#[test]
+fn a_file_that_came_during_the_writing_is_not_replaced_unless_it_is_a_project() {
+    let folder = Folder::new("came");
+    let [path, scan, other] = ["a.h5", "scan.h5", "b.h5"].map(|name| folder.join(name));
+    let root = large(1);
+    fs::write(&scan, "# energy mu").unwrap();
+    for before in [None, Some(small())] {
+        _ = fs::remove_file(&path);
+        if let Some(before) = before {
+            write(&path, &before).unwrap();
+        }
+        let error = write_while(&path, &root, || {
+            fs::copy(&scan, &other).unwrap();
+            fs::rename(&other, &path).unwrap();
+        });
+        let error = error.unwrap_err();
+        assert!(matches!(error, ProjectError::NotAProject(_)), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# energy mu");
+        assert_eq!(beside(&path), ["a.h5", "scan.h5"]);
+    }
+
+    fs::remove_file(&path).unwrap();
+    write(&other, &small()).unwrap();
+    write_while(&path, &root, || fs::rename(&other, &path).unwrap()).unwrap();
+    assert_eq!(open(&path).unwrap().members.len(), root.members.len());
 }
 
 #[test]
