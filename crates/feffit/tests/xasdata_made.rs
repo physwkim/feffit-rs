@@ -636,7 +636,7 @@ fn edits() -> Vec<Edit> {
                 p.pre.e0 = Some(f64::NAN);
                 reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap_err();
             },
-            "",
+            "reduced_with.pre.e0",
             Dropped,
         ),
     ]

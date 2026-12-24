@@ -390,15 +390,19 @@ fn save_and_read(seed: u64, all: &mut [Made], base: &ReduceParams, wrong: &mut V
 }
 
 /// A background refused at another E0 leaves the group that normalization and
-/// the background settings it had, which then compute it all at the one E0.
+/// all the settings asked for: they are refused again, here and read back, and
+/// with the one at fault put right compute it all at the one E0.
 #[test]
 fn a_group_has_one_e0_after_a_background_was_refused() {
     let base = ReduceParams::default();
-    let run = |g: &mut XasGroup, e0, kmin| {
+    let run = |g: &mut XasGroup, p: &ReduceParams| {
+        reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)
+    };
+    let at = |e0, kmin| {
         let mut p = base.clone();
         (p.pre.e0, p.autobk.ek0) = (e0, e0);
         (p.autobk.kmin, p.autobk.kmax) = (kmin, Some(14.0));
-        reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)
+        p
     };
     for (first, then) in [
         (Some(8979.0), Some(8985.0)),
@@ -406,22 +410,25 @@ fn a_group_has_one_e0_after_a_background_was_refused() {
         (None, Some(8985.0)),
     ] {
         let mut want = cu();
-        run(&mut want, then, 0.0).unwrap();
+        run(&mut want, &at(then, 0.0)).unwrap();
         let mut g = cu();
-        run(&mut g, first, 0.0).unwrap();
-        run(&mut g, then, 15.0).unwrap_err();
+        run(&mut g, &at(first, 0.0)).unwrap();
+        let refused = run(&mut g, &at(then, 15.0)).unwrap_err();
 
         let saved = AthenaProject::from_groups([&g], &base, "test").project;
         let read = saved.to_groups(&base).reduce(|| {}).groups.remove(0).0;
-        change_data_type(&mut g, DataType::Xanes, false, &base).unwrap();
-        change_data_type(&mut g, DataType::Mu, false, &base).unwrap();
-        for (how, mut g) in [("as μ(E) again", g), ("read", read)] {
+        for (how, mut g) in [("here", g), ("read", read)] {
+            let how = format!("E0 {first:?}, then {then:?}, {how}");
             g.label.clone_from(&want.label);
+            assert!(g.norm.is_some() && g.chi.is_none(), "{how}");
+            change_data_type(&mut g, DataType::Xanes, false, &base).unwrap();
+            let again = change_data_type(&mut g, DataType::Mu, false, &base);
+            assert_eq!(again, Err(refused.clone()), "{how}");
+            let own = &mut g.reduced_with.as_mut().unwrap().autobk;
+            assert_eq!(std::mem::replace(&mut own.kmin, 0.0), 15.0, "{how}");
+            change_data_type(&mut g, DataType::Mu, false, &base).unwrap();
             let off = differ(&want, &g);
-            assert!(
-                off.is_empty(),
-                "E0 {first:?}, then {then:?}, {how}: {off:?}"
-            );
+            assert!(off.is_empty(), "{how}: {off:?}");
         }
     }
 }

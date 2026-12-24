@@ -175,12 +175,11 @@ pub struct XasGroup {
     /// header. `None` until AUTOBK has run.
     #[serde(default)]
     pub rbkg: Option<f64>,
-    /// The parameters every derived stage it shows was computed with, set by
-    /// one [`reduce_group`](crate::xasdata::reduce_group) run of them all and
-    /// dropped when a stage is computed alone. With no stage shown (its
-    /// spectrum edited, a run failed), or the normalization alone of a run that
-    /// failed after it, it keeps the ones it last had for the others, which the
-    /// group tools and an Athena export take as its own settings.
+    /// The parameters of its last [`reduce_group`](crate::xasdata::reduce_group)
+    /// run, also of one that failed: every derived stage it shows was computed
+    /// with them. Dropped when a stage is computed alone, kept when its spectrum
+    /// is edited. The group tools and an Athena export take them as its own
+    /// settings.
     #[serde(default)]
     pub reduced_with: Option<ReduceParams>,
     /// The Athena record this group was read from, so an Athena export keeps

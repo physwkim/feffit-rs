@@ -211,10 +211,9 @@ impl ReduceParams {
 /// is another is refused; [`autobk_group`] computes one there. A XANES group
 /// ([`DataType::Xanes`]) is normalized only. A group of χ(k) alone is refused
 /// and left as it was. In any other no result from earlier parameters is left
-/// beside the new ones, whatever fails: a group that cannot be normalized
-/// keeps no derived stage and the settings it had, and one that can keeps the
-/// normalization when a later stage fails, with `pre` in its
-/// [`settings`](XasGroup::settings).
+/// beside the new ones, whatever fails, and the settings recorded are those
+/// given here: a group that cannot be normalized keeps no derived stage, and
+/// one that can keeps the normalization when a later stage fails.
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -224,9 +223,6 @@ pub fn reduce_group(
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
     needs_mu(group)?;
-    let settings = group.reduced_with.clone();
-    group.clear_derived();
-    normalize(group, pre)?;
     let asked = ReduceParams {
         pre: pre.clone(),
         autobk: bk.clone(),
@@ -235,8 +231,11 @@ pub fn reduce_group(
     }
     .with_one_e0()
     .into_owned();
-    if group.data_type != DataType::Xanes {
-        let background = |mut g: XasGroup| {
+    group.clear_derived();
+    let reduced = (|| {
+        normalize(group, pre)?;
+        if group.data_type != DataType::Xanes {
+            let mut g = group.clone();
             require(
                 [None, pre.e0, g.e0].contains(&bk.ek0),
                 "ek0",
@@ -250,26 +249,15 @@ pub fn reduce_group(
             autobk_group(&mut g, &asked.autobk, err_sigma)?;
             xftf_group(&mut g, ft)?;
             xftr_group(&mut g, xr)?;
-            Ok::<_, ReduceError>(g)
-        };
-        *group = match background(group.clone()) {
-            Ok(g) => g,
-            Err(e) => {
-                group.reduced_with = settings;
-                let own = group.settings(&asked).into_owned();
-                group.reduced_with = Some(ReduceParams {
-                    pre: asked.pre,
-                    ..own
-                });
-                return Err(e);
+            if let Some(record) = &mut g.athena {
+                record.computed_with(&asked.autobk);
             }
-        };
-        if let Some(record) = &mut group.athena {
-            record.computed_with(&asked.autobk);
+            *group = g;
         }
-    }
+        Ok(())
+    })();
     group.reduced_with = Some(asked);
-    Ok(())
+    reduced
 }
 
 /// [`reduce_group`] every group that has a raw spectrum, with one shared set of
@@ -678,8 +666,8 @@ mod tests {
         let had = g.reduced_with.clone();
         g.clear_derived();
         assert_eq!(g.reduced_with, had);
-        // A failed run leaves the stages before the one that failed, and in the
-        // settings the group had, those of the normalization alone.
+        // A failed run leaves the stages before the one that failed, and the
+        // settings it was given.
         ran(&mut g);
         let other = PreEdgeParams {
             e0: Some(8981.0),
@@ -692,15 +680,10 @@ mod tests {
         assert!(reduce_group(&mut g, &other, &bad, &ft, &xr, 0.0).is_err());
         assert!(g.norm.is_some() && g.bkg.is_none() && g.chi.is_none() && g.r.is_none());
         assert_eq!(g.e0, Some(8981.0));
-        let mut kept = had.clone().unwrap();
-        kept.pre = other.clone();
-        assert_eq!(g.reduced_with, Some(kept));
-        // A group without settings takes the others of this run.
-        g.reduced_with = None;
-        assert!(reduce_group(&mut g, &other, &bad, &ft, &xr, 0.0).is_err());
-        let own = g.settings(&ReduceParams::default()).into_owned();
-        assert_eq!((&own.pre, &own.autobk), (&other, &bad));
-        // One that cannot be normalized leaves no stage, and its settings.
+        let mut asked = had.unwrap();
+        (asked.pre, asked.autobk) = (other, bad);
+        assert_eq!(g.reduced_with, Some(asked.clone()));
+        // So does one that cannot be normalized, which leaves no stage.
         ran(&mut g);
         let bad = PreEdgeParams {
             e0: Some(f64::NAN),
@@ -708,11 +691,15 @@ mod tests {
         };
         assert!(reduce_group(&mut g, &bad, &bk, &ft, &xr, 0.0).is_err());
         assert!(g.norm.is_none() && g.chi.is_none());
-        assert_eq!(g.reduced_with, had);
+        (asked.pre, asked.autobk) = (bad, bk.clone());
+        assert_eq!(
+            format!("{:?}", g.reduced_with),
+            format!("{:?}", Some(asked))
+        );
     }
 
-    /// A flat scan keeps its μ(E) and its settings, and costs the others of its
-    /// batch nothing.
+    /// A flat scan keeps its μ(E) and the settings of its batch, and costs the
+    /// others of it nothing.
     #[test]
     fn a_flat_scan_is_refused_alone() {
         let mut p = ReduceParams::default();
@@ -725,15 +712,13 @@ mod tests {
         let flat = XasGroup::from_mu("flat", cu.energy.clone(), vec![0.5; cu.mu.len()]);
         let mut groups = [flat, cu];
         assert_eq!(run(&mut groups, &p), [(0, Ok(())), (1, Ok(()))]);
-        let had = groups[0].reduced_with.clone();
-        assert!(had.is_some());
 
         p.pre.step = None;
         let left = |g: &XasGroup| {
             assert_eq!(Stages::of(g), Stages::Raw);
             assert!(g.norm.is_none() && g.edge_step.is_none() && g.chi.is_none());
             assert_eq!(g.mu, vec![0.5; g.energy.len()]);
-            assert_eq!(g.reduced_with, had);
+            assert_eq!(g.reduced_with.as_ref(), Some(&p));
         };
         let done = run(&mut groups, &p);
         assert!(matches!(done[0].1, Err(ReduceError::NoEdge { .. })));

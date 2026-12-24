@@ -1545,6 +1545,37 @@ fn an_edit_that_would_leave_no_point_is_refused() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// The settings typed for a group are its own also when they gave it no
+/// background or no normalization: another group is shown with its own, and the
+/// first again with those typed.
+#[test]
+fn settings_that_gave_no_background_are_there_again_with_the_group() {
+    let dir = folder("refused", &[("a.dat", CU_XMU), ("b.dat", CU_XMU)]);
+    let typed = [("spline kmin", 6.0), ("spline kmax", 5.0), ("Rbkg", 1.4)];
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    let pick = |h: &mut Harness<'static, XafsViewApp>, i| {
+        h.state_mut().session.current = Some(i);
+        settle(h);
+    };
+    let shown = |h: &Harness<'static, XafsViewApp>| typed.map(|(name, _)| field(h, name));
+    pick(&mut h, 0);
+    let first = shown(&h);
+    for (name, value) in typed {
+        type_in(&mut h, name, &value.to_string());
+    }
+    settle(&mut h);
+    assert!(h.state().session.groups[0].chi.is_none());
+    let want = typed.map(|(_, value)| value);
+    assert_eq!(shown(&h), want);
+    pick(&mut h, 1);
+    assert_eq!(shown(&h), first);
+    pick(&mut h, 0);
+    assert_eq!(shown(&h), want);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.
