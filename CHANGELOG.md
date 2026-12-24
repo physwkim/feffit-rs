@@ -916,6 +916,8 @@ versioned independently.
   without one; it meant a folder below the one the program was started
   from. A path counts once its field is left, so nothing is written into
   half a name.
+- The dialogs to open a file offer "All files" on Linux too: a file
+  saved under a name typed without its ending was not listed.
 
 ## [0.4.1] - 2026-12-17
 

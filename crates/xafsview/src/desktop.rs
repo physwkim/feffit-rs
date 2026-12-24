@@ -31,7 +31,7 @@ impl FileDialog {
         if let Some(file) = PICKED.take() {
             return Some(file);
         }
-        self.ask(rfd::FileDialog::pick_file)
+        self.or_any().ask(rfd::FileDialog::pick_file)
     }
 
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
@@ -39,7 +39,7 @@ impl FileDialog {
         if let Some(files) = PICKED_ALL.take() {
             return Some(files);
         }
-        self.ask(rfd::FileDialog::pick_files)
+        self.or_any().ask(rfd::FileDialog::pick_files)
     }
 
     pub fn pick_folder(self) -> Option<PathBuf> {
@@ -52,6 +52,15 @@ impl FileDialog {
             return Some(file);
         }
         self.ask(rfd::FileDialog::save_file)
+    }
+
+    /// A file saved under a name typed without its ending is found as well.
+    /// Windows offers this itself, and macOS adds the ending on saving.
+    fn or_any(self) -> Self {
+        match cfg!(target_os = "linux") {
+            true => self.add_filter("All files", &["*"]),
+            false => self,
+        }
     }
 
     fn ask<T>(self, open: fn(rfd::FileDialog) -> Option<T>) -> Option<T> {
