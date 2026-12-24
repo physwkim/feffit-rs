@@ -50,6 +50,11 @@ impl Program {
             ("set_params", json!({"feffit": {"kmin": 3.5, "kweight": 2}})),
             ("run_fit", json!({"mode": "fit"})),
             ("feffit_graph", json!({"space": "r", "show_all_fits": true})),
+            (
+                "plot_data",
+                json!({"graph_item": "r.chi", "action": "add_groups"}),
+            ),
+            ("plot_data", json!({"action": "send_fit", "stack": 0.5})),
             ("feffit_batch", json!({"action": "run_all", "path_to": 1})),
             ("wavelet", json!({"rmin": 0.5, "rmax": 4})),
             ("mback", json!({"spectrum": "cu_001"})),
@@ -64,8 +69,11 @@ impl Program {
             bench.call(tool, &args).unwrap();
         }
         bench.set_windows(false);
+        let app = bench.h.state_mut();
+        // It said how many groups it added.
+        app.plot_data.restore(app.plot_data.saved());
         // A group does not keep the name of the file its standard came from.
-        bench.h.state_mut().reduction = Default::default();
+        app.reduction = Default::default();
         let gpu = gpu.unwrap();
         Self { bench, gpu }
     }
@@ -144,7 +152,7 @@ fn difference(a: &Group, b: &Group) -> Option<String> {
 }
 
 /// The windows and tabs that draw what a file has of them.
-const DRAWN: [(Tab, Option<&str>); 9] = [
+const DRAWN: [(Tab, Option<&str>); 10] = [
     (Tab::Autobk, None),
     (Tab::Feffit, None),
     (Tab::Atoms, None),
@@ -154,6 +162,7 @@ const DRAWN: [(Tab, Option<&str>); 9] = [
     (Tab::Folders, Some("pca")),
     (Tab::Folders, Some("peak_fit")),
     (Tab::Folders, Some("insitu_map")),
+    (Tab::Folders, Some("plot_data")),
 ];
 
 /// What the two save, say, list and, on `views`, draw is the same.
@@ -223,6 +232,28 @@ fn a_project_opens_as_it_was_saved() {
         // A file has the settings of this map alone.
         other.bench.call("wavelet", &json!({})).unwrap();
         assert_same(&mut program, &mut other, &DRAWN);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// The group has another fit by then, and is another itself.
+#[test]
+fn a_fit_sent_to_plot_data_is_in_the_file() {
+    with_room(|| {
+        let mut program = Program::full("projectplotdata");
+        for (tool, args) in [
+            ("set_params", json!({"feffit": {"kmin": 4.5}})),
+            ("run_fit", json!({"mode": "fit"})),
+            ("run_autobk", json!({})),
+        ] {
+            program.bench.call(tool, &args).unwrap();
+        }
+        let mut other = program.beside(&program.file());
+        let [here, there] =
+            [&mut program, &mut other].map(|p| p.bench.call("plot_data", &json!({})).unwrap());
+        let sent = "3 group(s), fit Feffit fit — cu_001 (shown)";
+        assert!(here.contains(sent), "{here}");
+        assert_eq!(there, here);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });
 }

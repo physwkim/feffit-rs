@@ -11341,7 +11341,7 @@ fn a_sent_fit_lies_on_the_files_of_its_space() {
                     let (curves, _) = crate::plot_files::load_result(&dir.join("all.result"));
                     let curve = |label: &str| curves.iter().find(|c| c.label == label).unwrap();
                     let (read, sent) = (curve(&file), curve(sent));
-                    assert_eq!(sent.y_label, quantity, "{case}");
+                    assert_eq!(sent.axis_labels().1, quantity, "{case}");
                     assert_eq!(sent.x.len(), read.x.len(), "{case}");
                     let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-4 * (1.0 + b.abs());
                     assert!(sent.y.iter().zip(&read.y).all(near), "{case}");

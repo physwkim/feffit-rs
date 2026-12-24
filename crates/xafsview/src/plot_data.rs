@@ -42,6 +42,8 @@ use crate::widgets::{
 };
 use crate::work::{Made, Work};
 
+mod saved;
+
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
 /// raw-data round-trip it describes and is left out.)
@@ -98,6 +100,7 @@ pub(crate) fn overlay_fit_colors(j: usize) -> (Color32, Color32) {
 /// and model curves in the chosen space. Drawn on top of the loaded files on the
 /// Plot Data window's own graph — only while that graph's axes are the fit's own
 /// ([`overlay_off_axis`]); an R-space fit never lands on a k axis.
+#[derive(Clone)]
 struct FitOverlay {
     label: String,
     /// The graph item the fit's series is — [`GraphItem::FitK`], `FitR` or
@@ -112,6 +115,8 @@ struct FitOverlay {
     /// `None` for an R/q-space series, which has no k-weight to reconcile.
     /// Derived from `item` in [`FitOverlay::new`], the only constructor.
     kweight: Option<i32>,
+    /// "Show Feffit fit".
+    shown: bool,
 }
 
 impl FitOverlay {
@@ -132,6 +137,7 @@ impl FitOverlay {
             data,
             model,
             kweight: item.applies_kweight().then_some(fit_kweight),
+            shown: true,
         }
     }
 }
@@ -155,6 +161,7 @@ fn overlay_off_axis(ov: &FitOverlay, x_label: &str, y_label: &str) -> Option<Str
 
 /// A session group's curve added via "Add loaded groups", its χ(k) unweighted
 /// as in a file.
+#[derive(Clone)]
 struct GroupTrace {
     /// The [`Stamp::id`](crate::session::Stamp::id) of the group.
     of: u64,
@@ -315,8 +322,6 @@ pub struct PlotDataWindow {
     peak_target: f64,
     /// A Feffit fit sent here via "Send to Plot Data", if any.
     overlay: Option<FitOverlay>,
-    /// Whether the sent fit is drawn (on top of the loaded files).
-    show_overlay: bool,
     /// The loaded-file, group (or average) curve highlighted by a legend click on the window's graph (drawn with a thicker line, brought to
     /// front). `None` = nothing highlighted; clicking the same entry again clears
     /// it. A click on the sent-fit curves is ignored.
@@ -403,7 +408,6 @@ impl PlotDataWindow {
             peak_mode: PeakMode::Max,
             peak_target: 0.5,
             overlay: None,
-            show_overlay: false,
             highlighted: None,
             file_type: FileType::Chi,
             graph_item: FileType::Chi.default_item(),
@@ -463,7 +467,13 @@ impl PlotDataWindow {
         fit_kweight: i32,
     ) {
         self.overlay = Some(FitOverlay::new(label, item, x, data, model, fit_kweight));
-        self.show_overlay = true;
+        self.dirty = true;
+    }
+
+    fn show_fit(&mut self, on: bool) {
+        if let Some(ov) = &mut self.overlay {
+            ov.shown = on;
+        }
         self.dirty = true;
     }
 
@@ -561,14 +571,14 @@ impl PlotDataWindow {
     /// with the loaded files while shown. Renders nothing when no fit has been
     /// sent.
     fn fit_overlay_controls(&mut self, ui: &mut egui::Ui) {
-        let sent = self.overlay.as_ref().map(|ov| ov.label.clone());
-        when_some(ui, sent, |ui, label| {
+        let sent = (self.overlay.as_ref()).map(|ov| (ov.label.clone(), ov.shown));
+        when_some(ui, sent, |ui, (label, mut shown)| {
             ui.strong("Feffit fit");
             if ui
-                .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
+                .checkbox(&mut shown, "Show Feffit fit (data + model)")
                 .changed()
             {
-                self.dirty = true;
+                self.show_fit(shown);
             }
             ui.weak(label);
             let hidden = self.shown_overlay().and_then(|ov| self.fit_hidden(ov));
@@ -698,7 +708,7 @@ impl PlotDataWindow {
                 .id_salt("peak_list")
                 .max_height(90.0)
                 .show(ui, |ui| {
-                    for (label, x, y) in self.loaded.peaks() {
+                    for CaughtPeak { label, x, y } in self.loaded.peaks() {
                         let y = statistic(*y, 5);
                         ui.monospace(format!("{label}:  x = {x:.4}, y = {y}"));
                     }
@@ -724,7 +734,7 @@ impl PlotDataWindow {
     }
 
     /// Apply the chosen finder to every loaded curve over `[peak_lo, peak_hi]`,
-    /// collecting one `(label, x, y)` row per curve — the original "Multiple peaks
+    /// collecting one [`CaughtPeak`] per curve — the original "Multiple peaks
     /// catching", which tabulates a peak position across all plotted spectra. A
     /// marker is drawn at each caught x on rebuild.
     fn catch_peaks(&mut self) {
@@ -737,7 +747,10 @@ impl PlotDataWindow {
         let peaks = self
             .loaded
             .curves()
-            .filter_map(|(label, x, y)| find(x, &y).map(|(px, py)| (label.to_owned(), px, py)))
+            .filter_map(|(label, x, y)| {
+                let label = label.to_owned();
+                find(x, &y).map(|(x, y)| CaughtPeak { label, x, y })
+            })
             .collect();
         self.loaded.set_peaks(peaks);
     }
@@ -1112,14 +1125,12 @@ impl PlotDataWindow {
     fn clear_all(&mut self) {
         self.loaded.clear();
         self.overlay = None;
-        self.show_overlay = false;
         self.traces_changed();
     }
 
     /// "Clear fit": drop the sent Feffit fit.
     fn clear_fit(&mut self) {
         self.overlay = None;
-        self.show_overlay = false;
         self.dirty = true;
     }
 
@@ -1169,8 +1180,7 @@ impl PlotDataWindow {
             done.push(format!("swap_bg {v}"));
         }
         if let Some(v) = call.show_fit {
-            self.show_overlay = v;
-            self.dirty = true;
+            self.show_fit(v);
             done.push(format!("show_fit {v}"));
         }
         match call.action {
@@ -1186,10 +1196,10 @@ impl PlotDataWindow {
             }
         }
         self.open = true;
-        let fit = match (&self.overlay, self.show_overlay) {
-            (None, _) => "none".to_owned(),
-            (Some(ov), false) => format!("{} (hidden)", ov.label),
-            (Some(ov), true) => {
+        let fit = match &self.overlay {
+            None => "none".to_owned(),
+            Some(ov) if !ov.shown => format!("{} (hidden)", ov.label),
+            Some(ov) => {
                 let hidden = self.fit_hidden(ov);
                 format!("{} ({})", ov.label, hidden.as_deref().unwrap_or("shown"))
             }
@@ -1349,7 +1359,7 @@ impl PlotDataWindow {
     /// [`displayed_item`](Self::displayed_item).
     fn axis_labels(&self) -> (String, String) {
         if let Some(t) = self.loaded.files().first() {
-            return (t.x_label.clone(), t.y_label.clone());
+            return t.axis_labels();
         }
         let item = self.displayed_item();
         (item.x_label().to_owned(), item.y_label().to_owned())
@@ -1371,7 +1381,7 @@ impl PlotDataWindow {
 
     /// The sent fit, when there is one and "Show Feffit fit" is on.
     fn shown_overlay(&self) -> Option<&FitOverlay> {
-        self.overlay.as_ref().filter(|_| self.show_overlay)
+        self.overlay.as_ref().filter(|ov| ov.shown)
     }
 
     /// Why a sent fit is not drawn although "Show Feffit fit" is on; `None` when
@@ -1642,7 +1652,7 @@ impl PlotDataWindow {
         // so the picked one reads clearly on a crowded plot — a mere thicker line
         // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
         let dimming = self.highlighted.is_some();
-        let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|(_, px, _)| *px).collect();
+        let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|peak| peak.x).collect();
 
         // Draw onto the window's own plot — a declared rebuild, so curves that
         // did not change (e.g. a highlight toggle touching two of sixty traces)
@@ -1876,7 +1886,7 @@ fn overlay_curves(ov: &FitOverlay, g_kweight: i32, same_height: bool) -> (Vec<f6
     let mut data = ov.data.clone();
     let mut model = ov.model.clone();
     if let Some(fit_kw) = ov.kweight {
-        let dkw = g_kweight - fit_kw;
+        let dkw = g_kweight.saturating_sub(fit_kw);
         if dkw != 0 {
             // χ(0) is 0, so dividing out a k power at k = 0 stays 0, not NaN.
             let reweight = |y: &[f64]| -> Vec<f64> {
@@ -1986,10 +1996,16 @@ fn reconcile(
 /// label distinct, since a label names one curve (its legend entry, highlight
 /// and peak row).
 mod loaded {
-    use super::{GroupTrace, smooth5, staged_files};
+    use std::collections::HashSet;
+
+    use feffit::project::{Group, PlaceInList, ProjectError, record};
+
+    use super::{GroupTrace, KWEIGHT, smooth5, staged_files};
     use crate::plot::unique_label;
     use crate::plot_files::{GraphItem, LoadedTrace};
+    use crate::project::within;
 
+    #[derive(Clone)]
     pub(super) struct Loaded {
         files: Vec<LoadedTrace>,
         groups: Vec<GroupTrace>,
@@ -2000,7 +2016,57 @@ mod loaded {
         clamp: bool,
         /// "Average (5 points)": display-smooth each curve (5-point moving average).
         smooth5: bool,
-        peaks: Vec<(String, f64, f64)>,
+        peaks: Vec<CaughtPeak>,
+    }
+
+    #[derive(Clone)]
+    pub(super) struct CaughtPeak {
+        /// Of the curve it was caught on.
+        pub(super) label: String,
+        pub(super) x: f64,
+        pub(super) y: f64,
+    }
+
+    record! {
+        struct Loaded: "NXcollection" {
+            files, groups, kweight, clamp as "clamp_counts", smooth5 as "smooth", peaks,
+        }
+        with each_curve_by_its_name
+    }
+
+    record! {
+        struct CaughtPeak: "NXparameters" { label as "curve", x, y }
+    }
+
+    /// As every change below keeps it.
+    fn each_curve_by_its_name(loaded: &Loaded, _: &mut Group) -> Result<(), ProjectError> {
+        within(&KWEIGHT, &loaded.kweight, "/kweight")?;
+        let wrong = |list, i, field, problem: String| {
+            let place = format!("/{list}/{}/{field}", PlaceInList(i).member());
+            Err(ProjectError::at(place, problem))
+        };
+        let mut labels = HashSet::new();
+        let files = loaded.files.iter().map(|t| &t.label).enumerate();
+        let files = files.map(|(i, label)| ("files", i, label));
+        let groups = loaded.groups.iter().map(|t| &t.label).enumerate();
+        let groups = groups.map(|(i, label)| ("groups", i, label));
+        for (list, i, label) in files.chain(groups) {
+            if !labels.insert(label) {
+                let problem = format!("is {label:?}, the name of another curve");
+                return wrong(list, i, "label", problem);
+            }
+        }
+        let mut of = HashSet::new();
+        if let Some(i) = loaded.groups.iter().position(|t| !of.insert(t.of)) {
+            return wrong("groups", i, "group", "is that of another curve".to_owned());
+        }
+        for (i, peak) in loaded.peaks.iter().enumerate() {
+            if !labels.contains(&peak.label) {
+                let problem = format!("is {:?}, the name of no curve", peak.label);
+                return wrong("peaks", i, "curve", problem);
+            }
+        }
+        Ok(())
     }
 
     impl Default for Loaded {
@@ -2150,17 +2216,17 @@ mod loaded {
             removed
         }
 
-        /// One `(label, x, y)` row per curve from the last catch.
-        pub(super) fn peaks(&self) -> &[(String, f64, f64)] {
+        /// One per curve from the last catch.
+        pub(super) fn peaks(&self) -> &[CaughtPeak] {
             &self.peaks
         }
 
-        pub(super) fn set_peaks(&mut self, peaks: Vec<(String, f64, f64)>) {
+        pub(super) fn set_peaks(&mut self, peaks: Vec<CaughtPeak>) {
             self.peaks = peaks;
         }
     }
 }
-use loaded::Loaded;
+use loaded::{CaughtPeak, Loaded};
 
 /// A `plot_data` call checked by [`PlotDataWindow::check_mcp`].
 pub struct PlotDataCall {
@@ -2205,8 +2271,8 @@ mod tests {
             path: PathBuf::from(path),
             label: label.to_owned(),
             item: GraphItem::Result,
-            x_label: "x".to_owned(),
-            y_label: "y".to_owned(),
+            x_label: None,
+            y_label: None,
             x: vec![0.0],
             y: vec![0.0],
             clamped: None,
@@ -2218,7 +2284,11 @@ mod tests {
     fn changing_the_curves_drops_their_peaks() {
         let mut loaded = Loaded::default();
         loaded.set_files(vec![trace("a.chi", "a")]);
-        loaded.set_peaks(vec![("a".to_owned(), 1.0, 2.0)]);
+        loaded.set_peaks(vec![CaughtPeak {
+            label: "a".to_owned(),
+            x: 1.0,
+            y: 2.0,
+        }]);
         assert_eq!(loaded.retain_files(|_| true), 0);
         assert_eq!(loaded.peaks().len(), 1, "nothing changed");
         loaded.set_groups(Vec::new());
@@ -2360,8 +2430,8 @@ mod tests {
         for t in &loaded {
             assert_eq!(t.item, GraphItem::Result);
             assert_eq!(
-                (t.x_label.as_str(), t.y_label.as_str()),
-                ("k (Å⁻¹)", "kʷ·χ(k)")
+                t.axis_labels(),
+                ("k (Å⁻¹)".to_owned(), "kʷ·χ(k)".to_owned())
             );
         }
         let _ = std::fs::remove_file(&p);
@@ -2544,9 +2614,10 @@ mod tests {
             assert!(unread.is_empty(), "{unread:?}");
             let read: Vec<_> = curves
                 .iter()
-                .map(|c| (&*c.label, &*c.x_label, &*c.y_label, c.y.len()))
+                .map(|c| (&*c.label, c.axis_labels(), c.y.len()))
                 .collect();
-            assert_eq!(read, [("a", "x", "y", 3), ("b", "x", "y", 3)]);
+            let axes = || ("x".to_owned(), "y".to_owned());
+            assert_eq!(read, [("a", axes(), 3), ("b", axes(), 3)]);
         }
         std::fs::remove_file(&p).unwrap();
     }
@@ -2730,8 +2801,8 @@ mod tests {
             path: PathBuf::from(label),
             label: label.to_owned(),
             item: GraphItem::XmuNorm,
-            x_label: GraphItem::XmuNorm.x_label().to_owned(),
-            y_label: GraphItem::XmuNorm.y_label(),
+            x_label: None,
+            y_label: None,
             x,
             y,
             clamped: None,

@@ -18,6 +18,7 @@ use crate::insitu_ui::InsituWindow;
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::peak_fit_ui::PeakFitWindow;
+use crate::plot_data::PlotDataWindow;
 use crate::project::{Part, all_taken, put_value, take_if_there};
 use crate::session::Session;
 use crate::watcher_ui::WatcherWindow;
@@ -68,6 +69,7 @@ pub(super) struct Project {
     peak_fit: Option<<PeakFitWindow as Part>::Saved>,
     insitu: Option<<InsituWindow as Part>::Saved>,
     watcher: Option<<WatcherWindow as Part>::Saved>,
+    plot_data: Option<<PlotDataWindow as Part>::Saved>,
     atoms_tab: Option<<AtomsTab as Part>::Saved>,
     feff_tab: Option<<FeffTab as Part>::Saved>,
     feff_inp: Option<String>,
@@ -90,6 +92,7 @@ impl Project {
             peak_fit: part::<PeakFitWindow>(root)?,
             insitu: part::<InsituWindow>(root)?,
             watcher: part::<WatcherWindow>(root)?,
+            plot_data: part::<PlotDataWindow>(root)?,
             atoms_tab: part::<AtomsTab>(root)?,
             feff_tab: part::<FeffTab>(root)?,
             feff_inp: take_if_there(root, FEFF_INPUT)?,
@@ -123,8 +126,7 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
-            // Not in the file yet.
-            plot_data: _,
+            plot_data,
         } = self.parts();
         let mut saved = Saved {
             root: Group::default(),
@@ -145,6 +147,7 @@ impl XafsViewApp {
         saved.part(peak_fit);
         saved.part(insitu);
         saved.part(watcher);
+        saved.part(plot_data);
         saved.part(atoms_tab);
         saved.part(feff_tab);
         saved.put(FEFF_INPUT, feff_inp);
@@ -196,6 +199,7 @@ impl XafsViewApp {
             peak_fit,
             insitu,
             watcher,
+            plot_data,
             atoms_tab,
             feff_tab,
             feff_inp,
@@ -220,6 +224,7 @@ impl XafsViewApp {
         restore(&mut self.peak_fit, peak_fit);
         restore(&mut self.insitu, insitu);
         restore(&mut self.watcher, watcher);
+        restore(&mut self.plot_data, plot_data);
         restore(&mut self.atoms_tab, atoms_tab);
         self.left_runs = old.left_runs;
         if old.feff_tab.running() {

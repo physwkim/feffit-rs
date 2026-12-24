@@ -319,6 +319,21 @@ pub enum GraphItem {
 }
 
 impl GraphItem {
+    /// The file type it is selectable under.
+    pub fn file_type(self) -> FileType {
+        match self {
+            GraphItem::XmuF | GraphItem::XmuNorm | GraphItem::XmuD1 | GraphItem::XmuD2 => {
+                FileType::Xmu
+            }
+            GraphItem::ChiK | GraphItem::ChiR => FileType::Chi,
+            GraphItem::DatK | GraphItem::DatR | GraphItem::DatQ => FileType::Dat,
+            GraphItem::FitK | GraphItem::FitR | GraphItem::FitQ => FileType::Fit,
+            GraphItem::BkgE | GraphItem::BkgK => FileType::Bkg,
+            GraphItem::Result => FileType::Result,
+            GraphItem::Raw(_) => FileType::Raw,
+        }
+    }
+
     /// The combo label.
     pub fn label(self) -> String {
         if let GraphItem::Raw(ch) = self {
@@ -468,6 +483,7 @@ impl GraphItem {
 }
 
 /// One file loaded for overlay: its `(x, y)` curve and the item it came from.
+#[derive(Clone)]
 pub struct LoadedTrace {
     /// Source file.
     pub path: PathBuf,
@@ -475,9 +491,9 @@ pub struct LoadedTrace {
     pub label: String,
     /// The graph item this was read as.
     pub item: GraphItem,
-    /// Axis labels: `item`'s, or those the header of a `*.result` file names.
-    pub x_label: String,
-    pub y_label: String,
+    /// The axis labels the header of a `*.result` file names.
+    pub x_label: Option<String>,
+    pub y_label: Option<String>,
     /// x grid (energy / k / R / q).
     pub x: Vec<f64>,
     /// y curve, with the derivative already applied; χ(k) as in the file,
@@ -492,6 +508,15 @@ pub struct LoadedTrace {
 }
 
 impl LoadedTrace {
+    /// Those of the file, or else `item`'s.
+    pub fn axis_labels(&self) -> (String, String) {
+        let (x, y) = (self.x_label.clone(), self.y_label.clone());
+        (
+            x.unwrap_or_else(|| self.item.x_label().to_owned()),
+            y.unwrap_or_else(|| self.item.y_label()),
+        )
+    }
+
     /// The curve under "Clamp non-positive counts to 1", `on` or off.
     pub fn y_clamped(&self, on: bool) -> &[f64] {
         self.clamped.as_ref().filter(|_| on).unwrap_or(&self.y)
@@ -538,8 +563,8 @@ pub fn load_trace(path: &Path, item: GraphItem) -> Result<LoadedTrace, String> {
             path: path.to_path_buf(),
             label: name,
             item,
-            x_label: item.x_label().to_owned(),
-            y_label: item.y_label(),
+            x_label: None,
+            y_label: None,
             x,
             y,
             clamped,
@@ -636,8 +661,8 @@ pub fn load_result(path: &Path) -> (Vec<LoadedTrace>, Vec<String>) {
             .map(str::to_owned)
     };
     let item = GraphItem::Result;
-    let x_label = header_value("# x-axis:").unwrap_or_else(|| item.x_label().to_owned());
-    let y_label = header_value("# y-axis:").unwrap_or_else(|| item.y_label());
+    let x_label = header_value("# x-axis:");
+    let y_label = header_value("# y-axis:");
 
     let mut out: Vec<LoadedTrace> = Vec::new();
     let mut unread = Vec::new();
