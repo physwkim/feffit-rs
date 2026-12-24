@@ -277,7 +277,8 @@ pub(crate) struct Place<const N: usize> {
     set: Outputs<N>,
     base: Stem,
     number: u32,
-    dir: PathBuf,
+    /// Without one the files have names, and are not written.
+    dir: Option<PathBuf>,
     owner: Owner,
 }
 
@@ -304,6 +305,10 @@ pub(crate) struct Written {
     /// stem of that place, which holds the files of an earlier run.
     pub(crate) beside: Vec<(String, String)>,
 }
+
+/// Why a file is not written without a folder. The program's own folder is
+/// none: it is wherever it was started from.
+const NO_FOLDER: &str = "no folder to write to; set one in the Folders tab";
 
 impl Written {
     pub(crate) fn add(&mut self, other: Self) {
@@ -332,7 +337,7 @@ impl<const N: usize> Outputs<N> {
         &self,
         groups: &Groups,
         wanted: &[usize],
-        dir: impl Fn(&XasGroup) -> PathBuf,
+        dir: impl Fn(&XasGroup) -> Option<PathBuf>,
     ) -> Places<N> {
         let base = |g: &XasGroup| self.base(&g.label).folded();
         let bases: Vec<String> = groups.iter().map(base).collect();
@@ -372,7 +377,7 @@ impl<const N: usize> Outputs<N> {
         &self,
         sources: &Sources,
         label: &str,
-        dir: PathBuf,
+        dir: Option<PathBuf>,
         owner: Owner,
     ) -> Place<N> {
         self.under(label, dir, owner).free(sources, &HashSet::new())
@@ -403,7 +408,7 @@ impl<const N: usize> Outputs<N> {
         Stem::of(label).unwrap_or_else(|| Stem(self.blank.to_owned()))
     }
 
-    fn under(&self, label: &str, dir: PathBuf, owner: Owner) -> Place<N> {
+    fn under(&self, label: &str, dir: Option<PathBuf>, owner: Owner) -> Place<N> {
         Place {
             set: *self,
             base: self.base(label),
@@ -421,14 +426,41 @@ impl<const N: usize> Outputs<N> {
     /// Write the files of a `stem` the user typed, over whatever has the names.
     pub(crate) fn write_typed(
         &self,
-        dir: &Path,
+        dir: Option<&Path>,
         stem: &Stem,
         owner: &Owner,
         contents: [Option<String>; N],
     ) -> Written {
-        write_set(&self.paths(dir, stem), owner, contents, |path| {
-            File::create(path)
-        })
+        self.write_set(dir, stem, owner, contents, |path| File::create(path))
+    }
+
+    /// A configured output folder that is missing is made on demand. `open` says
+    /// what a file may replace.
+    fn write_set(
+        &self,
+        dir: Option<&Path>,
+        Stem(stem): &Stem,
+        owner: &Owner,
+        contents: [Option<String>; N],
+        open: impl Fn(&Path) -> io::Result<File>,
+    ) -> Written {
+        let mut written = Written::default();
+        for (suffix, content) in self.suffixes.iter().zip(contents) {
+            let Some(content) = content else { continue };
+            let name = format!("{stem}{suffix}");
+            let Some(dir) = dir else {
+                written.failed.push(format!("{name}: {NO_FOLDER}"));
+                continue;
+            };
+            let path = dir.join(&name);
+            let write = |file| record::fill(&path, file, content.as_bytes(), owner.made());
+            let made = std::fs::create_dir_all(dir).and_then(|()| open(&path));
+            match made.and_then(write) {
+                Ok(()) => written.paths.push(path),
+                Err(e) => written.failed.push(format!("{name}: {e}")),
+            }
+        }
+        written
     }
 }
 
@@ -486,8 +518,9 @@ impl<const N: usize> Place<N> {
         self.base.numbered(self.number)
     }
 
-    fn paths(&self) -> [PathBuf; N] {
-        self.set.paths(&self.dir, &self.stem())
+    fn paths(&self) -> Option<[PathBuf; N]> {
+        let dir = self.dir.as_ref()?;
+        Some(self.set.paths(dir, &self.stem()))
     }
 
     /// This place or, if its [`Stem::folded`] is `used` or one of its files is
@@ -498,7 +531,7 @@ impl<const N: usize> Place<N> {
             let free = |path: &PathBuf| {
                 path.symlink_metadata().is_err() || (self.owner.wrote(path) && !sources.hold(path))
             };
-            if !used.contains(&self.stem().folded()) && self.paths().iter().all(free) {
+            if !used.contains(&self.stem().folded()) && self.paths().iter().flatten().all(free) {
                 return self;
             }
             self.number += 1;
@@ -507,30 +540,28 @@ impl<const N: usize> Place<N> {
 
     /// Whether a file of the set is here that is not one of the `made`.
     fn holds_others(&self, made: [bool; N]) -> bool {
-        (self.paths().iter().zip(made)).any(|(path, made)| !made && path.symlink_metadata().is_ok())
+        let here = |(path, made): (&PathBuf, bool)| !made && path.symlink_metadata().is_ok();
+        self.paths().iter().flatten().zip(made).any(here)
     }
 
     fn holds_already(&self, contents: &[Option<String>; N]) -> bool {
         let there = |(path, content): (&PathBuf, &Option<String>)| {
             (content.as_ref()).is_none_or(|content| holds(path, content.as_bytes()))
         };
-        self.paths().iter().zip(contents).all(there)
+        (self.paths()).is_some_and(|paths| paths.iter().zip(contents).all(there))
     }
 
     /// Write the files of the set that have contents, in the order of its
     /// suffixes.
     pub(crate) fn write(&self, contents: [Option<String>; N]) -> Written {
-        write_set(
-            &self.paths(),
-            &self.owner,
-            contents,
-            |path| match File::create_new(path) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
-                    File::create(path)
-                }
-                file => file,
-            },
-        )
+        let (dir, stem) = (self.dir.as_deref(), self.stem());
+        let open = |path: &Path| match File::create_new(path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
+                File::create(path)
+            }
+            file => file,
+        };
+        self.set.write_set(dir, &stem, &self.owner, contents, open)
     }
 }
 
@@ -726,30 +757,6 @@ pub(crate) fn check_named(path: &Path) -> Result<(), String> {
     }
 }
 
-/// A configured output folder that is missing is made on demand. `open` says what
-/// a file may replace.
-fn write_set<const N: usize>(
-    paths: &[PathBuf; N],
-    owner: &Owner,
-    contents: [Option<String>; N],
-    open: impl Fn(&Path) -> io::Result<File>,
-) -> Written {
-    let mut written = Written::default();
-    for (path, content) in paths.iter().zip(contents) {
-        let Some(content) = content else { continue };
-        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-        let write = |file| record::fill(path, file, content.as_bytes(), owner.made());
-        match folder.and_then(|()| open(path)).and_then(write) {
-            Ok(()) => written.paths.push(path.clone()),
-            Err(e) => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                written.failed.push(format!("{name}: {e}"));
-            }
-        }
-    }
-    written
-}
-
 /// The code of a source file without its tests, whichever line ends git gave it.
 #[cfg(test)]
 pub(crate) fn code_of(path: &Path) -> String {
@@ -796,7 +803,7 @@ mod tests {
     fn stems<const N: usize>(
         of: &Outputs<N>,
         groups: &Groups,
-        dir: impl Fn(&XasGroup) -> PathBuf,
+        dir: impl Fn(&XasGroup) -> Option<PathBuf>,
     ) -> Vec<String> {
         let all: Vec<usize> = (0..groups.len()).collect();
         let places = of.session_places(groups, &all, dir);
@@ -829,7 +836,7 @@ mod tests {
     fn session_places_never_repeat_a_file_name() {
         let groups = groups_of(&["a", "a", "A", "a_2", "", " ", "chi"], |_| None);
         assert_eq!(
-            stems(&CHI, &groups, |_| "absent".into()),
+            stems(&CHI, &groups, |_| Some("absent".into())),
             ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]
         );
     }
@@ -855,10 +862,10 @@ mod tests {
             };
             let label = |_| labels[below(labels.len() as u64)];
             let groups = groups_of(&(0..12).map(label).collect::<Vec<_>>(), |_| None);
-            let of_all = stems(&CHI, &groups, |_| dir.clone());
+            let of_all = stems(&CHI, &groups, |_| Some(dir.clone()));
             let some = [below(12), below(12)];
             for wanted in [&some[..1], &some] {
-                let places = CHI.session_places(&groups, wanted, |_| dir.clone());
+                let places = CHI.session_places(&groups, wanted, |_| Some(dir.clone()));
                 let places: HashMap<usize, String> = places.stems().collect();
                 for i in wanted {
                     let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
@@ -904,7 +911,7 @@ mod tests {
                 let wanted: Vec<usize> = (0..=below(2)).map(|_| below(labels.len())).collect();
                 let (full, settings) = (below(2) == 0, below(3));
                 let before = on_disk();
-                let mut places = FEFFIT.session_places(&groups, &wanted, |_| dir.clone());
+                let mut places = FEFFIT.session_places(&groups, &wanted, |_| Some(dir.clone()));
                 for &i in &wanted {
                     let own = format!("{}{settings}", provenance_identity(&groups[i]));
                     let contents = std::array::from_fn(|at| {
@@ -979,7 +986,7 @@ mod tests {
             std::fs::write(&path, "").unwrap();
             Some(path)
         });
-        let out = |_: &XasGroup| dir.join("in/../out");
+        let out = |_: &XasGroup| Some(dir.join("in/../out"));
         assert_eq!(stems(&CHI, &groups, out), ["a_2", "ak", "b", "c", "c_3"]);
         assert_eq!(stems(&FEFFIT, &groups, out), ["a", "ak", "b", "c_2", "c_3"]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -998,7 +1005,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xafsview_whole_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let groups = groups_of(&["a"], |_| None);
-        let of_group = || CHI.session_places(&groups, &[0], |_| dir.clone());
+        let of_group = || CHI.session_places(&groups, &[0], |_| Some(dir.clone()));
         let stem = || of_group().stems().next().unwrap().1;
         let mut places = of_group();
         let theirs = dir.join("ar.chi");
@@ -1045,7 +1052,12 @@ mod tests {
                 "{ITEMS_TITLE}n\n{}",
                 rows.iter().map(row).collect::<String>()
             );
-            let place = SAVE_ITEMS.place(&Sources::of(&[]), "", dir.to_owned(), Owner::Table(rows));
+            let place = SAVE_ITEMS.place(
+                &Sources::of(&[]),
+                "",
+                Some(dir.to_owned()),
+                Owner::Table(rows),
+            );
             let number = place.number;
             let written = place.write([(); 8].map(|()| Some(text.clone())));
             assert_eq!(written.failed, [""; 0]);
@@ -1113,10 +1125,10 @@ mod tests {
             let content = [Some("e mu\n".to_owned())];
             let written = if typed {
                 let stem = XMU.typed_stem("out.xmu").unwrap();
-                XMU.write_typed(&dir, &stem, &Owner::Scan(None), content)
+                XMU.write_typed(Some(&dir), &stem, &Owner::Scan(None), content)
             } else {
                 let sources = Sources::of(&[]);
-                XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))
+                XMU.place(&sources, "out", Some(dir.clone()), Owner::Scan(None))
                     .write(content)
             };
             let paths = written.whole().map(|written| written.paths);

@@ -7921,6 +7921,114 @@ mod output_files {
         assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
+    /// Files go to the folder of their kind, else to the Data folder, else to the
+    /// one the group was read from, if it is there. Without any of these none is
+    /// written, not even into the folder the program was started from.
+    #[test]
+    fn files_go_to_the_first_folder_there_is_and_to_no_other() {
+        use crate::mcp::McpRequest as Ask;
+        type Own = fn(&mut Folders) -> &mut Option<std::path::PathBuf>;
+        let kinds: [(&str, Own, ChosenRun); 3] = [
+            (
+                "Autobk",
+                |f| &mut f.autobk_dir,
+                |h, _| ask(h, |reply| Ask::RunAutobk { reply }),
+            ),
+            (
+                "Feffit",
+                |f| &mut f.feffit_dir,
+                |h, _| {
+                    let mode = Some("fit".to_owned());
+                    ask(h, |reply| Ask::RunFit { mode, reply })
+                },
+            ),
+            (
+                "batch",
+                |f| &mut f.feffit_dir,
+                |h, _| h.state_mut().write_feffit_output_files(),
+            ),
+        ];
+        let dir = folder("whichfolder", &[("cu.dat", CU_XMU), ("low.dat", CU_XMU)]);
+        let mut h = harness();
+        fitted(&mut h, &dir);
+        h.state_mut().tab = Tab::Feffit;
+        let name = "feffit_batch".to_owned();
+        ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
+        h.run();
+        h.get_by_label("Run all").click_accesskit();
+        settle(&mut h);
+        let label = format!("nofolder{}", std::process::id());
+        for (kind, own, run) in kinds {
+            for set in ["own", "Data", "source", "gone", "no path", "no file"] {
+                let at = |of: &str| Some(dir.join(kind).join(set).join(of));
+                let app = h.state_mut();
+                let folders = &mut app.session.folders;
+                *folders = Folders::default();
+                *own(folders) = at("own").filter(|_| set == "own");
+                folders.data_dir = at("Data").filter(|_| ["own", "Data"].contains(&set));
+                let from = match set {
+                    "no file" => None,
+                    "no path" => Some("".into()),
+                    _ => at("source"),
+                };
+                if let Some(from) = from
+                    .as_ref()
+                    .filter(|_| !["gone", "no path"].contains(&set))
+                {
+                    std::fs::create_dir_all(from).unwrap();
+                }
+                for (i, n) in [(0, "a"), (1, "b")] {
+                    app.session.change(i, |g| {
+                        g.label = format!("{label}{n}");
+                        g.filename = from.as_ref().map(|dir| dir.join(n));
+                    });
+                }
+                let before = files_under(&dir);
+                let said = run(&mut h, &dir);
+                let mut after = files_under(&dir);
+                after.retain(|path, _| !before.contains_key(path));
+                let to: std::collections::BTreeSet<_> =
+                    after.keys().map(|p| p.parent().unwrap()).collect();
+                let refused = !["own", "Data", "source"].contains(&set);
+                let want = at(set).filter(|_| !refused);
+                assert_eq!(to, want.iter().map(|p| &**p).collect(), "{kind}, {set}");
+                let told = "no folder to write to; set one in the Folders tab";
+                let said = format!("{said:?}");
+                assert_eq!(said.contains(told), refused, "{kind}, {set}: {said}");
+                assert_eq!(
+                    at("source").unwrap().exists(),
+                    !["gone", "no path", "no file"].contains(&set)
+                );
+            }
+        }
+        let here = std::fs::read_dir(".").unwrap();
+        let mut here = here.map(|entry| entry.unwrap().file_name());
+        assert!(!here.any(|name| name.to_string_lossy().starts_with(&label)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file may be named by where the program was started, and the Data folder
+    /// says where that is.
+    #[cfg(unix)]
+    #[test]
+    fn the_data_folder_of_a_file_named_from_here_is_a_whole_path() {
+        let dir = folder("fromhere", &[("cu.dat", CU_XMU)]);
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+        let cu = dir.join("cu.dat");
+        let named = std::path::Path::new(&up).join(cu.strip_prefix("/").unwrap());
+        let mut h = harness();
+        let paths = vec![named];
+        ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
+            paths,
+            reply,
+        })
+        .unwrap();
+        let data = h.state().session.folders.data_dir.clone().unwrap();
+        assert!(data.is_absolute(), "{data:?}");
+        assert_eq!(data.canonicalize().unwrap(), dir.canonicalize().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Naming a group's files reads the ones in its way, not those of every group
     /// in the session.
     #[cfg(target_os = "linux")]

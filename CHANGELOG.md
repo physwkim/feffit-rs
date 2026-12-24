@@ -810,6 +810,12 @@ versioned independently.
   outside the tab's field is no longer taken over: the tab keeps its
   value and the log names the line. Until now it was cut to the end of
   the field without a word (`kmax = 22` became 20).
+- Without a Feffit and a Data folder, the files of a fit went into the
+  folder the program was started from, and χ files too for a group read
+  from no file. They now go to the folder of their kind, the Data folder
+  or the one the scan was read from, and are refused with the reason
+  where there is none; a source folder that was removed is not made
+  again.
 
 ## [0.4.1] - 2026-12-17
 

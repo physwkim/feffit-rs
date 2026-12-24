@@ -2455,9 +2455,11 @@ impl XafsViewApp {
     /// Point the Folders "Data folder" at the folder a just-opened data file
     /// came from. This is where the file dialogs default and where AUTOBK/FEFFIT
     /// outputs land when no Work folder is set, so loading a file makes the
-    /// output location explicit in the Folders tab instead of silently falling
-    /// back to the launch directory. A Work folder, if set, still takes priority.
+    /// output location explicit in the Folders tab. A Work folder, if set, still
+    /// takes priority.
     fn set_data_dir_from(&mut self, path: &std::path::Path) {
+        // An MCP client may name a file by where the program was started.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         if let Some(parent) = path.parent() {
             self.session.folders.data_dir = Some(parent.to_path_buf());
         }
@@ -2874,7 +2876,7 @@ impl XafsViewApp {
     }
 
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
-    /// to its source file (without one, in a configured folder), under the
+    /// to its source file (else in the Data or the Autobk folder), under the
     /// source's name. `number`, when set, is appended to the stem zero-padded
     /// ("Output file numbering"). Returns the written file name, or a reason on
     /// failure.
@@ -2885,22 +2887,16 @@ impl XafsViewApp {
         number: Option<usize>,
     ) -> Result<String, String> {
         let g = &self.session.groups[idx];
-        let input = g
-            .filename
-            .as_deref()
-            .and_then(|p| std::path::absolute(p).ok());
-        let dir = input
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .or(self.session.folders.data_dir.as_deref())
-            .or(self.session.folders.autobk_dir.as_deref())
-            .ok_or("no output folder")?;
+        let input = g.filename.as_deref();
+        let folders = &self.session.folders;
+        let dir = source_dir(g)
+            .or(folders.data_dir.as_deref())
+            .or(folders.autobk_dir.as_deref())
+            .map(std::path::Path::to_path_buf);
         let source = input
-            .as_deref()
             .and_then(std::path::Path::file_name)
             .map(|name| name.to_string_lossy().into_owned());
         let mut stem = input
-            .as_deref()
             .and_then(feffit::xasdata::group_name_from_path)
             .unwrap_or_else(|| g.label.clone());
         if let Some(i) = number {
@@ -2908,7 +2904,7 @@ impl XafsViewApp {
         }
         let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
         let written = outputs::XMU
-            .place(sources, &stem, dir.to_path_buf(), Owner::Scan(source))
+            .place(sources, &stem, dir, Owner::Scan(source))
             .write([Some(content)])
             .whole()?;
         Ok(file_name_of(&written.paths[0]))
@@ -3208,7 +3204,7 @@ impl XafsViewApp {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
                     let owner = Owner::of_group(&self.session.groups, i);
-                    outputs::CHI.write_typed(&dir, stem, &owner, files)
+                    outputs::CHI.write_typed(dir.as_deref(), stem, &owner, files)
                 }
                 None => places.write(i, files),
             };
@@ -3234,15 +3230,11 @@ impl XafsViewApp {
         use std::hash::{Hash as _, Hasher as _};
         let current = self.session.current?;
         let mut hasher = std::hash::DefaultHasher::new();
+        let folders = &self.session.folders;
+        (&folders.autobk_dir, &folders.data_dir).hash(&mut hasher);
         let groups = &self.session.groups;
         for (i, g) in groups.iter().enumerate() {
-            (
-                groups.stamp(i).id(),
-                &g.label,
-                &g.filename,
-                chi_output_dir(&self.session.folders, g),
-            )
-                .hash(&mut hasher);
+            (groups.stamp(i).id(), &g.label, &g.filename).hash(&mut hasher);
         }
         let key = hasher.finish();
         if self.own_chi_stems.0 != key {
@@ -3314,22 +3306,9 @@ impl XafsViewApp {
     /// Where the FEFFIT files of the groups at `idxs` go, whichever button writes
     /// them.
     fn feffit_places(&self, idxs: &[usize]) -> Places<6> {
-        let dir = |_: &XasGroup| self.feffit_output_dir();
+        let folders = &self.session.folders;
+        let dir = |g: &XasGroup| output_dir(&folders.feffit_dir, folders, g);
         outputs::FEFFIT.session_places(&self.session.groups, idxs, dir)
-    }
-
-    /// The folder the FEFFIT `.dat`/`.fit` transforms are written to: the Feffit
-    /// folder, falling back to the data folder, then the working directory. The
-    /// single owner of "where FEFFIT transforms go", shared by the single-fit
-    /// writer and the batch panel's "Save χ data+fit" so both land where the
-    /// original XAFSView writes them (the Feffit sub-folder).
-    fn feffit_output_dir(&self) -> std::path::PathBuf {
-        self.session
-            .folders
-            .feffit_dir
-            .clone()
-            .or_else(|| self.session.folders.data_dir.clone())
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
     }
 
     /// Write the batch panel's FEFFIT `.dat`/`.fit` transforms (one set per
@@ -3349,17 +3328,15 @@ impl XafsViewApp {
                 }
             }
         }
-        let dir = self.feffit_output_dir();
-        self.report_written(written, "χ data+fit", &dir, Vec::new())
+        self.report_written(written, "χ data+fit", Vec::new())
     }
 
-    /// Report how many `what` files a batch save put in `dir`, why each of the
+    /// Report how many `what` files a batch save put where, why each of the
     /// others is not there, and the fitted paths they do not have.
     fn report_written(
         &mut self,
         written: Written,
         what: &str,
-        dir: &std::path::Path,
         left_out: Vec<String>,
     ) -> Result<String, String> {
         let extra = match written.failed.len() {
@@ -3372,10 +3349,16 @@ impl XafsViewApp {
                 left_out.len()
             )
         });
+        let mut dirs: Vec<_> = written.paths.iter().filter_map(|p| p.parent()).collect();
+        dirs.dedup();
+        let to = match dirs[..] {
+            [] => String::new(),
+            [dir] => format!(" to {}", dir.display()),
+            [dir, ..] => format!(" to {} and other folders", dir.display()),
+        };
         let msg = format!(
-            "Saved {} {what} file(s) to {}{extra}{}{without}.",
+            "Saved {} {what} file(s){to}{extra}{}{without}.",
             written.paths.len(),
-            dir.display(),
             beside_fits_note(written.beside.len())
         );
         let outcome = if written.failed.is_empty() {
@@ -4295,9 +4278,9 @@ impl XafsViewApp {
         let groups = &self.session.groups;
         let (rows, files, left_out) = self.feffit_batch.saved_items(groups);
         let written = outputs::SAVE_ITEMS
-            .place(&Sources::of(groups), "", dir.clone(), Owner::Table(rows))
+            .place(&Sources::of(groups), "", Some(dir), Owner::Table(rows))
             .write(files);
-        self.report_written(written, "item", &dir, left_out)
+        self.report_written(written, "item", left_out)
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
@@ -6423,16 +6406,29 @@ fn spans_overlap(a: &[f64], b: &[f64]) -> bool {
     }
 }
 
-/// The folder a group's AUTOBK files are written to: the Autobk folder, falling
-/// back to the data folder, then the group's source folder.
-fn chi_output_dir(folders: &Folders, g: &XasGroup) -> std::path::PathBuf {
-    folders
-        .autobk_dir
-        .as_deref()
+/// The folder `g` was read from, while it is there. A project may name one of
+/// another computer, which is no path here or no whole one.
+fn source_dir(g: &XasGroup) -> Option<&std::path::Path> {
+    let dir = g.filename.as_deref()?.parent()?;
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
+}
+
+/// The folder a group's AUTOBK files are written to.
+fn chi_output_dir(folders: &Folders, g: &XasGroup) -> Option<std::path::PathBuf> {
+    output_dir(&folders.autobk_dir, folders, g)
+}
+
+/// The folder the files made of the group `g` go to, of a kind whose folder is
+/// `own`: that one, else the Data folder, else the one `g` was read from.
+fn output_dir(
+    own: &Option<std::path::PathBuf>,
+    folders: &Folders,
+    g: &XasGroup,
+) -> Option<std::path::PathBuf> {
+    own.as_deref()
         .or(folders.data_dir.as_deref())
-        .or_else(|| g.filename.as_deref()?.parent())
-        .unwrap_or(std::path::Path::new("."))
-        .to_path_buf()
+        .or_else(|| source_dir(g))
+        .map(std::path::Path::to_path_buf)
 }
 
 /// What reducing `g`, which `how` names, came to.
