@@ -163,7 +163,7 @@ record! {
 }
 
 record! {
-    struct ColumnsRead: "NXparameters" { spec as "mu", unit, reference, monitors, skip: number, labels }
+    struct ColumnsRead: "NXparameters" { spec as "mu", unit as "unit_in_file", reference, monitors, skip: number, labels }
 }
 
 record! {
@@ -176,7 +176,7 @@ record! {
 }
 
 record! {
-    struct EnergyColumn: "NXparameters" { index: place, unit }
+    struct EnergyColumn: "NXparameters" { index: place, unit as "unit_in_file" }
 }
 
 record! {
