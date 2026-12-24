@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::super::project::{Project, Saved};
+use super::super::unsaved::digest;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
 use crate::project::Part as _;
 use feffit::feffdat::FeffPath;
-use feffit::project::{Group, Member, Stored as _};
+use feffit::project::{Attribute, Data, Grid, Group, Member, Stored as _, Value};
 
 /// A program a project can be opened in.
 struct Program {
@@ -647,4 +648,113 @@ fn groups_alone_are_added_to_the_session() {
         assert_eq!(fits(&program.file()), [false; 3]);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });
+}
+
+/// A question about unsaved work goes by this.
+#[test]
+fn whatever_differs_in_a_project_makes_it_another() {
+    with_room(|| {
+        let mut program = Program::full("projectdigest");
+        let mut root = program.file();
+        let path = program.bench.dir.join("full.h5");
+        feffit::project::save(&path, &root, "XAFSView", "1", None).unwrap();
+        let whole = digest(&root);
+        assert_eq!(digest(&feffit::project::open(path).unwrap().0), whole);
+        program.open(&root);
+        assert_eq!(program.bench.h.state_mut().state(), (whole, true));
+
+        let mut found = Vec::new();
+        places(&root, "", &mut found);
+        let mut wrong = Vec::new();
+        for place in &found {
+            let before = member(&mut root, place).clone();
+            // Of the group it is in alone, for there are thousands of them.
+            let parent = place.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+            let around = |root: &mut Group| match &parent {
+                Some(parent) => match member(root, parent) {
+                    Member::Group(group) => digest(group),
+                    _ => unreachable!(),
+                },
+                None => digest(root),
+            };
+            let as_it_was = around(&mut root);
+            for (what, other) in others(&before) {
+                *member(&mut root, place) = other;
+                if around(&mut root) == as_it_was {
+                    wrong.push(format!("{place}: {what}"));
+                }
+            }
+            *member(&mut root, place) = before;
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        assert_eq!(digest(&root), whole);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// `member` with one thing changed, each of those it has of its own.
+fn others(member: &Member) -> Vec<(&'static str, Member)> {
+    let mut found = Vec::new();
+    match member {
+        Member::Group(group) => {
+            let mut other = group.clone();
+            other.members.insert("other".to_owned(), 1.store().unwrap());
+            found.push(("members", other.into()));
+        }
+        Member::Data(data) => {
+            let mut other = data.clone();
+            match &mut other.value {
+                Value::Flag(flag) => *flag = !*flag,
+                Value::Whole(n) => *n += 1,
+                Value::Real(x) => *x = other_number(*x),
+                Value::Text(text) => text.push('x'),
+                Value::Wholes(numbers) => match numbers.last_mut() {
+                    Some(n) => *n += 1,
+                    None => numbers.push(1),
+                },
+                Value::Reals(numbers) => match numbers.last_mut() {
+                    Some(x) => *x = other_number(*x),
+                    None => numbers.push(1.0),
+                },
+                Value::Grid(grid) => {
+                    let mut values = grid.values().to_vec();
+                    match values.last_mut() {
+                        Some(x) => *x = other_number(*x),
+                        None => values.push(1.0),
+                    }
+                    let columns = grid.columns().max(1);
+                    *grid = Grid::new(values.len() / columns, columns, values).unwrap();
+                }
+                Value::Texts(texts) => texts.push(String::new()),
+                Value::Bytes(bytes) => bytes.push(0),
+            }
+            found.push(("value", other.into()));
+        }
+        Member::Link(_) => found.push(("link", Group::default().into())),
+    }
+    let attributes = match member {
+        Member::Group(group) => &group.attributes,
+        Member::Data(data) => &data.attributes,
+        Member::Link(_) => return found,
+    };
+    for name in attributes.keys() {
+        let mut other = member.clone();
+        let (Member::Group(Group { attributes, .. }) | Member::Data(Data { attributes, .. })) =
+            &mut other
+        else {
+            unreachable!()
+        };
+        match attributes.get_mut(name).unwrap() {
+            Attribute::Whole(n) => *n += 1,
+            Attribute::Text(text) => text.push('x'),
+            Attribute::Texts(texts) => texts.push(String::new()),
+        }
+        found.push(("an attribute", other));
+    }
+    found
+}
+
+/// The next one, for a number.
+fn other_number(x: f64) -> f64 {
+    if x.is_finite() { x.next_up() } else { 0.0 }
 }

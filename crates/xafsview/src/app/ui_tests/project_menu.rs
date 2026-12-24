@@ -10,6 +10,7 @@ use feffit::project::{Group, Member, Stored as _};
 
 use serde_json::json;
 
+use super::super::project::Saved;
 use super::super::project_file::HELD;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
@@ -30,6 +31,22 @@ impl User {
         load(&mut h, &[dir.join("cu.dat")]);
         let closed = false;
         Self { h, dir, closed }
+    }
+
+    /// What no file holds. Nothing a user does brings it about.
+    fn two_paths_of_one_number(&mut self) {
+        let feff = include_str!("../../../../feffit/tests/data/feff0001.dat");
+        put_files(&self.dir, &[("feff0001.dat", feff)]);
+        let path = FeffPath::from_path(self.dir.join("feff0001.dat")).unwrap();
+        let number = PathNumber::new(1).unwrap();
+        let of_inp = InpPath {
+            number,
+            ..InpPath::default()
+        };
+        for label in ["one", "another"] {
+            let feffit = &mut self.h.state_mut().feffit;
+            feffit.add_inp_path(label.to_owned(), path.clone(), &of_inp);
+        }
     }
 
     /// Add one more group.
@@ -204,6 +221,7 @@ fn a_project_is_saved_and_opened_from_the_menu() {
     assert_eq!(user.groups(), 2);
     user.add();
     user.open("a.h5");
+    user.answer("Don't save");
     assert_eq!(user.told(), "a.h5: opened 2 group(s).");
     assert_eq!(user.groups(), 2);
     std::fs::remove_file(user.dir.join("a.h5")).unwrap();
@@ -275,6 +293,8 @@ fn a_refused_file_leaves_the_session_as_it_was() {
     let written = std::fs::File::open(user.dir.join("written.h5")).unwrap();
     written.lock().unwrap();
     user.add();
+    user.save();
+    user.wait();
 
     for (name, why) in [
         ("gone.h5", "No such file"),
@@ -348,20 +368,8 @@ fn a_file_without_the_right_to_write_it_is_not_replaced() {
 #[test]
 fn what_could_not_be_stored_is_named() {
     let mut user = User::new("menuleft");
-    // Nothing a user does gives two paths one number.
-    let feff = include_str!("../../../../feffit/tests/data/feff0001.dat");
-    put_files(&user.dir, &[("feff0001.dat", feff)]);
-    let path = FeffPath::from_path(user.dir.join("feff0001.dat")).unwrap();
-    let number = PathNumber::new(1).unwrap();
-    let of_inp = InpPath {
-        number,
-        ..InpPath::default()
-    };
-    let app = user.h.state_mut();
-    for label in ["one", "another"] {
-        (app.feffit).add_inp_path(label.to_owned(), path.clone(), &of_inp);
-    }
-    app.status.clear();
+    user.two_paths_of_one_number();
+    user.h.state_mut().status.clear();
 
     let told = "Saved 1 group(s) to a.h5 without feffit (see the log)";
     user.save_as("a.h5");
@@ -439,8 +447,10 @@ fn a_writer_that_dies_has_not_saved() {
     );
     assert_eq!(user.files(), ["b.h5"]);
 
-    drop(User::hold());
     user.add();
+    user.save();
+    user.wait();
+    drop(User::hold());
     user.open("b.h5");
     assert_eq!(
         user.told(),
@@ -455,7 +465,6 @@ fn a_writer_that_dies_has_not_saved() {
 #[test]
 fn the_window_closes_once_every_save_is_written() {
     let mut user = User::new("menuclose");
-    assert!(!user.close());
     let word = User::hold();
     user.save_as("a.h5");
     user.save_as("b.h5");
@@ -559,6 +568,7 @@ fn a_project_is_opened_once_the_session_is_saved() {
     user.add();
     let _never_read = User::hold();
     user.open("a.h5");
+    user.answer("Don't save");
     user.h.get_by_label("Opening a.h5…");
     user.save_as("b.h5");
     assert_eq!(user.h.state().status.line(), waits);
@@ -682,7 +692,7 @@ fn the_tool_project_answers_once_the_file_is_written_or_read() {
 
     user.add();
     let word = User::hold();
-    let answer = user.call_open("a.h5");
+    let answer = user.call_open_dropping("a.h5");
     user.step();
     assert!(!answer.is_there());
     assert_eq!(user.groups(), 4);
@@ -735,7 +745,7 @@ fn the_tool_project_says_why_nothing_was_written_or_read() {
         ("cu.dat", true, "not an XAFSView project: ".to_owned()),
     ] {
         let answer = match opens {
-            true => user.call_open(name),
+            true => user.call_open_dropping(name),
             false => user.call_save(name),
         };
         user.wait();
@@ -818,8 +828,8 @@ fn every_call_of_the_tool_project_is_answered() {
     let closes = "b.h5: not opened; the window closes.";
     assert_eq!(opened.text(), Err(closes.to_owned()));
     let opened = user.call_open("b.h5");
-    let stays = "b.h5: will be opened once a.h5 is saved; the window stays open.";
-    assert_eq!(user.h.state().status.line(), stays);
+    let stays = "The window stays open; b.h5 is opened instead.";
+    assert!(user.log().contains(stays));
     word.send(()).unwrap();
     user.wait();
     assert_eq!(saved.text().unwrap(), "Saved 2 group(s) to a.h5.");
@@ -857,5 +867,333 @@ fn the_groups_of_a_project_are_added_to_those_there_are() {
     // The file of the session is the one it had.
     user.save();
     assert_eq!(user.told(), "Saved 4 group(s) to a.h5.");
+    user.gone();
+}
+
+const ASKED: &str = "Save the session first?";
+
+impl User {
+    /// The question's window, without its buttons.
+    fn question(&mut self) -> Vec<String> {
+        // It is seen, and where it stays, from its second frame on.
+        self.step();
+        let Some(heading) = self.h.query_by_label(ASKED) else {
+            return Vec::new();
+        };
+        let of_window = heading.parent().unwrap();
+        let labels = of_window.children_recursive();
+        labels
+            .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::Label)
+            .filter_map(|node| node.accesskit_node().value())
+            .collect()
+    }
+
+    fn answer(&mut self, button: &str) {
+        assert!(!self.question().is_empty(), "nothing is asked");
+        (self.h.get_all_by_label(button).last().unwrap()).click();
+        self.step();
+        self.step();
+    }
+
+    /// A file of the session that is not the session's.
+    fn copy(&self, name: &str) {
+        let Saved { root, .. } = self.h.state().put_project().unwrap();
+        feffit::project::save(self.dir.join(name), &root, "other", "1", None).unwrap();
+    }
+
+    fn line(&self) -> &str {
+        self.h.state().status.line()
+    }
+
+    fn call_open_dropping(&mut self, name: &str) -> Answer {
+        let path = self.dir.join(name);
+        self.call(json!({"action": "open", "path": path, "drop_unsaved": true}))
+    }
+}
+
+#[test]
+fn work_in_no_file_is_asked_about_before_a_project_takes_its_place() {
+    let mut user = User::new("askopen");
+    user.copy("one.h5");
+    user.open("one.h5");
+    let question = [
+        ASKED,
+        "one.h5 takes its place.",
+        "The session is in no project file. It holds:",
+        "1 group",
+    ];
+    assert_eq!(user.question(), question);
+    assert!(!user.under_way());
+
+    user.answer("Cancel");
+    assert_eq!(user.question(), Vec::<String>::new());
+    assert_eq!(user.line(), "one.h5: not opened; it was cancelled.");
+    assert!(!user.under_way());
+
+    // Whoever names no file has not answered.
+    user.add();
+    user.open("one.h5");
+    user.answer("Save");
+    assert_eq!(user.question()[3], "2 groups");
+    crate::desktop::SAVE_TO.set(Some(user.dir.join("two.h5")));
+    user.answer("Save");
+    assert_eq!(user.told(), "one.h5: opened 1 group(s).");
+    assert_eq!((user.groups(), user.groups_in("two.h5")), (1, 2));
+
+    user.add();
+    user.add();
+    user.open("two.h5");
+    let changed = "The session is not as it was saved to one.h5. It holds:";
+    assert_eq!(user.question()[2..], [changed, "3 groups"]);
+    user.answer("Don't save");
+    assert_eq!(user.told(), "two.h5: opened 2 group(s).");
+    assert_eq!((user.groups(), user.groups_in("one.h5")), (2, 1));
+
+    user.add();
+    user.open("one.h5");
+    user.answer("Save");
+    assert_eq!(user.told(), "one.h5: opened 1 group(s).");
+    assert_eq!((user.groups(), user.groups_in("two.h5")), (1, 3));
+    user.gone();
+}
+
+#[test]
+fn nothing_is_asked_where_nothing_would_be_lost() {
+    let mut user = User::new("asknothing");
+    user.copy("other.h5");
+    // Settings are no work.
+    user.h.state_mut().remove_group(0);
+    user.h.state_mut().show_all_groups = true;
+    assert!(!user.close());
+    user.open("other.h5");
+    assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    assert!(!user.close());
+    user.open("other.h5");
+    assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    user.add();
+    user.save_as("own.h5");
+    user.wait();
+    assert!(!user.close());
+    user.open("other.h5");
+    assert_eq!(user.told(), "other.h5: opened 1 group(s).");
+    user.gone();
+}
+
+#[test]
+fn work_in_no_file_is_asked_about_before_the_window_closes() {
+    let mut user = User::new("askclose");
+    assert!(user.close());
+    assert_eq!(user.question()[1], "The window closes.");
+    // The cross brings no answer.
+    assert!(user.close());
+    user.answer("Cancel");
+    assert!(user.question().is_empty() && !user.closed);
+    assert!(user.close());
+    user.h.key_press(egui::Key::Escape);
+    user.step();
+    assert!(user.question().is_empty() && !user.closed);
+
+    assert!(user.close());
+    crate::desktop::SAVE_TO.set(Some(user.dir.join("folder/a.h5")));
+    user.answer("Save");
+    let told = user.told();
+    assert!(
+        told.ends_with(&format!(
+            "no folder {}; the window stays open.",
+            user.dir.join("folder").display()
+        )),
+        "{told}"
+    );
+    assert!(user.question().is_empty() && !user.closed);
+
+    assert!(user.close());
+    crate::desktop::SAVE_TO.set(Some(user.dir.join("a.h5")));
+    let word = User::hold();
+    user.answer("Save");
+    assert!(user.question().is_empty() && !user.closed);
+    // What is done while it is written is in no file either.
+    user.add();
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question()[1], "The window closes.");
+    user.answer("Save");
+    user.wait();
+    assert!(user.closed && !user.close());
+    assert_eq!(user.groups_in("a.h5"), 2);
+    user.gone();
+}
+
+#[test]
+fn a_window_closes_without_the_work_let_go_of() {
+    let mut user = User::new("askleave");
+    user.save_as("a.h5");
+    user.wait();
+    user.add();
+    assert!(user.close());
+    let changed = "The session is not as it was saved to a.h5. It holds:";
+    assert_eq!(user.question()[2..], [changed, "2 groups"]);
+    // More has come since, from a batch or over MCP.
+    user.add();
+    user.answer("Don't save");
+    assert_eq!(user.question()[3], "3 groups");
+    assert!(!user.closed);
+    user.answer("Don't save");
+    assert!(user.closed && !user.close());
+    assert_eq!(user.groups_in("a.h5"), 1);
+    user.gone();
+}
+
+#[test]
+fn what_is_done_while_a_project_is_read_is_asked_about() {
+    let mut user = User::new("askreading");
+    user.save_as("a.h5");
+    user.wait();
+    let word = User::hold();
+    user.open("a.h5");
+    user.add();
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question()[1], "a.h5 takes its place.");
+    // Nor is what comes after "Don't save".
+    let word = User::hold();
+    user.answer("Don't save");
+    user.add();
+    word.send(()).unwrap();
+    user.wait();
+    assert_eq!(user.question()[3], "3 groups");
+    user.answer("Don't save");
+    assert_eq!(user.told(), "a.h5: opened 1 group(s).");
+    assert_eq!(user.groups(), 1);
+
+    // Of a reading that ends with the window, nothing is asked.
+    let _never_read = User::hold();
+    user.open("a.h5");
+    assert!(!user.close());
+    user.add();
+    assert!(user.close());
+    assert_eq!(user.line(), "a.h5: not opened; the window closes.");
+    assert_eq!(user.question()[1], "The window closes.");
+    assert!(!user.under_way());
+    user.gone();
+}
+
+#[test]
+fn work_let_go_of_is_asked_about_once() {
+    let mut user = User::new("asktwice");
+    user.copy("a.h5");
+    user.copy("b.h5");
+    user.add();
+    let _never_read = User::hold();
+    user.open("a.h5");
+    user.answer("Don't save");
+    user.open("b.h5");
+    assert_eq!(user.told(), "b.h5: opened 1 group(s).");
+
+    user.add();
+    let _never_read = User::hold();
+    user.open("a.h5");
+    user.answer("Don't save");
+    assert!(user.under_way() && !user.close());
+    user.gone();
+}
+
+#[test]
+fn a_part_no_file_holds_is_asked_about() {
+    let mut user = User::new("askleft");
+    user.two_paths_of_one_number();
+    user.save_as("a.h5");
+    user.wait();
+    user.copy("b.h5");
+    user.open("b.h5");
+    assert_eq!(user.question()[3..], ["1 group", "2 FEFF paths"]);
+    user.answer("Save");
+    let told = "Saved 1 group(s) to a.h5 without feffit (see the log); b.h5 is not opened.";
+    assert_eq!(user.told(), told);
+    assert!(user.close());
+    user.answer("Don't save");
+    assert!(user.closed);
+    user.gone();
+}
+
+#[test]
+fn the_tool_project_drops_work_in_no_file_only_when_told_to() {
+    let mut user = User::new("askmcp");
+    user.h.state_mut().show_all_groups = false;
+    user.copy("a.h5");
+    let refused = "a.h5: not opened: the session has unsaved work: 1 group. \
+                   Save it first, or set drop_unsaved to lose it.";
+    let answer = user.call_open("a.h5").text();
+    assert_eq!(answer, Err(refused.to_owned()));
+    assert_eq!(user.line(), refused);
+    assert!(user.question().is_empty() && !user.under_way());
+
+    let answer = user.call_open_dropping("a.h5");
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "a.h5: opened 1 group(s).");
+    let answer = user.call_open("a.h5");
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "a.h5: opened 1 group(s).");
+
+    for (dropping, since) in [(false, ""), (true, ", changed since it was to be dropped")] {
+        let word = User::hold();
+        let answer = match dropping {
+            true => user.call_open_dropping("a.h5"),
+            false => user.call_open("a.h5"),
+        };
+        user.add();
+        word.send(()).unwrap();
+        user.wait();
+        let refused = answer.text().unwrap_err();
+        let work = format!(
+            "the session has unsaved work{since}: {} groups. ",
+            user.groups()
+        );
+        assert!(refused.contains(&work), "{refused}");
+        user.save();
+        user.wait();
+    }
+
+    // Refused, it leaves what the user opens alone.
+    user.add();
+    let word = User::hold();
+    user.open("a.h5");
+    user.answer("Don't save");
+    assert!(user.call_open("b.h5").text().is_err());
+    word.send(()).unwrap();
+    assert_eq!(user.told(), "a.h5: opened 3 group(s).");
+    user.gone();
+}
+
+#[test]
+fn a_question_gives_way_to_what_answers_it() {
+    let mut user = User::new("askgone");
+    user.h.state_mut().show_all_groups = false;
+    user.copy("a.h5");
+    user.add();
+    user.open("a.h5");
+    assert_eq!(user.question()[3], "2 groups");
+    let answer = user.call_save("b.h5");
+    user.wait();
+    assert_eq!(answer.text().unwrap(), "Saved 2 group(s) to b.h5.");
+    assert!(user.question().is_empty());
+    assert_eq!(user.line(), "a.h5: opened 1 group(s).");
+
+    user.add();
+    user.open("a.h5");
+    let answer = user.call_open_dropping("b.h5");
+    let instead = "a.h5: not opened; b.h5 is opened instead.";
+    assert_eq!(user.line(), instead);
+    user.wait();
+    assert!(user.question().is_empty());
+    assert_eq!(answer.text().unwrap(), "b.h5: opened 2 group(s).");
+
+    user.add();
+    assert!(user.close());
+    let answer = user.call_open_dropping("a.h5");
+    let stays = "The window stays open; a.h5 is opened instead.";
+    assert_eq!(user.line(), stays);
+    user.wait();
+    assert!(user.question().is_empty() && !user.closed);
+    assert_eq!(answer.text().unwrap(), "a.h5: opened 1 group(s).");
     user.gone();
 }

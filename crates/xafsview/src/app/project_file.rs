@@ -9,6 +9,7 @@ use eframe::egui;
 use feffit::project::{Group, ProjectError};
 
 use super::project::{Project, Saved};
+use super::unsaved::{Answer, Unsaved, digest};
 use super::{JOB_BUSY, McpCall, XafsViewApp, file_name_of};
 use crate::desktop::FileDialog;
 use crate::group_tools::{note_counts, note_line};
@@ -21,7 +22,26 @@ use crate::status_log::LogEntry;
 #[derive(Default)]
 pub(super) struct ProjectFile {
     at: Option<PathBuf>,
+    /// The [`digest`] of what that file has.
+    kept: Option<u64>,
     doing: Doing,
+    /// What is to be done once every save is.
+    next: Option<Next>,
+}
+
+struct Next {
+    then: Then,
+    /// The work the user is asked about before it is done.
+    question: Option<Unsaved>,
+}
+
+impl From<Then> for Next {
+    fn from(then: Then) -> Next {
+        Next {
+            then,
+            question: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -31,21 +51,26 @@ enum Doing {
     /// On the app's job slot, which it has to itself.
     Reading(Opening),
     Saving(Saving),
+    /// The window, with nothing left to ask.
+    Closing,
 }
 
 struct Opening {
     path: PathBuf,
     /// Those who asked for it over MCP, not answered yet.
     calls: Vec<McpCall>,
+    /// Whether the user did, who can be asked about unsaved work.
+    by_user: bool,
+    /// The [`digest`] of the session that need not be saved before.
+    let_go: Option<u64>,
 }
 
 struct Saving {
     writing: Save,
-    written: Receiver<Result<Option<String>, String>>,
+    /// The note on the file, and the [`digest`] of what it has.
+    written: Receiver<Result<(Option<String>, u64), String>>,
     /// The session as it was when each was asked for, none twice to one file.
     waiting: Vec<(Save, Group)>,
-    /// What waits for the last of them, and is dropped when one fails.
-    then: Option<Then>,
 }
 
 struct Save {
@@ -58,20 +83,23 @@ struct Save {
 
 enum Then {
     Open(Opening),
-    Close,
+    Close {
+        /// As of an [`Opening`].
+        let_go: Option<u64>,
+    },
 }
 
 impl Then {
     fn not_done(&self) -> String {
         match self {
             Then::Open(opening) => format!("; {} is not opened", file_name_of(&opening.path)),
-            Then::Close => "; the window stays open".to_owned(),
+            Then::Close { .. } => "; the window stays open".to_owned(),
         }
     }
 }
 
 impl Saving {
-    fn start(writing: Save, root: Group, waiting: Vec<(Save, Group)>, then: Option<Then>) -> Self {
+    fn start(writing: Save, root: Group, waiting: Vec<(Save, Group)>) -> Self {
         let (tx, written) = channel();
         let path = writing.path.clone();
         #[cfg(test)]
@@ -84,13 +112,12 @@ impl Saving {
                 let saved = feffit::project::save(path, &root, "XAFSView", version, None);
                 saved.map(|(_, note)| note).map_err(|e| e.to_string())
             });
-            let _ = tx.send(saved);
+            let _ = tx.send(saved.map(|note| (note, digest(&root))));
         });
         Self {
             writing,
             written,
             waiting,
-            then,
         }
     }
 
@@ -118,6 +145,10 @@ impl ProjectFile {
         }
     }
 
+    pub(super) fn kept(&self) -> Option<u64> {
+        self.kept
+    }
+
     pub(super) fn reading(&self) -> bool {
         matches!(self.doing, Doing::Reading(_))
     }
@@ -126,8 +157,13 @@ impl ProjectFile {
 impl XafsViewApp {
     pub(super) fn open_project_dialog(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.project_dialog().pick_file() {
-            let calls = Vec::new();
-            self.open_project_at(Opening { path, calls }, ctx);
+            let opening = Opening {
+                path,
+                calls: Vec::new(),
+                by_user: true,
+                let_go: None,
+            };
+            self.open_project_at(opening, ctx);
         }
     }
 
@@ -205,8 +241,14 @@ impl XafsViewApp {
         let path = args.path.map(|path| path.to_path_buf());
         let refused = match (args.action.as_str(), path) {
             ("open", Some(path)) => {
-                let calls = vec![call];
-                return self.open_project_at(Opening { path, calls }, ctx);
+                let dropped = args.drop_unsaved == Some(true);
+                let opening = Opening {
+                    path,
+                    calls: vec![call],
+                    by_user: false,
+                    let_go: dropped.then(|| self.state().0),
+                };
+                return self.open_project_at(opening, ctx);
             }
             ("open", None) => "path: the file to open is needed".to_owned(),
             ("save", path) => {
@@ -254,12 +296,13 @@ impl XafsViewApp {
             calls,
         };
         let saving = match std::mem::take(&mut self.project_file.doing) {
-            Doing::Nothing => Saving::start(save, root, Vec::new(), None),
+            Doing::Nothing | Doing::Closing => Saving::start(save, root, Vec::new()),
             Doing::Reading(opening) => {
                 self.jobs = Default::default();
                 let next = file_name_of(&opening.path);
                 (self.status).info(format!("{next}: will be opened once {file} is saved."));
-                Saving::start(save, root, Vec::new(), Some(Then::Open(opening)))
+                self.project_file.next = Some(Then::Open(opening).into());
+                Saving::start(save, root, Vec::new())
             }
             Doing::Saving(mut saving) => {
                 let mut waiting = saving.waiting.iter();
@@ -276,42 +319,164 @@ impl XafsViewApp {
         self.project_file.doing = Doing::Saving(saving);
     }
 
-    /// Open a project in place of the session, once every save is done. What was
-    /// to be done before gives way to it.
+    /// Open a project in place of the session, once every save is done and the
+    /// session holds nothing its user would miss. What was to be done before
+    /// gives way to it.
     fn open_project_at(&mut self, mut opening: Opening, ctx: &egui::Context) {
         let file = file_name_of(&opening.path);
         if self.jobs.busy() && !self.project_file.reading() {
-            let refused = format!("{file}: not opened: {JOB_BUSY}");
-            return self.tell_outcome(opening.calls, Err(refused), Vec::new());
+            return self.refuse_opening(opening, JOB_BUSY);
         }
-        let (before, saving) = match std::mem::take(&mut self.project_file.doing) {
-            Doing::Nothing => (None, None),
-            Doing::Reading(before) => {
-                self.jobs = Default::default();
-                (Some(Then::Open(before)), None)
+        let waits = self.project_file.saving().is_some();
+        if !waits && !opening.by_user {
+            // Refused, it leaves what is under way alone.
+            if let Some(unsaved) = self.unsaved(opening.let_go) {
+                return self.ask_first(Then::Open(opening), unsaved, ctx);
             }
-            Doing::Saving(mut saving) => (saving.then.take(), Some(saving)),
-        };
-        let mut stays = "";
-        match before {
-            Some(Then::Open(before)) if before.path == opening.path => {
-                opening.calls.extend(before.calls);
-            }
+        }
+        let next = self.project_file.next.take().map(|next| next.then);
+        match next.or_else(|| self.stop_reading().map(Then::Open)) {
             Some(Then::Open(before)) => {
-                self.drop_opening(before, &format!("{file} is opened instead"));
+                if opening.by_user && before.by_user {
+                    opening.let_go = before.let_go;
+                }
+                if before.path == opening.path {
+                    opening.by_user |= before.by_user;
+                    opening.calls.extend(before.calls);
+                } else {
+                    self.drop_opening(before, &format!("{file} is opened instead"));
+                }
             }
-            Some(Then::Close) => stays = "; the window stays open",
+            Some(Then::Close { .. }) => {
+                let instead = format!("The window stays open; {file} is opened instead.");
+                self.status.info(instead);
+            }
             None => {}
         }
-        if let Some(mut saving) = saving {
+        if let Doing::Saving(saving) = &self.project_file.doing {
             let last = file_name_of(saving.last());
-            let waits = format!("{file}: will be opened once {last} is saved{stays}.");
+            let waits = format!("{file}: will be opened once {last} is saved.");
             self.status.info(waits);
-            saving.then = Some(Then::Open(opening));
-            self.project_file.doing = Doing::Saving(saving);
+            self.project_file.next = Some(Then::Open(opening).into());
+        } else if opening.by_user {
+            self.go_on(Then::Open(opening), ctx);
+        } else {
+            self.read_project(opening, ctx);
+        }
+    }
+
+    /// Stop reading, for something else is to be done first.
+    fn stop_reading(&mut self) -> Option<Opening> {
+        match std::mem::take(&mut self.project_file.doing) {
+            Doing::Reading(opening) => {
+                self.jobs = Default::default();
+                Some(opening)
+            }
+            other => {
+                self.project_file.doing = other;
+                None
+            }
+        }
+    }
+
+    /// Do what no save is in the way of any more, unless the session holds work
+    /// its user would miss.
+    fn go_on(&mut self, then: Then, ctx: &egui::Context) {
+        let let_go = match &then {
+            Then::Open(opening) => opening.let_go,
+            Then::Close { let_go } => *let_go,
+        };
+        if let Some(unsaved) = self.unsaved(let_go) {
+            return self.ask_first(then, unsaved, ctx);
+        }
+        match then {
+            Then::Open(opening) => self.read_project(opening, ctx),
+            Then::Close { .. } => self.close_window(ctx),
+        }
+    }
+
+    fn close_window(&mut self, ctx: &egui::Context) {
+        self.project_file.doing = Doing::Closing;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Ask the user what is to become of the work that is `unsaved` before `then`
+    /// is done, or refuse it where it is not the user who wants it.
+    fn ask_first(&mut self, then: Then, unsaved: Unsaved, ctx: &egui::Context) {
+        match then {
+            Then::Open(opening) if !opening.by_user => {
+                let since = match opening.let_go {
+                    Some(_) => ", changed since it was to be dropped",
+                    None => "",
+                };
+                let work = unsaved.work.join(", ");
+                let why = format!(
+                    "the session has unsaved work{since}: {work}. Save it first, or set \
+                     drop_unsaved to lose it."
+                );
+                self.refuse_opening(opening, &why);
+            }
+            then => {
+                for command in [
+                    egui::ViewportCommand::Minimized(false),
+                    egui::ViewportCommand::Focus,
+                ] {
+                    ctx.send_viewport_cmd(command);
+                }
+                self.project_file.next = Some(Next {
+                    then,
+                    question: Some(unsaved),
+                });
+            }
+        }
+    }
+
+    /// The question about unsaved work, where there is one, and what its answer
+    /// brings.
+    pub(super) fn unsaved_question(&mut self, ctx: &egui::Context) {
+        if self.project_file.saving().is_some() {
             return;
         }
+        let Some(Next {
+            then,
+            question: Some(unsaved),
+        }) = &self.project_file.next
+        else {
+            return;
+        };
+        let what_comes = match then {
+            Then::Open(opening) => {
+                format!("{} takes its place.", file_name_of(&opening.path))
+            }
+            Then::Close { .. } => "The window closes.".to_owned(),
+        };
+        let file = self.project_file.target().map(file_name_of);
+        let let_go = Some(unsaved.digest);
+        match unsaved.ask(ctx, &what_comes, file.as_deref()) {
+            None => {}
+            // What comes waits for the save, or for another answer where the
+            // user chose no file.
+            Some(Answer::Save) => self.save_project(),
+            Some(answer) => match (self.project_file.next.take().map(|next| next.then), answer) {
+                (Some(Then::Open(opening)), Answer::Cancel) => {
+                    self.drop_opening(opening, "it was cancelled");
+                }
+                (Some(Then::Open(opening)), _) => {
+                    self.go_on(Then::Open(Opening { let_go, ..opening }), ctx);
+                }
+                (Some(Then::Close { .. }), Answer::DoNotSave) => {
+                    self.go_on(Then::Close { let_go }, ctx);
+                }
+                _ => {}
+            },
+        }
+    }
 
+    fn read_project(&mut self, opening: Opening, ctx: &egui::Context) {
+        if self.jobs.busy() {
+            return self.refuse_opening(opening, JOB_BUSY);
+        }
+        let file = file_name_of(&opening.path);
         let from = opening.path.clone();
         let ctx = ctx.clone();
         #[cfg(test)]
@@ -319,14 +484,22 @@ impl XafsViewApp {
         self.jobs.start(&format!("Opening {file}"), 0, move |_| {
             #[cfg(test)]
             wait(held);
-            let read = feffit::project::open(from).and_then(|(root, _)| Project::take(root));
+            let read = feffit::project::open(from).and_then(|(root, _)| {
+                let kept = digest(&root);
+                Ok((Project::take(root)?, kept))
+            });
             let read = read.map_err(|e| e.to_string());
             Box::new(move |app: &mut Self| app.end_opening(read, &ctx))
         });
         self.project_file.doing = Doing::Reading(opening);
     }
 
-    /// Tell why nothing comes of `opening`.
+    fn refuse_opening(&mut self, opening: Opening, why: &str) {
+        let refused = format!("{}: not opened: {why}", file_name_of(&opening.path));
+        self.tell_outcome(opening.calls, Err(refused), Vec::new());
+    }
+
+    /// Tell that something else came before `opening`.
     fn drop_opening(&mut self, opening: Opening, why: &str) {
         let told = format!("{}: not opened; {why}.", file_name_of(&opening.path));
         self.status.info(told.clone());
@@ -336,23 +509,29 @@ impl XafsViewApp {
     }
 
     /// Put what was read in place of the session, or say why there is nothing.
-    pub(super) fn end_opening(&mut self, read: Result<Project, String>, ctx: &egui::Context) {
-        let doing = std::mem::take(&mut self.project_file.doing);
-        let Doing::Reading(Opening { path, calls }) = doing else {
+    pub(super) fn end_opening(
+        &mut self,
+        read: Result<(Project, u64), String>,
+        ctx: &egui::Context,
+    ) {
+        let Some(opening) = self.stop_reading() else {
             return;
         };
-        let file = file_name_of(&path);
-        let project = match read {
-            Ok(project) => project,
-            Err(e) => {
-                let refused = format!("{file}: not opened: {e}.");
-                return self.tell_outcome(calls, Err(refused), Vec::new());
-            }
+        let (project, kept) = match read {
+            Ok(read) => read,
+            Err(e) => return self.refuse_opening(opening, &format!("{e}.")),
         };
+        // The user went on working while it was read.
+        if let Some(unsaved) = self.unsaved(opening.let_go) {
+            return self.ask_first(Then::Open(opening), unsaved, ctx);
+        }
         let gpu = self.gpu.clone();
         self.open_project(project, &gpu, ctx);
+        let Opening { path, calls, .. } = opening;
+        let groups = 0..self.session.groups.len();
+        let (opened, notes) = self.told_of(&file_name_of(&path), "opened", groups);
         self.project_file.at = Some(path);
-        let (opened, notes) = self.told_of(&file, "opened", 0..self.session.groups.len());
+        self.project_file.kept = Some(kept);
         self.tell_outcome(calls, Ok(opened), notes);
     }
 
@@ -364,27 +543,56 @@ impl XafsViewApp {
         };
         match saving.written.try_recv() {
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-            written => match self.end_save(written.ok()) {
-                Some(Then::Open(opening)) => self.open_project_at(opening, ctx),
-                Some(Then::Close) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                None => {}
-            },
+            written => {
+                self.end_save(written.ok());
+                if self.project_file.saving().is_none()
+                    && let Some(next) = self.project_file.next.take()
+                {
+                    self.go_on(next.then, ctx);
+                }
+            }
         }
     }
 
-    /// Keep a window that is to close open until every save is done.
-    pub(super) fn close_after_saves(&mut self, ctx: &egui::Context) {
-        let Doing::Saving(saving) = &mut self.project_file.doing else {
-            return;
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        let last = file_name_of(saving.last());
-        match saving.then.replace(Then::Close) {
-            Some(Then::Close) => return,
-            Some(Then::Open(opening)) => self.drop_opening(opening, "the window closes"),
-            None => {}
+    /// Keep a window that is to close open until every save is done, and the
+    /// user has said what is to become of the work that is in no file.
+    pub(super) fn before_closing(&mut self, ctx: &egui::Context) {
+        let closing = Then::Close { let_go: None };
+        let project_file = &mut self.project_file;
+        match &project_file.doing {
+            Doing::Closing => return,
+            Doing::Saving(saving) => {
+                let last = file_name_of(saving.last());
+                match project_file.next.replace(closing.into()) {
+                    Some(Next {
+                        then: Then::Close { .. },
+                        ..
+                    }) => {}
+                    before => {
+                        if let Some(Then::Open(opening)) = before.map(|next| next.then) {
+                            self.drop_opening(opening, "the window closes");
+                        }
+                        (self.status).info(format!("The window closes once {last} is saved."));
+                    }
+                }
+            }
+            Doing::Nothing | Doing::Reading(_) => {
+                let (let_go, asked) = match (&project_file.doing, &project_file.next) {
+                    (Doing::Reading(opening), _) => (opening.let_go, false),
+                    (_, next) => (None, next.is_some()),
+                };
+                if !asked {
+                    let Some(unsaved) = self.unsaved(let_go) else {
+                        return;
+                    };
+                    if let Some(opening) = self.stop_reading() {
+                        self.drop_opening(opening, "the window closes");
+                    }
+                    self.ask_first(closing, unsaved, ctx);
+                }
+            }
         }
-        (self.status).info(format!("The window closes once {last} is saved."));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     }
 
     /// Wait for every save, for a program that ends without its window being
@@ -398,15 +606,14 @@ impl XafsViewApp {
     }
 
     /// End the save being written, whose writer died where there is no `written`,
-    /// and start the next. Returns what to do now that all are done.
-    fn end_save(&mut self, written: Option<Result<Option<String>, String>>) -> Option<Then> {
+    /// and start the next. What was to come after it does not, had it failed.
+    fn end_save(&mut self, written: Option<Result<(Option<String>, u64), String>>) {
         let Doing::Saving(saving) = std::mem::take(&mut self.project_file.doing) else {
-            return None;
+            return;
         };
         let Saving {
             writing,
             mut waiting,
-            then,
             ..
         } = saving;
         let Save {
@@ -417,8 +624,9 @@ impl XafsViewApp {
         } = writing;
         let file = file_name_of(&path);
         let outcome = match written {
-            Some(Ok(note)) => {
+            Some(Ok((note, kept))) => {
                 self.project_file.at = Some(path);
+                self.project_file.kept = Some(kept);
                 let note = note.map_or_else(String::new, |note| format!("; {note}"));
                 let saved = format!("Saved {groups} group(s) to {file}");
                 if left_out.is_empty() {
@@ -438,24 +646,23 @@ impl XafsViewApp {
             let name = name.replace('_', " ");
             LogEntry::error(format!("{file}: {name} is not in it: {e}"))
         });
-        let (outcome, then) = match outcome {
-            Ok(saved) => (Ok(format!("{saved}.")), then),
+        let outcome = match outcome {
+            Ok(saved) => Ok(format!("{saved}.")),
             Err(e) => {
+                let then = self.project_file.next.take().map(|next| next.then);
                 let not_done = then.as_ref().map_or_else(String::new, Then::not_done);
                 if let Some(Then::Open(opening)) = then {
                     calls.extend(opening.calls);
                 }
-                (Err(format!("{e}{not_done}.")), None)
+                Err(format!("{e}{not_done}."))
             }
         };
         self.tell_outcome(calls, outcome, left_out.collect());
 
-        if waiting.is_empty() {
-            return then;
+        if !waiting.is_empty() {
+            let (save, root) = waiting.remove(0);
+            self.project_file.doing = Doing::Saving(Saving::start(save, root, waiting));
         }
-        let (save, root) = waiting.remove(0);
-        self.project_file.doing = Doing::Saving(Saving::start(save, root, waiting, then));
-        None
     }
 }
 

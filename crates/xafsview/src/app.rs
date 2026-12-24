@@ -6,6 +6,7 @@ mod graph;
 mod parts;
 mod project;
 mod project_file;
+mod unsaved;
 
 use std::collections::HashMap;
 
@@ -5974,7 +5975,7 @@ impl eframe::App for XafsViewApp {
         self.poll_saves(ctx);
         self.poll_left_runs(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.close_after_saves(ctx);
+            self.before_closing(ctx);
         }
     }
 
@@ -6142,6 +6143,7 @@ impl eframe::App for XafsViewApp {
 
         // The About window (Help menu).
         self.about_window(ui.ctx());
+        self.unsaved_question(ui.ctx());
 
         // The Edit-μ(E) window floats above the panels and is driven from the
         // Autobk tab button / Tools menu. Seed its energy widgets for the

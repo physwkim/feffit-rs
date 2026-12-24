@@ -142,6 +142,21 @@ impl XafsViewApp {
 
     /// What there is beside `saved` of the groups, for whoever saves those alone.
     pub(super) fn work_beside(&self, saved: usize) -> Vec<String> {
+        let others = self.session.groups.len() - saved;
+        let others =
+            (others > 0).then(|| format!("{} not checked", Made::Many(others, "other group")));
+        others.into_iter().chain(self.work_of_parts()).collect()
+    }
+
+    /// All the work there is.
+    pub(super) fn work(&self) -> Vec<String> {
+        let groups = Made::Many(self.session.groups.len(), "group");
+        let groups = (!groups.is_none()).then(|| groups.to_string());
+        groups.into_iter().chain(self.work_of_parts()).collect()
+    }
+
+    /// The work that is not the groups themselves.
+    fn work_of_parts(&self) -> Vec<String> {
         let Parts {
             session,
             feffit: (feffit, tab_run, _),
@@ -159,11 +174,6 @@ impl XafsViewApp {
             plot_data,
         } = self.parts();
         let groups = &session.groups;
-        let mut found = Vec::new();
-        let others = groups.len() - saved;
-        if others > 0 {
-            found.push(format!("{} not checked", Made::Many(others, "other group")));
-        }
         let parts: [&dyn Work; 13] = [
             feffit,
             tab_run,
@@ -190,8 +200,7 @@ impl XafsViewApp {
             all.push(Made::One("the feff.inp text"));
         }
         let all = all.iter().filter(|made| !made.is_none());
-        found.extend(all.map(Made::to_string));
-        found
+        all.map(Made::to_string).collect()
     }
 }
 

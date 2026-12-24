@@ -24865,7 +24865,7 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
             ),
         ]),
         "project" => Items(vec![(
-            json!({"action": "open", "path": at("notes.h5")}),
+            json!({"action": "open", "path": at("notes.h5"), "drop_unsaved": true}),
             vec!["cu_000: E0 1"],
         )]),
         "feffit_file" => Items(vec![(
