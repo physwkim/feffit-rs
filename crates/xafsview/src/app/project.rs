@@ -25,7 +25,6 @@ use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::WaveletWindow;
 
 const FEFFIT_TAB: &str = "feffit";
-const FEFF_INPUT: &str = "feff_input";
 
 /// The Feffit tab, which a file has whole or not at all.
 struct FeffitTab {
@@ -36,6 +35,16 @@ struct FeffitTab {
 
 record! {
     struct FeffitTab: "NXcollection" { fit, of_groups as "fits_of_groups", show_all as "show_all_fits" }
+}
+
+/// The Feff tab, with the input it runs.
+struct FeffWhole {
+    input: String,
+    tab: <FeffTab as Part>::Saved,
+}
+
+record! {
+    struct FeffWhole: "NXcollection" { input, tab: flat }
 }
 
 /// A session for a project file.
@@ -71,8 +80,7 @@ pub(super) struct Project {
     watcher: Option<<WatcherWindow as Part>::Saved>,
     plot_data: Option<<PlotDataWindow as Part>::Saved>,
     atoms_tab: Option<<AtomsTab as Part>::Saved>,
-    feff_tab: Option<<FeffTab as Part>::Saved>,
-    feff_inp: Option<String>,
+    feff: Option<FeffWhole>,
     /// The names of the parts that could not.
     without: Vec<String>,
 }
@@ -107,8 +115,7 @@ impl Project {
             watcher: part::<WatcherWindow>(left, root)?,
             plot_data: part::<PlotDataWindow>(left, root)?,
             atoms_tab: part::<AtomsTab>(left, root)?,
-            feff_tab: part::<FeffTab>(left, root)?,
-            feff_inp: take_unless(left, root, FEFF_INPUT)?,
+            feff: take_unless(left, root, FeffTab::PLACE)?,
             without,
         };
         if let Some(name) = left.first() {
@@ -166,8 +173,11 @@ impl XafsViewApp {
         saved.part(watcher);
         saved.part(plot_data);
         saved.part(atoms_tab);
-        saved.part(feff_tab);
-        saved.put(FEFF_INPUT, feff_inp);
+        let feff = FeffWhole {
+            input: feff_inp.clone(),
+            tab: feff_tab.saved(),
+        };
+        saved.put(FeffTab::PLACE, &feff);
         session.put(&mut saved.root)?;
         if !saved.left_out.is_empty() {
             let names = saved.left_out.iter().map(|(name, _)| name.to_string());
@@ -226,8 +236,7 @@ impl XafsViewApp {
             watcher,
             plot_data,
             atoms_tab,
-            feff_tab,
-            feff_inp,
+            feff,
             without,
         } = project;
         for name in without {
@@ -263,8 +272,12 @@ impl XafsViewApp {
         }
         // The old one removes the folder of its last run, had that failed.
         self.feff_tab = old.feff_tab;
-        (self.feff_tab).restore(feff_tab.unwrap_or_else(|| FeffTab::default().saved()));
-        self.feff_inp = feff_inp.unwrap_or_default();
+        let feff = feff.unwrap_or_else(|| FeffWhole {
+            input: String::new(),
+            tab: FeffTab::default().saved(),
+        });
+        self.feff_tab.restore(feff.tab);
+        self.feff_inp = feff.input;
         self.drop_fit_of_no_group();
 
         if self.open_data.open {

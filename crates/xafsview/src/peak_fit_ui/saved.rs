@@ -30,8 +30,8 @@ record! {
         region,
         lineshapes,
         added: number,
-        step,
-        peak,
+        step as "step_shape",
+        peak as "peak_shape",
         components as "show_components",
         residual as "show_residual",
         fit,
@@ -43,7 +43,7 @@ record! {
 
 record! {
     struct Region: "NXparameters" {
-        space,
+        space as "normalized_as",
         emin in "eV" [relative_to = "e0"],
         emax in "eV" [relative_to = "e0"],
     }
@@ -55,7 +55,7 @@ record! {
 
 record! {
     struct Shown: "NXprocess" {
-        group, before, skipped, region, fitted, fit, e0 in "eV",
+        group as "target", before, skipped as "left_out", region, fitted, fit, e0 in "eV",
     }
     "spectrum": "NXdata" { energy in "eV", mu }
     with a_spectrum_at_its_energies
@@ -66,7 +66,7 @@ record! {
 }
 
 record! {
-    struct Sequence: "NXprocess" { region, rows, left_out, e0_notes }
+    struct Sequence: "NXprocess" { region, rows as "fits", left_out, e0_notes }
     with the_same_lineshapes_for_each_group
 }
 
@@ -75,7 +75,7 @@ record! {
 }
 
 record! {
-    enum Fitted: "NXparameters" { "target" = Target(spectrum), "checked groups" = Checked }
+    enum Fitted: "NXparameters" { "target" = Target(target), "checked_groups" = Checked }
 }
 
 impl Stored for Remarks {
@@ -101,7 +101,7 @@ fn a_step_and_a_peak_to_add(saved: &PeakFitSaved, _: &mut Group) -> Result<(), P
     for (name, shape, step) in [("step", saved.step, true), ("peak", saved.peak, false)] {
         if shape.is_step() != step {
             let problem = format!("is {}, which is no {name}", shape.label());
-            return Err(ProjectError::at(format!("/{name}"), problem));
+            return Err(ProjectError::at(format!("/{name}_shape"), problem));
         }
     }
     Ok(())
@@ -131,7 +131,7 @@ fn the_same_lineshapes_for_each_group(
         if !same {
             let problem = format!("has other lineshapes than {}", PlaceInList(first).member());
             return Err(ProjectError::at(
-                format!("/rows/{}", PlaceInList(i).member()),
+                format!("/fits/{}", PlaceInList(i).member()),
                 problem,
             ));
         }
@@ -339,7 +339,7 @@ mod tests {
             window.fit_sequence(&session.groups, &[0, 3]);
         });
         let wanted = [
-            "in_turn/rows",
+            "in_turn/fits",
             "lineshapes",
             "remarks/result/warnings/value",
             "remarks/settings/lineshapes",
@@ -347,8 +347,12 @@ mod tests {
         assert_eq!(taken, wanted.map(|list| format!("{list}: one fewer")));
 
         for (name, shape, problem) in [
-            ("step", Shape::Gaussian, "is Gaussian, which is no step"),
-            ("peak", Shape::Atan, "is Arctan, which is no peak"),
+            (
+                "step_shape",
+                Shape::Gaussian,
+                "is Gaussian, which is no step",
+            ),
+            ("peak_shape", Shape::Atan, "is Arctan, which is no peak"),
         ] {
             let e = refused(&h.state().window, |part| {
                 part.members.insert(name.to_owned(), shape.store().unwrap());

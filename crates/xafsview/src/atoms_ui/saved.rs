@@ -45,7 +45,7 @@ record! {
         edge,
         space_group,
         cluster_size in "angstrom",
-        absorber: place,
+        absorber: place as "absorber_site",
     } "sites": "NXcollection" {
         element,
         x [fraction_of = "a"],
@@ -78,7 +78,7 @@ fn a_cell_the_fields_take(cell: &AtomsSaved, group: &mut Group) -> Result<(), Pr
     // Without a site the tab has it at the first, which is still to be added.
     if cell.absorber >= sites.max(1) {
         let problem = format!("is {}, of {sites} sites", PlaceInList(cell.absorber));
-        return Err(ProjectError::at("/absorber", problem));
+        return Err(ProjectError::at("/absorber_site", problem));
     }
     Ok(())
 }
@@ -182,6 +182,7 @@ record! {
     struct RunSummary: "NXcollection" { workdir as "folder", dat_names as "files" }
 }
 
+#[derive(Clone)]
 pub struct FeffSaved {
     backend: BackendSel,
     last: Option<RunSummary>,
@@ -307,7 +308,7 @@ mod tests {
         for (name, value, problem) in [
             ("alpha", 180.0.store(), "is 180, outside 1 to 179"),
             ("space_group", 231.store(), "is 231, outside 1 to 230"),
-            ("absorber", 3.store(), "is 3, of 2 sites"),
+            ("absorber_site", 3.store(), "is 3, of 2 sites"),
         ] {
             assert_eq!(
                 set(name, value),

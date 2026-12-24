@@ -4,6 +4,7 @@
 use std::fmt::Display;
 
 use feffit::project::{Group, Member, ProjectError, Stored, put, take};
+use feffit::xasdata::process::peakfit::PeakSpace;
 
 use crate::limit::Limit;
 use crate::work::Work;
@@ -65,6 +66,25 @@ pub fn take_value<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectE
         None => take(&mut Group::default(), name),
     };
     taken.map_err(|e| e.inside(PROJECT))
+}
+
+/// Of a setting that takes the flattened spectra where it is on, the form it
+/// takes, which the file has as a word.
+pub struct Normalized(pub bool);
+
+impl Stored for Normalized {
+    fn store(&self) -> Result<Member, ProjectError> {
+        let form = if self.0 {
+            PeakSpace::Flat
+        } else {
+            PeakSpace::Norm
+        };
+        form.store()
+    }
+
+    fn read(member: &Member) -> Result<Self, ProjectError> {
+        Ok(Normalized(PeakSpace::read(member)? == PeakSpace::Flat))
+    }
 }
 
 /// The group of the parts.

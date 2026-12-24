@@ -11,7 +11,7 @@ record! {
         kweight,
         rmin in "angstrom",
         rmax in "angstrom",
-        nr: number,
+        nr: number as "r_points",
         bandwidth,
     } with as_the_fields_take_them
 }
@@ -27,7 +27,7 @@ fn as_the_fields_take_them(params: &WaveletParams, _: &mut Group) -> Result<(), 
     within(&KWEIGHT, kweight, "/kweight")?;
     within(&RMIN, rmin, "/rmin")?;
     within(&RMAX, rmax, "/rmax")?;
-    within(&NR, nr, "/nr")?;
+    within(&NR, nr, "/r_points")?;
     within(&BANDWIDTH, bandwidth, "/bandwidth")
 }
 
@@ -158,9 +158,9 @@ mod tests {
         };
         for (name, value, problem) in [
             ("kweight", 4.store(), "is 4, outside 0 to 3"),
-            ("nr", 31.store(), "is 31, outside 32 to 512"),
+            ("r_points", 31.store(), "is 31, outside 32 to 512"),
             (
-                "nr",
+                "r_points",
                 i64::MAX.store(),
                 "is 9223372036854775807, outside 32 to 512",
             ),

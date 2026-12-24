@@ -10,7 +10,7 @@ use super::{
 };
 use crate::group_tools::Said;
 use crate::peakfit::{Peak, PeakFit};
-use crate::project::{Part, within};
+use crate::project::{Normalized, Part, within};
 use crate::session::{Held, Kept};
 
 pub struct InsituSaved {
@@ -29,7 +29,7 @@ pub struct InsituSaved {
 feffit::record! {
     struct InsituSaved: "NXcollection" {
         channel,
-        xanes_flat as "flat",
+        xanes_flat: Normalized as "normalized_as",
         grid,
         autoscale,
         vmin,
@@ -43,7 +43,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    enum SeriesKind { Xanes = "XANES", Rdf = "RDF" }
+    enum SeriesKind { Xanes = "xanes", Rdf = "rdf" }
 }
 
 feffit::record! {
@@ -85,11 +85,11 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct BuiltOn: "NXcollection" { flat, grid, used, skipped }
+    struct BuiltOn: "NXcollection" { flat: Normalized as "normalized_as", grid, used, skipped as "left_out" }
 }
 
 feffit::record! {
-    struct FitOf: "NXparameters" { mode, scan: place, point: place, reference: place, max_peaks: number }
+    struct FitOf: "NXparameters" { mode as "profile", scan: place, point: place, reference: place, max_peaks: number }
 }
 
 feffit::record! {
@@ -103,7 +103,7 @@ feffit::record! {
         slope,
         model,
         chi2_reduced as "reduced_chi_square",
-        gave_up: number,
+        gave_up: number as "gave_up_after",
     }
 }
 

@@ -8,11 +8,11 @@ use crate::project::{Part, within};
 use crate::session::Kept;
 
 record! {
-    enum EdgeSel { K = "K", L1 = "L1", L2 = "L2", L3 = "L3" }
+    enum EdgeSel { K = "k", L1 = "l1", L2 = "l2", L3 = "l3" }
 }
 
 record! {
-    struct MbackSettings: "NXparameters" { spectrum, z, edge } with an_element
+    struct MbackSettings: "NXparameters" { spectrum as "target", z, edge } with an_element
 }
 
 fn an_element(settings: &MbackSettings, _: &mut Group) -> Result<(), ProjectError> {
@@ -48,7 +48,7 @@ pub struct MbackSaved {
 
 record! {
     struct MbackSaved: "NXcollection" {
-        target as "spectrum",
+        target,
         z,
         edge,
         given as "set_by_hand",

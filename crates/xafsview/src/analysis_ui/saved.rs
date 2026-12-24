@@ -9,7 +9,7 @@ use super::{
     PcaSettings, PcaTrained, PcaWindow, SeriesRow, fittable,
 };
 use crate::group_tools::{Marks, Pick, Said};
-use crate::project::Part;
+use crate::project::{Normalized, Part};
 use crate::session::{Input, Kept};
 
 pub struct LcfSaved {
@@ -25,7 +25,7 @@ pub struct LcfSaved {
 
 feffit::record! {
     struct LcfSaved: "NXcollection" {
-        target, standards, use_flat, range, bounded, fit, series, view,
+        target, standards, use_flat: Normalized as "normalized_as", range, bounded, fit, series, view,
     }
 }
 
@@ -38,7 +38,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct LcfForm: "NXparameters" { use_flat, range: ends as "e" in "eV", bounded }
+    struct LcfForm: "NXparameters" { use_flat: Normalized as "normalized_as", range: ends as "e" in "eV", bounded }
 }
 
 feffit::record! {
@@ -59,12 +59,12 @@ feffit::record! {
         rfactor,
         redchi as "reduced_chi_square",
     }
-    "curves": "NXdata" { yfit as "fit" }
+    "curves": "NXdata" { yfit as "model" }
     with a_weight_for_each_spectrum
 }
 
 feffit::record! {
-    struct LcfSeries: "NXprocess" { form, standards, rows, e0_notes }
+    struct LcfSeries: "NXprocess" { form, standards, rows as "fits", e0_notes }
     with the_same_standards_for_each_group
 }
 
@@ -110,12 +110,12 @@ fn a_weight_for_each_spectrum(fit: &LcfFit, group: &mut Group) -> Result<(), Pro
         let problem = format!("has {}, of {weights} weights", PlaceInList(k));
         return Err(ProjectError::at("/on_bound", problem));
     }
-    group.check_length("curves/fit", ENERGY)?;
+    group.check_length("curves/model", ENERGY)?;
     // For other programs, which cannot draw one row of the table of spectra.
     if let Some(Member::Group(curves)) = group.members.get_mut("curves") {
         target.put("data", &[], curves)?;
     }
-    group.plot("curves", ENERGY, &["data", "fit"]);
+    group.plot("curves", ENERGY, &["data", "model"]);
     Ok(())
 }
 
@@ -125,7 +125,7 @@ fn the_same_standards_for_each_group(
 ) -> Result<(), ProjectError> {
     let wanted = series.standards.len();
     for (i, row) in series.rows.iter().enumerate() {
-        let place = format!("rows/{}", PlaceInList(i).member());
+        let place = format!("fits/{}", PlaceInList(i).member());
         let found = row.fit.as_ref().map_or(wanted, |fit| fit.weights.len());
         if found != wanted {
             let problem = format!("has {found} weights for {wanted} standards");
@@ -217,11 +217,11 @@ pub struct PcaSaved {
 feffit::record! {
     struct PcaSaved: "NXcollection" {
         training,
-        use_flat,
+        use_flat: Normalized as "normalized_as",
         emin in "eV",
         emax in "eV",
         ncomps: number as "components",
-        unknown,
+        unknown as "target",
         trained,
         reconstruction,
     }
@@ -229,7 +229,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct PcaSettings: "NXparameters" { training, left_out, use_flat, range: ends as "e" in "eV" }
+    struct PcaSettings: "NXparameters" { training, left_out, use_flat: Normalized as "normalized_as", range: ends as "e" in "eV" }
 }
 
 feffit::record! {
@@ -240,7 +240,7 @@ feffit::record! {
     struct PcaReco: "NXprocess" {
         trained_on,
         left_out,
-        unknown,
+        unknown as "target",
         ncomps: number as "components",
         shared,
         fit,
@@ -290,7 +290,7 @@ fn a_fit_of_the_unknown(reco: &PcaReco, group: &mut Group) -> Result<(), Project
     }
     group.label_rows(SPECTRA, &["mean", &reco.unknown.label])?;
     group.check_length("fit/curves/data", ENERGY)?;
-    group.plot("fit/curves", ENERGY, &["data", "fit"]);
+    group.plot("fit/curves", ENERGY, &["data", "model"]);
     Ok(())
 }
 
@@ -465,7 +465,7 @@ mod tests {
         put_part(&mut root, &reconstructed().state().window).unwrap();
         for (result, labels) in [
             ("lcf/fit/fit", vec!["mixture", "a", "b"]),
-            ("lcf/series/rows/00003/fit", vec!["other", "a", "b"]),
+            ("lcf/series/fits/00003/fit", vec!["other", "a", "b"]),
             ("pca/trained", vec!["mixture", "a", "b"]),
             ("pca/reconstruction", vec!["mean", "other"]),
         ] {
@@ -490,8 +490,8 @@ mod tests {
             let of_a_fit = ["on_bound", "shared/cut_by"];
             let of = |fit| of_a_fit.map(|list| format!("{fit}/{list}: one fewer"));
             let mut wanted = Vec::from(of("fit/fit"));
-            wanted.extend(of("series/rows/00003/fit"));
-            wanted.extend(["series/rows: one fewer", "standards/id: one fewer"].map(str::to_owned));
+            wanted.extend(of("series/fits/00003/fit"));
+            wanted.extend(["series/fits: one fewer", "standards/id: one fewer"].map(str::to_owned));
             assert_eq!(taken, wanted);
         }
     }

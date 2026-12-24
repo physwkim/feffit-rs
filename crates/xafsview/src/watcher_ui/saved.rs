@@ -15,7 +15,7 @@ pub struct WatcherSaved {
     pattern: String,
     /// A number in the file, which has a `u64` as text.
     interval: usize,
-    stop_after: usize,
+    stop_after: Option<usize>,
     align: bool,
     fit: AlignFit,
     standard: Pick,
@@ -38,7 +38,7 @@ record! {
 
 fn as_the_fields_take_them(watch: &WatcherSaved, _: &mut Group) -> Result<(), ProjectError> {
     within(&INTERVAL, &(watch.interval as u64), "/interval")?;
-    within(&STOP_AFTER, &watch.stop_after, "/stop_after")
+    (watch.stop_after).map_or(Ok(()), |scans| within(&STOP_AFTER, &scans, "/stop_after"))
 }
 
 record! {
@@ -47,7 +47,7 @@ record! {
 
 record! {
     struct BatchSetup: "NXparameters" {
-        spec,
+        spec as "read_as",
         reference,
         skip: number,
         monitors,
@@ -86,7 +86,7 @@ impl Part for WatcherWindow {
             kind: *kind,
             pattern: pattern.clone(),
             interval: *interval as usize,
-            stop_after: *stop_after,
+            stop_after: (*stop_after > 0).then_some(*stop_after),
             align: *align,
             fit: *fit,
             standard: *standard,
@@ -112,7 +112,7 @@ impl Part for WatcherWindow {
             kind,
             pattern,
             interval: interval as u64,
-            stop_after,
+            stop_after: stop_after.unwrap_or(0),
             align,
             fit,
             standard,
