@@ -4,7 +4,7 @@ use super::XafsViewApp;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsTab, FeffTab};
 use crate::feffit_batch::FeffitBatch;
-use crate::feffit_ui::{FeffitPlot, FeffitUi, TabRunFits};
+use crate::feffit_ui::FeffitUi;
 use crate::insitu_ui::InsituWindow;
 use crate::mback_ui::MbackWindow;
 use crate::peak_fit_ui::PeakFitWindow;
@@ -18,8 +18,8 @@ use crate::work::{Made, Work};
 /// take it apart by patterns without `..`.
 pub(super) struct Parts<'a> {
     pub(super) session: &'a Session,
-    /// The fit of one group, those of the others, and whether all are shown.
-    pub(super) feffit: (&'a FeffitUi, &'a TabRunFits, bool),
+    /// With whether all fits are shown.
+    pub(super) feffit: (&'a FeffitUi, bool),
     pub(super) feffit_batch: &'a FeffitBatch,
     pub(super) wavelet: &'a WaveletWindow,
     pub(super) mback: &'a MbackWindow,
@@ -39,7 +39,6 @@ impl XafsViewApp {
         let Self {
             session,
             feffit,
-            feffit_tab_run,
             feffit_show_all_fits,
             feffit_batch,
             wavelet,
@@ -126,7 +125,7 @@ impl XafsViewApp {
         } = self;
         Parts {
             session,
-            feffit: (feffit, feffit_tab_run, *feffit_show_all_fits),
+            feffit: (feffit, *feffit_show_all_fits),
             feffit_batch,
             wavelet,
             mback,
@@ -161,7 +160,7 @@ impl XafsViewApp {
     fn work_of_parts(&self) -> Vec<String> {
         let Parts {
             session,
-            feffit: (feffit, tab_run, _),
+            feffit: (feffit, _),
             feffit_batch,
             wavelet,
             mback,
@@ -176,9 +175,8 @@ impl XafsViewApp {
             plot_data,
         } = self.parts();
         let groups = &session.groups;
-        let parts: [&dyn Work; 13] = [
+        let parts: [&dyn Work; 12] = [
             feffit,
-            tab_run,
             feffit_batch,
             wavelet,
             mback,
@@ -191,13 +189,7 @@ impl XafsViewApp {
             feff_tab,
             plot_data,
         ];
-        let mut all: Vec<Made> = Vec::new();
-        for made in parts.iter().flat_map(|part| part.work(groups)) {
-            match (all.last_mut(), &made) {
-                (Some(Made::OfGroups(a, n)), Made::OfGroups(b, more)) if a == b => *n += more,
-                _ => all.push(made),
-            }
-        }
+        let mut all: Vec<Made> = parts.iter().flat_map(|part| part.work(groups)).collect();
         if !feff_inp.trim().is_empty() {
             all.push(Made::One("the feff.inp text"));
         }
@@ -206,13 +198,15 @@ impl XafsViewApp {
     }
 }
 
-fn fits<'a>(plots: impl IntoIterator<Item = &'a FeffitPlot>) -> Made {
-    let fits = plots.into_iter().filter(|plot| plot.has_model);
-    Made::OfGroups("the fit", fits.count())
+impl Work for FeffitBatch {
+    /// The fits of its run are kept by [`FeffitUi`].
+    fn work(&self, _: &Groups) -> Vec<Made> {
+        Vec::new()
+    }
 }
 
 impl Work for FeffitUi {
-    fn work(&self, _: &Groups) -> Vec<Made> {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
         let mut all = vec![Made::Many(self.path_count(), "FEFF path")];
         if self.has_own_parameters() {
             all.push(Made::One("the global variables"));
@@ -220,13 +214,9 @@ impl Work for FeffitUi {
         if self.has_own_functions() {
             all.push(Made::One("the user defined functions"));
         }
-        all.push(fits(self.plot()));
+        let fits = self.fits.placed(groups);
+        let fits = fits.filter(|(_, fit)| fit.plot().is_some_and(|plot| plot.has_model));
+        all.push(Made::OfGroups("the fit", fits.count()));
         all
-    }
-}
-
-impl Work for TabRunFits {
-    fn work(&self, groups: &Groups) -> Vec<Made> {
-        vec![fits(self.placed(groups).map(|(.., plot)| plot))]
     }
 }

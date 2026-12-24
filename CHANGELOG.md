@@ -226,6 +226,16 @@ versioned independently.
   files and groups as groups, and name both ("saved 8 χ file(s) of 2
   group(s)"); one number stood for groups in one place and for files in
   another.
+- **Every group keeps its last Feffit fit**, from the Feffit tab or its
+  batch, with the paths, variables and ranges it was made with, until
+  the group is fitted again or removed; the project file holds them all.
+  Making another group the current one shows its own fit; for a group
+  that has none, the fit shown stays and the Results box says whose it
+  is. "Show all fits" draws the fits of the last run, "Clear results" of
+  the batch window empties its table only, a fit that fails takes the
+  place of the group's earlier one and says why, and a `feffit.inp` that
+  is loaded leaves the fits, marked as made with other settings. Only
+  the last run was kept before.
 
 ### Fixed
 

@@ -373,6 +373,7 @@ fn the_autobk_tab_opens_with_the_settings_of_the_current_group() {
         ] {
             let current = json!({"indices": [current]});
             program.bench.call("select_groups", &current).unwrap();
+            program.bench.h.step();
             let root = program.file();
             for (tool, args) in [
                 ("theory", json!({"path": dir.join("theory.chi")})),
@@ -514,7 +515,7 @@ fn a_part_that_cannot_be_stored_is_left_out_and_named() {
 
         let Saved { root, left_out } = program.app().put_project().unwrap();
         let left_out: Vec<String> = left_out.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-        let why = "/project/feffit/fit/paths/00002/number: is 1, as of a path before it";
+        let why = "/project/feffit/paths/00002/number: is 1, as of a path before it";
         assert_eq!(left_out, [format!("feffit: {why}")]);
         let bare = Program::started(Folders::default()).file();
         let (all, there) = (project(&bare).keys(), project(&root));
@@ -705,14 +706,76 @@ fn a_text_field_does_not_take_back_what_was_opened() {
     });
 }
 
-/// Whether it has the fit on show, one of another group and a batch fit.
-fn fits(root: &Group) -> [bool; 3] {
-    [
-        "project/feffit/fit/last_run",
-        "project/feffit/fits_of_groups/others/00001",
-        "project/feffit_batch/last_run",
-    ]
-    .map(|fit| root.member(fit).is_some())
+/// How many fits it has, and how many groups the last run of the Feffit tab and
+/// that of the batch.
+fn fits(root: &Group) -> [usize; 3] {
+    let fits = match root.member("project/feffit_fits/groups") {
+        Some(Member::Group(fits)) => fits.members.len(),
+        other => panic!("{other:?}"),
+    };
+    let run = |tab: &str| match root.member(&format!("project/{tab}/last_run/id")) {
+        Some(Member::Data(Data {
+            value: Value::Wholes(ids),
+            ..
+        })) => ids.len(),
+        other => panic!("{tab}: {other:?}"),
+    };
+    [fits, run("feffit"), run("feffit_batch")]
+}
+
+/// Fits the groups one after the other, each with a setup of its own: whichever
+/// is made the current one shows its own, also after opening, and its files are
+/// written.
+#[test]
+fn every_group_has_its_own_last_fit() {
+    fn shown(program: &mut Program) -> [String; 3] {
+        let h = &mut program.bench.h;
+        h.state_mut().tab = Tab::FeffitTxt;
+        h.state_mut().session.current = Some(1);
+        h.run();
+        [0, 1, 2].map(|i| {
+            h.state_mut().session.current = Some(i);
+            h.run();
+            let title = format!("Text report of the last FEFFIT fit of cu_00{i}");
+            assert!(h.query_by_label(&title).is_some(), "{title}");
+            let ui = &h.state().feffit;
+            format!("{}\n{}", ui.shown_fit().unwrap().told(), ui.report_text())
+        })
+    }
+    with_room(|| {
+        let mut gpu = None;
+        let harness = || harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
+        let bench = ToolBench::with(harness, "eachfit");
+        let gpu = gpu.unwrap();
+        let mut program = Program { bench, gpu };
+        let fit = |program: &mut Program, i: usize, kmin: f64| {
+            for (tool, args) in [
+                ("set_params", json!({"feffit": {"kmin": kmin}})),
+                ("select_groups", json!({"indices": [i]})),
+                ("run_fit", json!({"mode": "fit"})),
+            ] {
+                program.bench.call(tool, &args).unwrap();
+            }
+        };
+        fit(&mut program, 2, 2.5);
+        fit(&mut program, 0, 3.0);
+        fit(&mut program, 1, 3.5);
+        let was = shown(&mut program);
+        assert!(was[0] != was[1] && was[1] != was[2] && was[2] != was[0]);
+
+        let root = program.file();
+        program.open(&root);
+        assert_eq!(difference(&program.file(), &root), None);
+        assert_eq!(shown(&mut program), was);
+        let said = program.bench.h.state_mut().write_text_files().unwrap();
+        assert!(said.contains(" 18 .dat/.fit file(s)"), "{said}");
+
+        fit(&mut program, 1, 4.0);
+        let now = shown(&mut program);
+        assert!(now[1] != was[1]);
+        assert_eq!([&now[0], &now[2]], [&was[0], &was[2]]);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
 }
 
 #[test]
@@ -720,7 +783,7 @@ fn a_fit_of_no_group_of_the_file_is_not_opened() {
     with_room(|| {
         let mut program = Program::full("projectnogroup");
         let mut root = program.file();
-        assert_eq!(fits(&root), [true; 3]);
+        assert_eq!(fits(&root), [3; 3]);
         let groups = Session::take(&mut root, Folders::default()).unwrap().groups;
         let mut others = Session::new();
         for group in groups.iter() {
@@ -728,7 +791,7 @@ fn a_fit_of_no_group_of_the_file_is_not_opened() {
         }
         others.put(&mut root).unwrap();
         program.open(&root);
-        assert_eq!(fits(&program.file()), [false; 3]);
+        assert_eq!(fits(&program.file()), [0; 3]);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });
 }
@@ -765,11 +828,11 @@ fn groups_alone_are_added_to_the_session() {
         assert!(kept(&after) == kept(&own));
 
         // Nor is a fit of the session's groups one of those added.
-        assert_eq!(fits(&root), [true; 3]);
+        assert_eq!(fits(&root), [3; 3]);
         for _ in 0..there {
             program.bench.h.state_mut().remove_group(0);
         }
-        assert_eq!(fits(&program.file()), [false; 3]);
+        assert_eq!(fits(&program.file()), [0; 3]);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
     });
 }

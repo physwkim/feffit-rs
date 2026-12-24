@@ -398,7 +398,7 @@ fn what_could_not_be_stored_is_named() {
     assert_eq!(user.told(), format!("{told}."));
     let log = user.log();
     let (part, _) = log.split_once('\n').unwrap();
-    let why = "/project/feffit/fit/paths/00002/number: is 1, as of a path before it";
+    let why = "/project/feffit/paths/00002/number: is 1, as of a path before it";
     assert_eq!(part, format!("ERROR: a.h5: feffit is not in it: {why}"));
 
     let answer = user.call_save("a.h5");

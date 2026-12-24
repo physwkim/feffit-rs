@@ -15,13 +15,10 @@ use std::sync::Arc;
 use feffit::feffdat::{FeffPath, Interp, KGrid};
 use feffit::fit::NoErrors;
 use feffit::params::Parameters;
-use feffit::project::{
-    Attribute, Grid, Group, Member, ProjectError, Stored, Value, open, put, save, take,
-};
+use feffit::project::{Grid, Group, Member, ProjectError, Stored, Value, open, put, save, take};
 use feffit::xafsft::Window;
 use feffit::{
-    Best, DataSet, FeffitResult, FitDataSet, FitSpace, PathParam, PathSpec, Spec, Transform,
-    XafsOutput, feffit, xafsft,
+    Best, DataSet, FeffitResult, FitDataSet, FitSpace, PathParam, PathSpec, Spec, Transform, feffit,
 };
 use record::{
     a_member_gone_is_missed, a_member_of_another_kind_is_refused,
@@ -139,10 +136,9 @@ feffit::record! { enum Kind { Vary = "vary", Fixed = "fixed", Expr = "expression
 struct Fit {
     inputs: Inputs,
     result: Option<FeffitResult>,
-    output: XafsOutput,
 }
 
-feffit::record! { struct Fit: "NXprocess" { inputs, result, output } }
+feffit::record! { struct Fit: "NXprocess" { inputs, result } }
 
 fn root_of(fits: &[Fit]) -> Result<Group, ProjectError> {
     let mut root = Group::default();
@@ -195,7 +191,6 @@ fn full() -> Fit {
         last.set(last.get() + 0.125);
         last.get()
     };
-    let points = |n: usize| (0..n).map(|_| x()).collect::<Vec<f64>>();
     let param = |name: &str, kind| Param {
         name: name.into(),
         kind,
@@ -270,18 +265,6 @@ fn full() -> Fit {
             aic: x(),
             bic: x(),
         }),
-        output: XafsOutput {
-            r: points(3),
-            chir_re: points(3),
-            chir_im: points(3),
-            chir_mag: points(3),
-            chir_pha: points(3),
-            q: points(4),
-            chiq_re: points(4),
-            chiq_im: points(4),
-            chiq_mag: points(4),
-            chiq_pha: points(4),
-        },
     }
 }
 
@@ -301,19 +284,7 @@ fn reasons() -> [NoErrors; 4] {
 /// Fits in which every field that can be unset is so in one of them, and what
 /// holds such fields is there in another.
 fn bare() -> Vec<Fit> {
-    let output = XafsOutput {
-        r: vec![],
-        chir_re: vec![],
-        chir_im: vec![],
-        chir_mag: vec![],
-        chir_pha: vec![],
-        q: vec![],
-        chiq_re: vec![],
-        chiq_im: vec![],
-        chiq_mag: vec![],
-        chiq_pha: vec![],
-    };
-    let mut nothing = Fit { output, ..full() };
+    let mut nothing = full();
     nothing.inputs.model = None;
     nothing.result = None;
 
@@ -388,7 +359,11 @@ impl Rng {
                     nvarys: self.index(),
                 }),
                 _ => Ok((0..count)
-                    .map(|_| (0..count).map(|_| self.error()).collect())
+                    .map(|_| {
+                        let row = self.numbers(count).into_iter();
+                        row.map(|x| self.maybe(|_| x).filter(|x| !x.is_nan()))
+                            .collect()
+                    })
                     .collect()),
             },
             on_bound: self.list(Rng::name),
@@ -410,7 +385,6 @@ impl Rng {
 
     fn fit(&mut self, files: &[Shared]) -> Fit {
         let spaces = [FitSpace::K, FitSpace::R, FitSpace::Q, FitSpace::W];
-        let (r, q) = (self.below(4), self.below(4));
         Fit {
             inputs: Inputs {
                 ft: Ranges {
@@ -441,18 +415,6 @@ impl Rng {
                 }),
             },
             result: self.maybe(Rng::result),
-            output: XafsOutput {
-                r: self.numbers(r),
-                chir_re: self.numbers(r),
-                chir_im: self.numbers(r),
-                chir_mag: self.numbers(r),
-                chir_pha: self.numbers(r),
-                q: self.numbers(q),
-                chiq_re: self.numbers(q),
-                chiq_im: self.numbers(q),
-                chiq_mag: self.numbers(q),
-                chiq_pha: self.numbers(q),
-            },
         }
     }
 }
@@ -580,7 +542,6 @@ fn a_column_is_as_long_as_the_others() {
             }
             let (at, problem) = refused(&again, changed);
             match name {
-                "r" | "q" => assert_eq!(at, format!("{section}/magnitude")),
                 // The first of the columns, which the others are held to.
                 "dataset" => assert_eq!(at, format!("{section}/name")),
                 "name" if !section.ends_with("path_parameters") => {
@@ -591,44 +552,10 @@ fn a_column_is_as_long_as_the_others() {
             found.push(problem);
         }
     }
-    // Of the results: 3 columns, 3 and 5; of the output: 5 and 5.
-    assert_eq!(found.len(), 2 * 21);
-    for problem in [
-        "has 1 rows, and name 2",
-        "has 3 rows, and name 2",
-        "has 2 points and chi_r/r 3",
-        "has 5 points and chi_q/q 4",
-    ] {
+    // 3 columns, 3 and 5.
+    assert_eq!(found.len(), 2 * 11);
+    for problem in ["has 1 rows, and name 2", "has 3 rows, and name 2"] {
         assert!(found.iter().any(|said| said == problem), "{problem}");
-    }
-
-    let mut fit = full();
-    fit.output.chiq_pha.pop();
-    let error = root_of(&[full(), fit]).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "/fits/00002/output/chi_q/phase: has 3 points and chi_q/q 4"
-    );
-}
-
-#[test]
-fn other_programs_find_the_transforms_to_draw() {
-    let mut root = tree_of(&[full(), bare().remove(0)]);
-    let mut attributes = |place: &str| match member_at(&mut root, place) {
-        Member::Group(group) => group.attributes.clone(),
-        other => panic!("{place}: {other:?}"),
-    };
-    for (section, axis) in [("chi_r", "r"), ("chi_q", "q")] {
-        let found = attributes(&format!("/fits/00001/output/{section}"));
-        let more = vec!["real".into(), "imaginary".into()];
-        assert_eq!(found["NX_class"], Attribute::Text("NXdata".into()));
-        assert_eq!(found["signal"], Attribute::Text("magnitude".into()));
-        assert_eq!(found["auxiliary_signals"], Attribute::Texts(more));
-        assert_eq!(found["axes"], Attribute::Text(axis.into()));
-        // Without a point there is nothing to draw.
-        let empty = attributes(&format!("/fits/00002/output/{section}"));
-        assert_eq!(empty["NX_class"], Attribute::Text("NXcollection".into()));
-        assert_eq!(empty.len(), 1);
     }
 }
 
@@ -855,7 +782,6 @@ fn fitted(path: &FeffPath) -> Fit {
     let ripple = |(i, x): (usize, &f64)| 2.0 * x + 1e-4 * (i as f64 * 0.7).sin();
     let chi: Vec<f64> = first.chi.iter().enumerate().map(ripple).collect();
     let transform = Transform::defaults();
-    let output = xafsft(&transform, &chi, 6.0).unwrap();
     let mut specs = PathSpec::defaults(path.feffdat().degen);
     specs.s02 = Spec::Expr("amp".into());
     specs.sigma2 = Spec::Expr("sig2".into());
@@ -871,7 +797,6 @@ fn fitted(path: &FeffPath) -> Fit {
     let result = feffit(&mut params, &mut data).unwrap();
     Fit {
         result: Some(result),
-        output,
         ..full()
     }
 }

@@ -6962,28 +6962,30 @@ fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
 /// they would be saved with the project.
 #[test]
 fn a_project_has_no_fit_of_a_removed_group() {
-    use crate::project::put_part;
-    use feffit::project::{Group, Member};
+    use feffit::project::{Data, Member, Value};
     use serde_json::json;
-    /// How many fits a project would have of the Feffit tab, of the other
-    /// groups it fitted and of the batch, and whether the batch's name `group`.
+    /// How many fits a project would have, how many groups the last run of the
+    /// Feffit tab and that of the batch, and whether it has a text `group`.
     fn kept(app: &XafsViewApp, group: &str) -> ([usize; 3], bool) {
-        let mut root = Group::default();
-        put_part(&mut root, &app.feffit).unwrap();
-        put_part(&mut root, &app.feffit_tab_run).unwrap();
-        put_part(&mut root, &app.feffit_batch).unwrap();
-        let fits = |place: &str| match root.member(place) {
+        let root = app.put_project().unwrap().root;
+        let fits = match root.member("project/feffit_fits/groups") {
             Some(Member::Group(fits)) => fits.members.len(),
-            Some(other) => panic!("{place}: {other:?}"),
-            None => 0,
+            other => panic!("{other:?}"),
         };
-        let fits = [
-            fits("project/feffit/last_run").min(1),
-            fits("project/feffit_groups/others"),
-            fits("project/feffit_batch/last_run/runs"),
-        ];
-        let names = format!("{root:?}").contains(&format!("{group:?}"));
-        (fits, names)
+        let run = |tab: &str| match root.member(&format!("project/{tab}/last_run/id")) {
+            Some(Member::Data(Data {
+                value: Value::Wholes(ids),
+                ..
+            })) => ids.len(),
+            other => panic!("{tab}: {other:?}"),
+        };
+        let names = ["feffit_fits", "feffit", "feffit_batch"]
+            .iter()
+            .any(|part| {
+                let part = root.member(&format!("project/{part}"));
+                format!("{part:?}").contains(&format!("{group:?}"))
+            });
+        ([fits, run("feffit"), run("feffit_batch")], names)
     }
     let mut bench = ToolBench::new("removedfits");
     for (tool, args) in [
@@ -6993,14 +6995,14 @@ fn a_project_has_no_fit_of_a_removed_group() {
     ] {
         bench.call(tool, &args).unwrap();
     }
-    assert_eq!(kept(bench.h.state(), "cu_001"), ([1, 2, 3], true));
+    assert_eq!(kept(bench.h.state(), "cu_001"), ([3, 3, 3], true));
 
     bench
         .call("remove_groups", &json!({"indices": [1]}))
         .unwrap();
-    assert_eq!(kept(bench.h.state(), "cu_001"), ([1, 1, 2], false));
+    assert_eq!(kept(bench.h.state(), "cu_001"), ([2, 2, 2], false));
     bench.h.state_mut().remove_group(0);
-    assert_eq!(kept(bench.h.state(), "cu_000"), ([0, 1, 1], false));
+    assert_eq!(kept(bench.h.state(), "cu_000"), ([1, 1, 1], false));
 
     let app = bench.h.state_mut();
     assert!(app.start_feffit_batch());
@@ -16073,7 +16075,7 @@ mod held_results {
         "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, gaps, last_tab, drawn;
         "set_params": reduction, own_chi_stems;
         "set_tab": tab;
-        "run_fit": feffit, feffit_tab_run, feffit_show_all_fits;
+        "run_fit": feffit, feffit_show_all_fits;
         "feffit_batch": feffit_batch, feffit_batch_open;
         "open_data": open_data, import;
         "edit_mu": edit_xmu, glitches;

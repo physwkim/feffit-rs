@@ -76,13 +76,14 @@ impl LetGo {
 
 /// Where a project file has what is only chosen to be looked at: no number of a
 /// result comes from it, so choosing another is no work.
-pub(super) const LOOKED_AT: [&str; 19] = [
+pub(super) const LOOKED_AT: [&str; 20] = [
     "project/selection/current",
     "project/selection/checked",
     "project/feffit/show_all_fits",
-    "project/feffit/fit/graph",
-    "project/feffit/fit/graph_part",
-    "project/feffit/fit/show_range",
+    "project/feffit/graph",
+    "project/feffit/graph_part",
+    "project/feffit/show_range",
+    "project/feffit/shown",
     "project/feffit_batch/show_all_fits",
     "project/lcf/view",
     "project/peak_fit/show_components",

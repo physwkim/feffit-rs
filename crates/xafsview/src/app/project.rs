@@ -13,7 +13,7 @@ use super::parts::Parts;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsTab, FeffTab};
 use crate::feffit_batch::FeffitBatch;
-use crate::feffit_ui::{FeffitUi, TabRunFits};
+use crate::feffit_ui::{FeffitUi, GroupFits, SavedFits};
 use crate::insitu_ui::InsituWindow;
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
@@ -28,13 +28,12 @@ const FEFFIT_TAB: &str = "feffit";
 
 /// The Feffit tab, which a file has whole or not at all.
 struct FeffitTab {
-    fit: <FeffitUi as Part>::Saved,
-    of_groups: <TabRunFits as Part>::Saved,
+    form: <FeffitUi as Part>::Saved,
     show_all: bool,
 }
 
 record! {
-    struct FeffitTab: "NXcollection" { fit, of_groups as "fits_of_groups", show_all as "show_all_fits" }
+    struct FeffitTab: "NXcollection" { form: flat, show_all as "show_all_fits" }
 }
 
 /// The Feff tab, with the input it runs.
@@ -70,6 +69,7 @@ impl Saved {
 pub(super) struct Project {
     session: Session,
     feffit: Option<FeffitTab>,
+    feffit_fits: Option<SavedFits>,
     feffit_batch: Option<<FeffitBatch as Part>::Saved>,
     wavelet: Option<<WaveletWindow as Part>::Saved>,
     mback: Option<<MbackWindow as Part>::Saved>,
@@ -105,6 +105,7 @@ impl Project {
         let project = Project {
             session: Session::take(root, Folders::default())?,
             feffit: take_unless(left, root, FEFFIT_TAB)?,
+            feffit_fits: take_unless(left, root, GroupFits::PLACE)?,
             feffit_batch: part::<FeffitBatch>(left, root)?,
             wavelet: part::<WaveletWindow>(left, root)?,
             mback: part::<MbackWindow>(left, root)?,
@@ -139,7 +140,7 @@ impl XafsViewApp {
     pub(super) fn put_project(&self) -> Result<Saved, ProjectError> {
         let Parts {
             session,
-            feffit: (feffit, feffit_tab_run, show_all),
+            feffit: (feffit, show_all),
             feffit_batch,
             wavelet,
             mback,
@@ -158,11 +159,11 @@ impl XafsViewApp {
             left_out: Vec::new(),
         };
         let tab = FeffitTab {
-            fit: feffit.saved(),
-            of_groups: feffit_tab_run.saved(),
+            form: feffit.saved(),
             show_all,
         };
         saved.put(FEFFIT_TAB, &tab);
+        saved.put(GroupFits::PLACE, &feffit.fits.saved(&session.groups));
         saved.part(feffit_batch);
         saved.part(wavelet);
         saved.part(mback);
@@ -226,6 +227,7 @@ impl XafsViewApp {
         let Project {
             session,
             feffit,
+            feffit_fits,
             feffit_batch,
             wavelet,
             mback,
@@ -246,15 +248,12 @@ impl XafsViewApp {
         }
         self.session = session;
         self.session.folders = old.session.folders;
-        if let Some(FeffitTab {
-            fit,
-            of_groups,
-            show_all,
-        }) = feffit
-        {
-            self.feffit.restore(fit);
-            self.feffit_tab_run.restore(of_groups);
+        if let Some(FeffitTab { form, show_all }) = feffit {
+            self.feffit.restore(form);
             self.feffit_show_all_fits = show_all;
+        }
+        if let Some(fits) = feffit_fits {
+            self.feffit.fits.restore(fits);
         }
         restore(&mut self.feffit_batch, feffit_batch);
         restore(&mut self.wavelet, wavelet);

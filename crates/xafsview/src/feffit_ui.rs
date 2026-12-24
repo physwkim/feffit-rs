@@ -6,7 +6,7 @@
 //! user's intent into a [`FeffitAction`] for the actions that need app-owned
 //! resources (a file dialog, the current group's data); list/table edits it
 //! applies to itself directly. The actual fit assembly lives in
-//! [`FeffitUi::run_group`], which the app calls with the group.
+//! [`FitInputs::run`], and what it made is kept in [`GroupFits`].
 
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -30,11 +30,14 @@ use crate::same::{same_value, same_values};
 use crate::session::{Groups, Stamp};
 use crate::widgets::{Numbered, keyed_row, when_some};
 
+mod group_fits;
 mod path_number;
 mod saved;
 mod stops;
 
+pub(crate) use group_fits::{GroupFit, GroupFits, LastRun};
 pub use path_number::PathNumber;
+pub(crate) use saved::SavedFits;
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -1457,42 +1460,6 @@ impl FeffitPlot {
     }
 }
 
-/// The fits of the last Feffit tab "Run", each tied to its group by the stamp
-/// it was fitted under: labels can repeat, and places change.
-#[derive(Default)]
-pub struct TabRunFits {
-    /// The group whose fit [`FeffitUi`] holds in detail.
-    pub focused: Option<Stamp>,
-    /// Every other fitted group: `(stamp, plot)`.
-    pub others: Vec<(Stamp, FeffitPlot)>,
-}
-
-impl TabRunFits {
-    /// Where the focused fit's group is now.
-    pub fn focused_place(&self, groups: &Groups) -> Option<usize> {
-        groups.place(self.focused?)
-    }
-
-    /// Forgets the fits of groups that were removed; whether the focused one's
-    /// is among them.
-    pub fn drop_removed(&mut self, groups: &Groups) -> bool {
-        let removed = |of: &Stamp| groups.place(*of).is_none();
-        self.others.retain(|(of, _)| !removed(of));
-        self.focused.take_if(|of| removed(of)).is_some()
-    }
-
-    /// The other fits whose groups are loaded, as `(group index, group, plot)`.
-    pub fn placed<'a>(
-        &'a self,
-        groups: &'a Groups,
-    ) -> impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)> {
-        self.others.iter().filter_map(|(of, p)| {
-            let i = groups.place(*of)?;
-            Some((i, &groups[i], p))
-        })
-    }
-}
-
 /// Pick the data/model component arrays (and a y-label) for the chosen part,
 /// from R-space (`r_space = true`) or q-space outputs.
 /// The `(x, y)` axis labels for a plot space/part — what [`FeffitPlot::series`]
@@ -1569,6 +1536,9 @@ pub struct SavedPath {
     params: Vec<(String, f64, Option<f64>)>,
 }
 
+/// The key of the computed `reff + Δr` in [`SavedPath::item`].
+pub const REFF_PLUS_DELTAR: &str = "reff_plus_deltar";
+
 impl SavedPath {
     /// `(value, stderr)` of the named path parameter, if it was fitted.
     fn param(&self, name: &str) -> Option<(f64, Option<f64>)> {
@@ -1579,11 +1549,11 @@ impl SavedPath {
     }
 
     /// `(value, stderr)` for a Save-Items key: a [`feffit::PATH_PNAMES`] parameter name,
-    /// or `""` for the computed `reff + Δr` (Δr's value offset by the constant
-    /// `reff`, carrying Δr's stderr). Missing parameters report `(0, 0)`, the
+    /// or [`REFF_PLUS_DELTAR`] (Δr's value offset by the constant `reff`,
+    /// carrying Δr's stderr). Missing parameters report `(0, 0)`, the
     /// original's `n = 0` filler for paths a fit does not use.
     pub fn item(&self, key: &str) -> (f64, Option<f64>) {
-        if key.is_empty() {
+        if key == REFF_PLUS_DELTAR {
             let (dv, de) = self.param("deltar").unwrap_or((0.0, Some(0.0)));
             (self.reff + dv, de)
         } else {
@@ -1596,7 +1566,7 @@ impl SavedPath {
 /// read, so what is missing here cannot shape a fit. Not the plot selection
 /// (changing the view does not invalidate a fit). Kept with the result, whose
 /// staleness is *computed* by comparing it against the current inputs
-/// ([`FeffitUi::result_is_stale`]), so no edit path can forget to flag it.
+/// ([`FeffitUi::same_settings`]), so no edit path can forget to flag it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct FitInputs {
     ft: FtSettings,
@@ -1623,18 +1593,9 @@ struct FreeVar {
 /// What [`FitInputs::run`] made.
 #[derive(Clone)]
 pub(crate) struct Ran {
-    /// The one-line status.
-    summary: String,
     pub plot: FeffitPlot,
     /// None when nothing was fitted.
     pub result: Option<FeffitResult>,
-}
-
-/// What the last run made, and of what.
-#[derive(Clone)]
-struct LastRun {
-    inputs: FitInputs,
-    ran: Ran,
 }
 
 impl ModelInputs {
@@ -1751,28 +1712,6 @@ impl FitInputs {
         (self.model.as_ref()).map_or_else(Vec::new, ModelInputs::fitted)
     }
 
-    /// What a fit of these gave for each of its paths, in their order there:
-    /// what the batch's "Save Items" are of. Empty where nothing was fitted.
-    pub fn saved_paths(&self, ran: &Ran) -> Vec<SavedPath> {
-        let Some(res) = &ran.result else {
-            return Vec::new();
-        };
-        let rows = self.paths();
-        (rows.iter().enumerate())
-            .map(|(pi, row)| SavedPath {
-                number: row.number.get(),
-                file: row.told_from(&rows),
-                reff: row.file().reff,
-                params: res
-                    .path_params
-                    .iter()
-                    .filter(|pp| pp.path == pi)
-                    .map(|pp| (pp.name.clone(), pp.value, pp.stderr))
-                    .collect(),
-            })
-            .collect()
-    }
-
     /// The group's own χ(k) against `dataset`'s paths at their current values,
     /// and the transforms of both.
     fn model_plot(
@@ -1839,11 +1778,7 @@ impl FitInputs {
                 has_model: false,
                 reduction,
             };
-            return Ok(Ran {
-                summary: "Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned(),
-                plot,
-                result: None,
-            });
+            return Ok(Ran { plot, result: None });
         };
 
         if model.fitted().is_empty() {
@@ -1866,11 +1801,7 @@ impl FitInputs {
                     self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)
                 })
                 .map_err(|why| format!("model eval failed: {why}"))?;
-            return Ok(Ran {
-                summary: "No fit: forward model at the current guess values.".to_owned(),
-                plot,
-                result: None,
-            });
+            return Ok(Ran { plot, result: None });
         }
 
         // Fit: full least-squares optimisation.
@@ -1879,6 +1810,20 @@ impl FitInputs {
         let dataset = &mut fds[0].dataset;
         let plot = self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)?;
 
+        Ok(Ran {
+            plot,
+            result: Some(res),
+        })
+    }
+
+    /// The one line that says what a run of these gave.
+    fn told(&self, ran: &Ran) -> String {
+        let Some(res) = &ran.result else {
+            return match self.model {
+                None => "Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned(),
+                Some(_) => "No fit: forward model at the current guess values.".to_owned(),
+            };
+        };
         let mut summary = format!(
             "Fit: χ²ᵣ = {}, R = {}, n_idp = {:.1}, nvarys = {}, info = {}",
             statistic(res.chi2_reduced, 4),
@@ -1887,19 +1832,15 @@ impl FitInputs {
             res.nvarys,
             res.info
         );
-        if let Some(why) = no_errors(&res) {
+        if let Some(why) = no_errors(res) {
             summary.push_str(&format!("; {why}"));
         }
-        Ok(Ran {
-            summary,
-            plot,
-            result: Some(res),
-        })
+        summary
     }
 }
 
 /// FEFFIT tab state: the path list, the variables, the transform, the plot
-/// selection, and the last fit result.
+/// selection, and the last fit of every group.
 pub struct FeffitUi {
     paths: Vec<PathRow>,
     params: Vec<Numbered<ParamRow>>,
@@ -1922,7 +1863,14 @@ pub struct FeffitUi {
     /// The `(variable, previous value)` pairs the last "Use fit as guess"
     /// overwrote, so "Undo" can put them back.
     param_undo: Option<Vec<(FreeVar, f64)>>,
-    last_run: Option<LastRun>,
+    /// The last fit of every group, whichever window ran it.
+    pub(crate) fits: GroupFits,
+    /// The groups of the last "Run".
+    pub(crate) last_run: LastRun,
+    /// The group whose fit is on the screen.
+    shown: Option<Stamp>,
+    /// The current group at the last [`follow`](Self::follow).
+    followed: Option<Stamp>,
     /// When set, draw a draggable FT-window band on the graph so the current
     /// graph's range — kmin/kmax on the k / q / K+Q graphs, rmin/rmax on the R
     /// graph — can be set by dragging its edges. Off by default; the Autobk tab
@@ -1951,45 +1899,48 @@ impl Default for FeffitUi {
             report_view: None,
             text_view: None,
             param_undo: None,
-            last_run: None,
+            fits: GroupFits::default(),
+            last_run: LastRun::default(),
+            shown: None,
+            followed: None,
             show_range: false,
         }
     }
 }
 
 impl FeffitUi {
-    /// A fresh copy of just the fit *configuration* — paths, variables, the
-    /// transform, and the plot selection — with no result or computed plot. Used
-    /// to seed each per-group batch fit from the Feffit tab as a template that
-    /// can then be edited independently per group.
-    pub fn config_clone(&self) -> FeffitUi {
-        FeffitUi {
-            paths: self.paths.clone(),
-            params: self.param_values().into_iter().map(Numbered::new).collect(),
-            ft: self.ft.clone(),
-            space: self.space,
-            part: self.part,
-            selected_path: 0,
-            user_funcs: self.user_funcs.clone(),
-            fit_mode: self.fit_mode,
-            report_view: None,
-            text_view: None,
-            param_undo: None,
-            last_run: None,
-            show_range: false,
+    /// Forgets the fits of groups that were removed.
+    pub fn drop_removed(&mut self, groups: &Groups) {
+        self.fits.drop_removed(groups);
+        self.last_run.keep_those_in(&self.fits);
+    }
+
+    /// Puts the last fit of the group `of` on the screen: nothing, until it has
+    /// one.
+    pub fn show(&mut self, of: Stamp) {
+        self.shown = Some(of);
+    }
+
+    /// Puts the current group's own fit on the screen when another group was
+    /// made the current one. One without a fit leaves the fit that is there.
+    pub fn follow(&mut self, current: Option<Stamp>) {
+        let before = std::mem::replace(&mut self.followed, current);
+        let Some(now) = current.filter(|now| self.fits.of(*now).is_some()) else {
+            return;
+        };
+        if self.shown_fit().is_none() || before.is_some_and(|before| !before.same_group(now)) {
+            self.shown = current;
         }
     }
 
-    /// Adopt a background run's outcome into this editor: the fitted clone's
-    /// result, plot, and freshness snapshot. The fit ran on a [`config_clone`]
-    /// so the user could keep editing meanwhile; the snapshot came from the
-    /// clone's inputs, so [`result_is_stale`] stays correct — edits made while
-    /// the fit ran show the stale badge, unedited state does not.
-    ///
-    /// [`config_clone`]: Self::config_clone
-    /// [`result_is_stale`]: Self::result_is_stale
-    pub fn adopt_run(&mut self, fitted: FeffitUi) {
-        self.last_run = fitted.last_run;
+    /// The group whose fit is on the screen, if one is.
+    pub fn shown(&self) -> Option<Stamp> {
+        Some(self.shown_fit()?.of)
+    }
+
+    /// The fit on the screen.
+    pub fn shown_fit(&self) -> Option<&GroupFit> {
+        self.fits.of(self.shown?)
     }
 
     /// What a run started now would read.
@@ -2017,18 +1968,27 @@ impl FeffitUi {
         }
     }
 
-    /// Whether what the last run left on the screen, a fit or only its curves,
-    /// no longer matches the current inputs (a parameter, path, transform, or
-    /// mode it read was edited since). The Results box shows a warning badge
-    /// while this holds.
-    pub fn result_is_stale(&self) -> bool {
-        let last = self.last_run.as_ref();
-        last.is_some_and(|last| last.inputs != self.fit_inputs())
+    /// Tells whether a fit was made with the settings of now: no parameter,
+    /// path, transform or mode that it read was edited since. The settings that the
+    /// fits of one run share are compared once.
+    pub fn same_settings(&self) -> impl FnMut(&GroupFit) -> bool {
+        let now = self.fit_inputs();
+        let mut last: Option<(Arc<FitInputs>, bool)> = None;
+        move |fit| match &last {
+            Some((settings, same)) if Arc::ptr_eq(settings, &fit.settings) => *same,
+            _ => {
+                let same = *fit.settings == now;
+                last = Some((fit.settings.clone(), same));
+                same
+            }
+        }
     }
 
-    /// The one-line status of the last run, while its curves are drawn.
-    pub fn last_summary(&self) -> Option<&str> {
-        self.last_run.as_ref().map(|last| last.ran.summary.as_str())
+    /// Whether the fit on the screen was made with other settings than the
+    /// tab has now. The Results box shows a warning badge while this holds.
+    pub fn result_is_stale(&self) -> bool {
+        self.shown_fit()
+            .is_some_and(|fit| !self.same_settings()(fit))
     }
 
     /// The FT-window bounds `(min, max)` to draw as a draggable band for the
@@ -2062,14 +2022,9 @@ impl FeffitUi {
         }
     }
 
-    /// The last fit result, if a fit has been run.
+    /// The result on the screen, if a fit made it.
     pub fn result(&self) -> Option<&FeffitResult> {
-        Some(self.last_fit()?.1)
-    }
-
-    fn last_fit(&self) -> Option<(&LastRun, &FeffitResult)> {
-        let last = self.last_run.as_ref()?;
-        Some((last, last.ran.result.as_ref()?))
+        self.shown_fit()?.result()
     }
 
     pub fn global_params(&self) -> GlobalParams {
@@ -2092,9 +2047,9 @@ impl FeffitUi {
         self.fit_mode = mode;
     }
 
-    /// The last fit's plot arrays, if a fit has been run.
+    /// The curves on the screen.
     pub fn plot(&self) -> Option<&FeffitPlot> {
-        self.last_run.as_ref().map(|last| &last.ran.plot)
+        self.shown_fit()?.plot()
     }
 
     /// The active plot space and part.
@@ -2112,68 +2067,10 @@ impl FeffitUi {
         }
     }
 
-    /// A plain-text fit report (the Feffit_txt view): statistics, free
-    /// variables, derived constraints, and every path parameter with its
-    /// propagated uncertainty. Empty string when no fit has been run.
+    /// [`GroupFit::report_text`] of the fit on the screen.
     pub fn report_text(&self) -> String {
-        let Some((last, res)) = self.last_fit() else {
-            return String::new();
-        };
-        let mut s = String::new();
-        s.push_str("=== Fit statistics ===\n");
-        s.push_str(&format!("  n_independent  = {:.3}\n", res.n_idp));
-        s.push_str(&format!("  n_varys        = {}\n", res.nvarys));
-        s.push_str(&format!("  n_data         = {}\n", res.ndata));
-        s.push_str(&format!(
-            "  chi_square     = {}\n",
-            statistic(res.chi_square, 6)
-        ));
-        s.push_str(&format!(
-            "  reduced chi^2  = {}\n",
-            statistic(res.chi2_reduced, 6)
-        ));
-        s.push_str(&format!(
-            "  R-factor       = {}\n",
-            statistic(res.rfactor, 6)
-        ));
-        s.push_str(&format!("  Akaike (AIC)   = {:.4}\n", res.aic));
-        s.push_str(&format!("  Bayesian (BIC) = {:.4}\n", res.bic));
-        s.push_str(&format!("  n_function_evals = {}\n", res.nfev));
-        s.push_str(&format!("  termination info = {}\n", res.info));
-
-        s.push_str("\n=== Variables ===\n");
-        if let Some(why) = no_errors(res) {
-            s.push_str(&format!("  ({why})\n"));
-        }
-        for b in &res.best {
-            let (v, e) = value_and_error(b.value, b.stderr, 6);
-            s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", b.name));
-        }
-        if !res.derived.is_empty() {
-            s.push_str("\n=== Derived (constraints) ===\n");
-            for d in &res.derived {
-                let (v, e) = value_and_error(d.value, d.stderr, 6);
-                s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", d.name));
-            }
-        }
-
-        s.push_str("\n=== Path parameters ===\n");
-        let paths = last.inputs.paths();
-        for row in &paths {
-            s.push_str(&format!(
-                "  path{}: {}\n",
-                row.number,
-                row.told_from(&paths)
-            ));
-        }
-        for pp in &res.path_params {
-            let (v, e) = value_and_error(pp.value, pp.stderr, 6);
-            s.push_str(&format!(
-                "  ds{} path{} {:<8} = {v:>12} +/- {e}\n",
-                pp.dataset, paths[pp.path].number, pp.name
-            ));
-        }
-        s
+        self.shown_fit()
+            .map_or_else(String::new, GroupFit::report_text)
     }
 
     /// Text body for one of the "View …" result reports. Reports that need a
@@ -2195,7 +2092,8 @@ impl FeffitUi {
             return s;
         }
 
-        let Some((last, res)) = self.last_fit() else {
+        let fitted = (self.shown_fit()).and_then(|fit| Some((fit, fit.result()?)));
+        let Some((fit, res)) = fitted else {
             return "Run a fit first — this report needs fit results.".to_owned();
         };
         match kind {
@@ -2248,7 +2146,7 @@ impl FeffitUi {
             }
             ReportKind::PathSumm => {
                 let mut s = String::from("=== Path parameters ===\n");
-                let paths = last.inputs.paths();
+                let paths = fit.settings.paths();
                 let mut told = usize::MAX;
                 for pp in &res.path_params {
                     if pp.path != told {
@@ -2299,21 +2197,20 @@ impl FeffitUi {
         self.text_view = Some(TextView::File { name, text });
     }
 
-    /// What "Open log" shows: the last run's fit report, or what the run did
-    /// when it fitted nothing.
+    /// What "Open log" shows: the report of the fit on the screen, or what its
+    /// run did when it fitted nothing.
     fn log_text(&self) -> String {
         let report = self.report_text();
-        if report.is_empty() {
-            self.last_summary().unwrap_or("No fit result.").to_owned()
-        } else {
-            report
+        if !report.is_empty() {
+            return report;
         }
+        (self.shown_fit()).map_or_else(|| "No fit result.".to_owned(), GroupFit::told)
     }
 
     /// Apply a parsed [`FeffitInp`]'s non-path settings — FT windows, fit mode,
     /// user functions, and variables — replacing the current configuration. The
     /// path list is cleared; the app loads each `.dat` file and re-adds it with
-    /// [`add_inp_path`](Self::add_inp_path). Clears any stale result/plot.
+    /// [`add_inp_path`](Self::add_inp_path).
     ///
     /// The file describes the whole fit: without a word on them it is a fit, in
     /// R space, and the ranges it does not give are [`kept`](Applied::kept).
@@ -2393,13 +2290,7 @@ impl FeffitUi {
         self.paths.clear();
         self.selected_path = 0;
         self.param_undo = None;
-        self.clear_outcome();
         Ok(Applied { unresolved, kept })
-    }
-
-    /// Forget the last run's result and plot.
-    pub fn clear_outcome(&mut self) {
-        self.last_run = None;
     }
 
     /// Add a path loaded for a `Load inp` import, applying the `.inp`'s
@@ -2442,15 +2333,15 @@ impl FeffitUi {
         self.paths.push(row);
     }
 
-    /// Adopt the last fit's best-fit values as the new starting guesses of the
+    /// Adopt the best-fit values of the fit on the screen as the new starting guesses of the
     /// free variables, global or per-path (the EXAFS iterate-the-fit workflow).
     /// Records the previous values so [`undo_guess`](Self::undo_guess) can
     /// revert. Returns how many variables were updated.
     pub fn adopt_fit_as_guess(&mut self) -> usize {
-        let Some(LastRun { inputs, ran }) = &self.last_run else {
+        let Some(fit) = self.shown_fit() else {
             return 0;
         };
-        let (Some(model), Some(res)) = (&inputs.model, &ran.result) else {
+        let (Some(model), Some(res)) = (&fit.settings.model, fit.result()) else {
             return 0;
         };
         let best = res.best.iter();
@@ -2713,36 +2604,27 @@ impl FeffitUi {
         self.paths.iter().any(|p| p.enabled)
     }
 
-    /// Run the active [`FitMode`] against `g`'s χ(k), storing the result
-    /// (when fitting) and the data-vs-model plot arrays. Returns a one-line status
-    /// on success or an error message.
-    pub fn run_group(&mut self, g: &XasGroup) -> Result<String, String> {
-        // The result and plot always describe this run: a failure leaves none.
-        self.clear_outcome();
-        let inputs = self.fit_inputs();
-        let ran = inputs.run(g)?;
-        let summary = ran.summary.clone();
-        self.last_run = Some(LastRun { inputs, ran });
-        Ok(summary)
-    }
-
     #[cfg(test)]
     pub fn run(&mut self, k: &[f64], chi: &[f64]) -> Result<String, String> {
-        self.run_group(&XasGroup::from_chi("g", k.to_vec(), chi.to_vec()))
+        let groups = Groups::from(vec![XasGroup::from_chi("g", k.to_vec(), chi.to_vec())]);
+        let fit = GroupFit::run(groups.stamp(0), &groups[0], &Arc::new(self.fit_inputs()));
+        self.show(fit.of);
+        let ran = fit.ran.clone();
+        self.fits.keep(&groups, vec![fit]);
+        Ok(self.fit_inputs().told(&ran?))
     }
 
     /// Render the control column. Returns a [`FeffitAction`] for app-owned work.
     ///
     /// `show_all_fits` is the app-level "overlay every fitted group" flag (the
     /// AUTOBK "Show all groups" twin); its checkbox lives in the Graph section
-    /// and is shown only when `show_all_enabled` (more than one loaded group).
+    /// and is shown only when more than one group is loaded.
     pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
         show_all_fits: &mut bool,
-        show_all_enabled: bool,
-        fitted_group: Option<(usize, &XasGroup)>,
-        current_group: Option<(usize, &XasGroup)>,
+        groups: &Groups,
+        current: Option<usize>,
     ) -> Option<FeffitAction> {
         let mut action = None;
 
@@ -3156,9 +3038,8 @@ impl FeffitUi {
                     "Drag the kmin/kmax (k / q graph) or rmin/rmax (R graph) \
                      FT-window band on the graph to set the range",
                 );
-            // The Feffit twin of AUTOBK's "Show all groups": overlay every checked
-            // group's fit on the graph after a multi-group Run.
-            if show_all_enabled
+            // The Feffit twin of AUTOBK's "Show all groups".
+            if groups.len() > 1
                 && ui
                     .checkbox(show_all_fits, "Show all fits")
                     .on_hover_text(
@@ -3174,34 +3055,33 @@ impl FeffitUi {
         // --- Results (fit statistics + report pop-ups) --------------------
         rsplot::widget::form::group(ui, |ui| {
             // The results name the group they were fitted on: the box outlives
-            // a switch of the current group (the form's inputs are per-session,
-            // so no input changes and the parameter badge below stays quiet).
+            // a switch to a current group that has none.
+            let fit = self.shown_fit();
+            let placed = fit.and_then(|fit| Some((groups.place(fit.of)?, fit)));
             ui.horizontal(|ui| {
                 ui.strong("Results");
-                if let (Some(_), Some((_, g))) = (&self.last_run, fitted_group) {
-                    ui.weak(format!("— {}", g.label));
+                if let Some((i, _)) = placed {
+                    ui.weak(format!("— {}", groups[i].label));
                 }
             });
-            let current = current_group.map(|(i, _)| i);
-            let other =
-                fitted_group.filter(|(i, _)| self.last_run.is_some() && Some(*i) != current);
-            when_some(ui, other, |ui, (_, g)| {
+            let other = placed.filter(|(i, _)| Some(*i) != current);
+            when_some(ui, other, |ui, (i, _)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
                         "⚠ Run on {}; the current group is {} — Run to refresh.",
-                        g.label,
-                        current_group.map_or("none", |(_, g)| g.label.as_str())
+                        groups[i].label,
+                        current.map_or("none", |i| groups[i].label.as_str())
                     ),
                 );
             });
-            let changed = fitted_group.filter(|(_, g)| self.plot().is_some_and(|p| !p.is_of(g)));
-            when_some(ui, changed, |ui, (_, g)| {
+            let changed = placed.filter(|(i, fit)| !fit.is_of(groups, *i));
+            when_some(ui, changed, |ui, (i, _)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
                         "⚠ χ(k) of {} changed since this run — Run to refresh.",
-                        g.label
+                        groups[i].label
                     ),
                 );
             });
@@ -3213,6 +3093,9 @@ impl FeffitUi {
                     ui.visuals().warn_fg_color,
                     "⚠ Parameters changed since this run — Run to refresh.",
                 );
+            });
+            when_some(ui, fit.and_then(GroupFit::failure), |ui, why| {
+                ui.colored_label(crate::plot::RED, format!("Not fitted: {why}"));
             });
             when_some(ui, self.result(), |ui, res| {
                 ui.strong("Feffit out data");
@@ -3522,7 +3405,7 @@ mod tests {
         assert_eq!(sp.item("degen"), (12.0, Some(1.5)));
         assert_eq!(sp.item("sigma2"), (0.009, None));
         // reff+Δr ("" key): reff offset by Δr's value, carrying Δr's stderr.
-        let (v, e) = sp.item("");
+        let (v, e) = sp.item(REFF_PLUS_DELTAR);
         assert!((v - 2.53).abs() < 1e-12, "reff+delr value {v}");
         assert_eq!(e, Some(0.004));
         // A parameter not fitted reports the (0, 0) filler.
@@ -3864,32 +3747,6 @@ mod tests {
     }
 
     #[test]
-    fn config_clone_copies_config_and_fits_independently() {
-        let (k, chi) = cu_kchi();
-        let mut template = feffit_ui_with_paths();
-        template.run(&k, &chi).expect("template fit");
-        assert!(template.result().is_some());
-
-        // The clone carries the configuration (enabled paths) but no result.
-        let mut copy = template.config_clone();
-        assert!(copy.result().is_none(), "clone must not copy the result");
-        assert!(copy.has_enabled_path(), "clone must copy the paths");
-
-        // It fits on its own, and — same config, same data — matches the template
-        // (this is exactly the per-group batch's independent-fit guarantee).
-        copy.run(&k, &chi).expect("clone fit");
-        let a = template.result().unwrap();
-        let b = copy.result().unwrap();
-        assert_eq!(a.nvarys, b.nvarys);
-        assert!(
-            (a.rfactor - b.rfactor).abs() < 1e-9,
-            "independent fit of the same config diverged: {} vs {}",
-            a.rfactor,
-            b.rfactor
-        );
-    }
-
-    #[test]
     fn stale_badge_tracks_input_edits_since_the_fit() {
         let (k, chi) = cu_kchi();
         let mut ui = feffit_ui_with_paths();
@@ -3928,23 +3785,38 @@ mod tests {
     }
 
     #[test]
-    fn adopt_run_carries_result_and_freshness_from_the_fitted_clone() {
+    fn a_fit_is_stale_if_its_setup_was_changed_while_it_ran() {
         let (k, chi) = cu_kchi();
+        let groups = Groups::from(vec![XasGroup::from_chi("g", k, chi)]);
         let mut editor = feffit_ui_with_paths();
-        // The background-job flow: the fit runs on a config clone, the editor
-        // adopts the outcome. Unedited editor → the adopted result is fresh.
-        let mut worker = editor.config_clone();
-        worker.run(&k, &chi).expect("fit");
-        editor.adopt_run(worker);
-        assert!(editor.result().is_some(), "adopt carries the result");
-        assert!(!editor.result_is_stale(), "same config → fresh");
+        for edit in [0.0, 0.1] {
+            let settings = Arc::new(editor.fit_inputs());
+            let fit = GroupFit::run(groups.stamp(0), &groups[0], &settings);
+            editor.params[0].value += edit;
+            editor.fits.keep(&groups, vec![fit]);
+            editor.show(groups.stamp(0));
+            assert!(editor.result().is_some());
+            assert_eq!(editor.result_is_stale(), edit != 0.0);
+        }
+    }
 
-        // An edit made *while* the job ran: the adopted result shows stale.
-        let mut worker = editor.config_clone();
-        worker.run(&k, &chi).expect("fit");
-        editor.params[0].value += 0.1;
-        editor.adopt_run(worker);
-        assert!(editor.result_is_stale(), "edited during the fit → stale");
+    #[test]
+    fn a_group_made_the_current_one_shows_its_own_fit_if_it_has_one() {
+        let (k, chi) = cu_kchi();
+        let group = |label: &str| XasGroup::from_chi(label, k.clone(), chi.clone());
+        let groups = Groups::from(["A", "B", "none"].map(group).to_vec());
+        let mut ui = FeffitUi::default();
+        let settings = Arc::new(ui.fit_inputs());
+        let fit = |i| GroupFit::run(groups.stamp(i), &groups[i], &settings);
+        ui.follow(Some(groups.stamp(1)));
+        assert!(ui.shown_fit().is_none());
+        ui.fits.keep(&groups, vec![fit(0), fit(1)]);
+        ui.show(groups.stamp(0));
+        // A run of another group than the current one stays on the screen.
+        for (current, shown) in [(1, "A"), (1, "A"), (2, "A"), (1, "B"), (2, "B"), (0, "A")] {
+            ui.follow(Some(groups.stamp(current)));
+            assert_eq!(ui.shown_fit().unwrap().label, shown, "{current}");
+        }
     }
 
     #[test]
@@ -4325,7 +4197,7 @@ mod tests {
         fit.ft.kmax = 22.0;
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, f: &mut FeffitUi| {
-                f.controls(ui, &mut false, false, None, None);
+                f.controls(ui, &mut false, &Groups::default(), None);
             },
             fit,
         );
@@ -4626,8 +4498,7 @@ mod tests {
         let mut ui = feffit_ui_with_paths();
         ui.run(&k, &chi).expect("fit should run");
 
-        let last = ui.last_run.as_ref().unwrap();
-        let saved = last.inputs.saved_paths(&last.ran);
+        let saved = ui.shown_fit().unwrap().saved_paths();
         assert_eq!(saved.len(), 2, "both enabled paths are saved");
         assert_eq!(saved[0].number, 1);
         assert_eq!(saved[1].number, 2);
@@ -4642,7 +4513,7 @@ mod tests {
             assert!(degen > 0.0, "degen present: {degen}");
             let (delr, _) = sp.item("deltar");
             // reff+Δr is the bond distance: reff offset by the fitted Δr.
-            let (bond, _) = sp.item("");
+            let (bond, _) = sp.item(REFF_PLUS_DELTAR);
             assert!(
                 (bond - (sp.reff + delr)).abs() < 1e-9,
                 "reff+delr = reff + Δr: {bond} vs {}",

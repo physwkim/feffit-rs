@@ -107,7 +107,7 @@ fn cases(path: &std::path::Path) -> Vec<(&'static str, Calls, &'static str)> {
                 ("feffit_batch", json!({"action": "run_all", "path_to": 1})),
                 ("remove_paths", json!({"indices": [0]})),
             ],
-            "the batch fit of 3 groups",
+            "the fit of 3 groups",
         ),
         (
             "wavelet",

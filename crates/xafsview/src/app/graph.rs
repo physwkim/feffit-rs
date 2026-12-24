@@ -5,9 +5,10 @@
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::derivative_gaps;
 
-use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap, unfocused_runs};
-use crate::feffit_ui::{FeffitPlot, PlotPart, PlotSpace};
+use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap};
+use crate::feffit_ui::{PlotPart, PlotSpace};
 use crate::reduce_ui::GraphType;
+use crate::session::Stamp;
 use crate::widgets::{extent, signal_unit};
 
 /// The writes to the group list and the settings the shared plot was last drawn
@@ -22,6 +23,7 @@ pub(super) struct DrawnFrom {
     show_bkg: bool,
     stack: f64,
     fit: (PlotSpace, PlotPart),
+    fit_of: Option<Stamp>,
     show_all_fits: bool,
 }
 
@@ -61,6 +63,7 @@ impl XafsViewApp {
             show_bkg: self.show_bkg,
             stack: self.stack,
             fit: self.feffit.plot_selection(),
+            fit_of: self.feffit.shown(),
             show_all_fits: self.feffit_show_all_fits,
         }
     }
@@ -351,78 +354,42 @@ impl XafsViewApp {
     /// Redraw the shared plot with the last fit's data vs model in the selected
     /// space/part.
     fn replot_feffit(&mut self) {
-        // The Feffit tab's own graph: the focused fit's data-vs-model base curves,
-        // plus every batch run overlaid after a Feffit batch (like Multiple_data
-        // on Autobk). Plot Data is a separate window now and draws its loaded files
-        // onto its own graph.
+        // The Feffit tab's own graph: the data-vs-model base curves of the fit on
+        // the screen, and those of the others over them. Plot Data is a separate
+        // window now and draws its loaded files onto its own graph.
         self.plot.begin_declare();
         self.replot_feffit_base();
-        // The Feffit-tab "Show all fits" overlay (AUTOBK "Show all groups" twin):
-        // every group fitted by the last tab Run.
-        if self.feffit_show_all_fits {
-            self.overlay_tab_run_fits();
-        }
-        if self.feffit_batch.show_on_graph() {
-            self.overlay_feffit_runs();
-        }
+        self.overlay_other_fits();
         self.plot.commit_declare();
         self.mark_glitches();
     }
 
-    /// Overlay every Feffit-batch run's data + model curves for the selected
-    /// space/part onto the shared graph — the batch-comparison view. The tab's own
-    /// focused fit is already drawn by [`replot_feffit_base`](Self::replot_feffit_base), so the run matching
-    /// its group is skipped; the others use palette colours past the focused fit's,
-    /// each legended by group label (`"<label> data"` / `"<label> fit"`).
-    fn overlay_feffit_runs(&mut self) {
+    /// Overlay the fits of the other groups in the selected space/part, each in
+    /// palette colours and legended by group label: those of the tab's last run
+    /// with its "Show all fits", those of the batch's with the batch window's.
+    fn overlay_other_fits(&mut self) {
+        let groups = &self.session.groups;
         let (space, part) = self.feffit.plot_selection();
-        Self::overlay_fit_plots(
-            &mut self.plot,
-            space,
-            part,
-            self.feffit_tab_run.focused_place(&self.session.groups),
-            self.feffit_batch.runs_with_plots(&self.session.groups),
-        );
-    }
-
-    /// Overlay every fit from the last Feffit tab "Run" — the AUTOBK "Show all
-    /// groups" twin for the Feffit tab. The focused group is drawn prominently by
-    /// [`replot_feffit_base`](Self::replot_feffit_base) and skipped here.
-    fn overlay_tab_run_fits(&mut self) {
-        let (space, part) = self.feffit.plot_selection();
-        Self::overlay_fit_plots(
-            &mut self.plot,
-            space,
-            part,
-            self.feffit_tab_run.focused_place(&self.session.groups),
-            self.feffit_tab_run.placed(&self.session.groups),
-        );
-    }
-
-    /// Overlay a set of fits `(group index, group, plot)` onto the shared Feffit
-    /// graph in the selected `space`/`part`, each in a palette colour and
-    /// legended by label. The `focused` group is skipped — its base curves are
-    /// already drawn. Shared
-    /// by the tab-Run overlay ([`overlay_tab_run_fits`](Self::overlay_tab_run_fits)) and the batch overlay
-    /// ([`overlay_feffit_runs`](Self::overlay_feffit_runs)).
-    fn overlay_fit_plots<'a>(
-        plot: &mut crate::plot::Plot,
-        space: PlotSpace,
-        part: PlotPart,
-        focused: Option<usize>,
-        runs: impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)>,
-    ) {
+        let shown = self.feffit.shown();
+        let others = (self.feffit.fits.placed(groups)).filter(|(_, fit)| {
+            Some(fit.of) != shown
+                && (self.feffit_show_all_fits && self.feffit.last_run.has(fit.of)
+                    || self.feffit_batch.show_on_graph() && self.feffit_batch.last_run.has(fit.of))
+        });
         let mut j = 0usize;
-        for (g, p) in unfocused_runs(focused, runs) {
-            let label = p.legend(g);
+        for (i, fit) in others {
+            let Some(p) = fit.plot() else {
+                continue;
+            };
+            let label = p.legend(&groups[i]);
             let (x, data_y, model_y, _xl, _yl) = p.series(space, part);
             if x.is_empty() {
                 continue;
             }
             let (data_color, fit_color) = crate::plot_data::overlay_fit_colors(j);
-            plot.add_curve_with_legend(&x, &data_y, data_color, format!("{label} data"));
+            (self.plot).add_curve_with_legend(&x, &data_y, data_color, format!("{label} data"));
             if p.has_model {
-                plot.add_curve_with_legend(&x, &model_y, fit_color, format!("{label} fit"));
+                (self.plot).add_curve_with_legend(&x, &model_y, fit_color, format!("{label} fit"));
             }
             j += 1;
         }
@@ -446,10 +413,9 @@ impl XafsViewApp {
             return;
         };
         // Same orientation rule as the Autobk graph: name the focused fit.
-        let label = self
-            .feffit_tab_run
-            .focused_place(&self.session.groups)
-            .map(|i| p.legend(&self.session.groups[i]));
+        let groups = &self.session.groups;
+        let shown = self.feffit.shown().and_then(|of| groups.place(of));
+        let label = shown.map(|i| p.legend(&groups[i]));
         self.plot
             .set_graph_title(label.as_deref().unwrap_or("Feffit"));
         let has_model = p.has_model;

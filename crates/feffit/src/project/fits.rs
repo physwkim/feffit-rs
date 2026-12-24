@@ -6,7 +6,6 @@ use super::record::{Stored, if_known, known};
 use super::tree::{Data, Grid, Group, Member, Value};
 use crate::feffdat::{FeffPath, PathParams};
 use crate::fit::{Best, FeffitResult, NoErrors, PathParam};
-use crate::outputs::XafsOutput;
 use crate::record;
 use crate::transform::FitSpace;
 
@@ -179,34 +178,4 @@ record! {
         dataset: place,
         path: place as "place_in_paths",
     }
-}
-
-record! {
-    struct XafsOutput: "NXcollection" {}
-    "chi_r": "NXdata" {
-        r in "angstrom",
-        chir_mag as "magnitude",
-        chir_re as "real",
-        chir_im as "imaginary",
-        chir_pha as "phase" in "radian",
-    }
-    "chi_q": "NXdata" {
-        q in "1/angstrom",
-        chiq_mag as "magnitude",
-        chiq_re as "real",
-        chiq_im as "imaginary",
-        chiq_pha as "phase" in "radian",
-    }
-    with transforms
-}
-
-fn transforms(_: &XafsOutput, group: &mut Group) -> Done<()> {
-    let drawn = ["magnitude", "real", "imaginary"];
-    for (section, axis) in [("chi_r", "chi_r/r"), ("chi_q", "chi_q/q")] {
-        for name in drawn.into_iter().chain(["phase"]) {
-            group.check_length(&format!("{section}/{name}"), axis)?;
-        }
-        group.plot(section, axis, &drawn);
-    }
-    Ok(())
 }
