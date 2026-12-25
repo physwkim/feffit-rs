@@ -73,15 +73,25 @@ thread_local! {
 }
 
 /// Run by the loader before `main`, hence before any thread of a test.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 #[used]
-#[unsafe(link_section = ".init_array")]
-static OFF_THE_DESKTOP: extern "C" fn() = off_the_desktop;
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+static BEFORE_MAIN: extern "C" fn() = before_main;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+extern "C" fn before_main() {
+    #[cfg(target_os = "linux")]
+    off_the_desktop();
+    // The app's `main` does this, but a test program has a `main` of its own,
+    // and Windows cannot fork: FEFF10 runs each stage in this program again.
+    feffit::feffrun::init_worker();
+}
 
 /// Leaves the process no session bus, display or program to reach a dialog,
 /// the clipboard or a printer by. A bus or `PATH` left unset has a default.
 #[cfg(all(test, target_os = "linux"))]
-extern "C" fn off_the_desktop() {
+fn off_the_desktop() {
     // SAFETY: no other thread runs yet that could read the environment.
     unsafe {
         std::env::remove_var("DISPLAY");
