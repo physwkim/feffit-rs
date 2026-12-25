@@ -77,7 +77,7 @@ jobs:
         # larch-parity test runs too.
         env:
           FEFF8L_DIR: ${{ github.workspace }}/crates/xafsview/assets/feff8l/linux64
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --no-fail-fast
 
       - name: Doctests
         run: cargo test --doc --workspace
