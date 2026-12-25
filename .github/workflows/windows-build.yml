@@ -150,6 +150,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
+      - uses: taiki-e/install-action@nextest
+
       - name: Install MSYS2 + gfortran runtime
         uses: msys2/setup-msys2@v2
         with:
@@ -164,11 +166,13 @@ jobs:
       # libgfortran under /mingw64, and feff10-sys fetches the prebuilt
       # libfeff10-windows-x86_64.a (verified against this hash) on first build.
       # FEFF8L_DIR points the feff8l pipeline test at the vendored win64 exes.
-      # --nocapture surfaces the "RAN feff8l pipeline: N feffNNNN.dat" and
+      # --success-output surfaces the "RAN feff8l pipeline: N feffNNNN.dat" and
       # "RAN feff10 pipeline ..." stderr lines (and, if feff8l ever regressed,
       # its "SKIP" line), so the log proves both backends actually ran on
       # Windows rather than self-skipping — which would otherwise still count
       # as a green pass.
+      # nextest gives each test a process of its own: Direct3D ends the process
+      # on some errors, and in `cargo test` the tests still to come with it.
       - name: Test workspace (GNU target)
         shell: msys2 {0}
         env:
@@ -179,4 +183,13 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: 0
         run: |
           export PATH="/c/Users/runneradmin/.cargo/bin:/mingw64/bin:$PATH"
-          cargo test --workspace --no-fail-fast --target x86_64-pc-windows-gnu -- --nocapture
+          cargo nextest run --workspace --no-fail-fast --success-output immediate --target x86_64-pc-windows-gnu
+
+      - name: Doctests
+        shell: msys2 {0}
+        env:
+          FEFF10_LIB_SHA256: 1eb28ccd35ff4214b4ebbbb97f669efb27cdc31f882ebe65f5d6098040b4d4c5
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          export PATH="/c/Users/runneradmin/.cargo/bin:/mingw64/bin:$PATH"
+          cargo test --doc --workspace --target x86_64-pc-windows-gnu
