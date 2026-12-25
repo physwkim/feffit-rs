@@ -22818,12 +22818,15 @@ fn sweep_draws_numbers_of_any_size() {
 }
 
 /// Every string of every tool: one that names nothing its field holds is
-/// refused, quoted, and the call changes nothing, but for those [`FREE`] lets
-/// be any text.
+/// refused, quoted or with what the system says of a file that is not there,
+/// and the call changes nothing, but for those [`FREE`] lets be any text.
 #[test]
 fn sweep_refuses_strings_that_name_nothing() {
     let mut bench = ToolBench::new("sweepstring");
-    let nothing = json!(bench.dir.join("no such").join("thing"));
+    let nothing = bench.dir.join("nowhere").join("thing");
+    let missing = std::fs::read(&nothing).unwrap_err();
+    let missing = missing.to_string().to_lowercase();
+    let nothing = json!(nothing);
     let calls = all_tool_args()
         .into_iter()
         .filter(|(tool, path, schema)| is_a(schema, "string") && !is_free(tool, path))
@@ -22831,7 +22834,8 @@ fn sweep_refuses_strings_that_name_nothing() {
             let args = bench.example_with(&tool, &path, &nothing);
             let says = match (tool.as_str(), path.as_str()) {
                 ("watcher", "dir") => "directory does not exist",
-                _ => "no such",
+                ("athena" | "feffit_file" | "theory", "path") => &missing,
+                _ => "nowhere",
             };
             (tool, args, says.to_owned())
         })
