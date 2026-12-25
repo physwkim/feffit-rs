@@ -1,13 +1,11 @@
 //! The `xafsview` executable must double as a FEFF10 stage worker.
 //!
-//! FEFF10 runs every stage in a fresh process. Where it cannot fork — Windows,
-//! and macOS once AppKit is initialized — it re-executes the running executable
-//! with `FEFF10_WORKER_STAGE` / `FEFF10_WORKER_DIR` set and expects that
-//! process to run the one stage and exit. `main` arranges this by calling
+//! FEFF10 runs every stage in a fresh process: it re-executes the running
+//! executable with `FEFF10_WORKER_STAGE` / `FEFF10_WORKER_DIR` set and expects
+//! that process to run the one stage and exit. `main` arranges this by calling
 //! `feffit::feffrun::init_worker()` before anything else; without it the GUI
-//! would start instead, and every FEFF10 run on those hosts fails before its
-//! first stage. Spawn the built binary the way feff10 does and check that it
-//! behaves as the `rdinp` stage.
+//! would start instead. Spawn the built binary the way feff10 does and check
+//! that it behaves as the `rdinp` stage.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

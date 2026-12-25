@@ -83,8 +83,8 @@ static BEFORE_MAIN: extern "C" fn() = before_main;
 extern "C" fn before_main() {
     #[cfg(target_os = "linux")]
     off_the_desktop();
-    // The app's `main` does this, but a test program has a `main` of its own,
-    // and Windows cannot fork: FEFF10 runs each stage in this program again.
+    // The app's `main` does this, but a test program has a `main` of its own:
+    // FEFF10 runs each stage in this program again.
     feffit::feffrun::init_worker();
 }
 
