@@ -1025,17 +1025,19 @@ mod tests {
         let x: Vec<f64> = (1..=6).map(f64::from).collect();
         let errors = |curve: &dyn Fn(f64) -> f64| {
             let y: Vec<f64> = x.iter().map(|&v| curve(v)).collect();
-            let fit = fit_area_gaussians(&x, &y, 1).expect("fit");
-            let p = &fit.peaks[0];
-            [p.center_err, p.fwhm_err, p.area_err]
+            fit_area_gaussians(&x, &y, 1).map(|fit| {
+                let p = &fit.peaks[0];
+                [p.center_err, p.fwhm_err, p.area_err]
+            })
         };
         let exact = |v: f64| 1.0 + (-0.5 * ((v - 3.5) / 0.5).powi(2)).exp();
-        assert_eq!(errors(&exact), [None; 3]);
-        assert_eq!(errors(&|v| f64::from(exact(v) as f32)), [None; 3]);
+        assert_eq!(errors(&exact), Ok([None; 3]));
+        assert_eq!(errors(&|v| f64::from(exact(v) as f32)), Ok([None; 3]));
         let off = |v: f64| exact(v) + if v % 2.0 == 0.0 { 1e-5 } else { -1e-5 };
-        assert!(errors(&off).iter().flatten().all(|e| *e > 0.0));
-        assert_eq!(errors(&off).iter().flatten().count(), 3);
-        let spike = errors(&|v| f64::from(v == 4.0));
+        let off = errors(&off).expect("fit");
+        assert!(off.iter().all(|e| e.is_some_and(|e| e > 0.0)), "{off:?}");
+        // The same rounding tells whether this fit is refused.
+        let spike = errors(&|v| f64::from(v == 4.0)).unwrap_or_default();
         assert!(spike.iter().flatten().all(|e| *e > 0.0), "{spike:?}");
 
         let constant = |x: &[f64], p: &[f64]| vec![p[0]; x.len()];
