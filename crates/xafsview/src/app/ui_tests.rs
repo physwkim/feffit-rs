@@ -32,6 +32,41 @@ fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
     h.run();
 }
 
+/// The turn of one app of a test that sweeps several, each on a thread of its
+/// own: as many run as there are processors. All at once they take more memory
+/// than CI's Windows has, and FEFF gets no time beside them.
+struct Turn;
+
+static TURNS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+impl Turn {
+    fn wait() -> Self {
+        let most = std::thread::available_parallelism().map_or(1, usize::from);
+        let (taken, given_back) = &TURNS;
+        let taken = taken.lock().unwrap();
+        *given_back
+            .wait_while(taken, |taken| *taken >= most)
+            .unwrap() += 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap() -= 1;
+        TURNS.1.notify_one();
+    }
+}
+
+/// A thread of `sweep`, once it has its [`Turn`].
+fn in_turn<T>(sweep: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    move || {
+        let _turn = Turn::wait();
+        sweep()
+    }
+}
+
 /// Step frames until the background job has been applied and the last frame
 /// wants no other. The first step delivers a queued click, which is what
 /// starts the job.
@@ -1281,7 +1316,8 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
     };
     let found: Vec<String> = std::thread::scope(|s| {
         let left = &left;
-        let runs = ways.map(|(how, leave, made)| (how, s.spawn(move || left(leave, made))));
+        let runs =
+            ways.map(|(how, leave, made)| (how, s.spawn(in_turn(move || left(leave, made)))));
         runs.into_iter()
             .filter_map(|(how, run)| Some(format!("{how}: {}", run.join().unwrap()?)))
             .collect()
@@ -7517,11 +7553,14 @@ mod output_files {
             }
         }
         let failed: Vec<String> = std::thread::scope(|scope| {
-            let mut runs = vec![("named".to_owned(), scope.spawn(|| sweep_named(&named)))];
+            let mut runs = vec![(
+                "named".to_owned(),
+                scope.spawn(in_turn(|| sweep_named(&named))),
+            )];
             for (tool, ready, run, unmarked) in chosen {
                 let thread = std::thread::Builder::new().name(tool.clone());
                 let name = tool.clone();
-                let sweep = move || sweep_chosen(&name, ready, run, unmarked);
+                let sweep = in_turn(move || sweep_chosen(&name, ready, run, unmarked));
                 runs.push((tool, thread.spawn_scoped(scope, sweep).unwrap()));
             }
             runs.into_iter()
@@ -8215,7 +8254,7 @@ mod output_files {
             files.collect::<Vec<_>>()
         };
         let (of_plain, of_rough) = std::thread::scope(|scope| {
-            let of_plain = scope.spawn(|| written(&plain));
+            let of_plain = scope.spawn(in_turn(|| written(&plain)));
             let of_rough = written(rough);
             (of_plain.join().unwrap(), of_rough)
         });
@@ -15736,7 +15775,7 @@ mod held_results {
                 .flat_map(|case| (0..case.parts).map(move |part| (case, part)))
                 .map(|(case, part)| {
                     let said = &said;
-                    s.spawn(move || sweep_settings(case, part, said))
+                    s.spawn(in_turn(move || sweep_settings(case, part, said)))
                 })
                 .collect();
             runs.into_iter().flat_map(found_by).collect()
@@ -16081,7 +16120,7 @@ mod held_results {
         let (some, others) = windows.split_at(windows.len() / 2);
         let found: Vec<String> = std::thread::scope(|s| {
             let runs = [(some, true), (some, false), (others, true), (others, false)]
-                .map(|(windows, open)| s.spawn(move || sweep_marks(windows, open)));
+                .map(|(windows, open)| s.spawn(in_turn(move || sweep_marks(windows, open))));
             runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
@@ -16978,14 +17017,14 @@ mod held_results {
         let sweeps: Vec<_> = std::thread::scope(|s| {
             let runs = (0..threads).map(|i| {
                 let mine = all.iter().skip(i).step_by(threads);
-                s.spawn(move || {
+                s.spawn(in_turn(move || {
                     let mut sweep = KeyboardSweep::new(&format!("keyboard {i}"));
                     for of in mine {
                         sweep.run(of);
                     }
                     std::fs::remove_dir_all(&sweep.bench.dir).unwrap();
                     (sweep.found, sweep.renamed)
-                })
+                }))
             });
             let runs: Vec<_> = runs.collect();
             runs.into_iter().map(|run| run.join().unwrap()).collect()
@@ -17553,9 +17592,9 @@ mod held_results {
             let cases = CASES.iter().map(|case| (case, Tab::Autobk));
             let mut runs: Vec<_> = cases
                 .chain(views)
-                .map(|(case, tab)| s.spawn(move || sweep_untouched(case, tab)))
+                .map(|(case, tab)| s.spawn(in_turn(move || sweep_untouched(case, tab))))
                 .collect();
-            runs.push(s.spawn(font_size_untouched));
+            runs.push(s.spawn(in_turn(font_size_untouched)));
             runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
@@ -17576,7 +17615,7 @@ mod held_results {
         let found: Vec<String> = std::thread::scope(|s| {
             let runs: Vec<_> = CASES
                 .iter()
-                .map(|case| s.spawn(move || sweep(case)))
+                .map(|case| s.spawn(in_turn(move || sweep(case))))
                 .collect();
             runs.into_iter().flat_map(found_by).collect()
         });
@@ -22894,7 +22933,7 @@ fn sweep_checks_a_group_kept_from_a_call_before() {
         let runs: Vec<_> = (0..3)
             .map(|n| {
                 let (next, kept) = (&next, &kept);
-                s.spawn(move || {
+                s.spawn(in_turn(move || {
                     let mut bench = ToolBench::new(&format!("sweepkept{n}"));
                     let mut wrong = Vec::new();
                     let kept = kept(&bench);
@@ -22912,7 +22951,7 @@ fn sweep_checks_a_group_kept_from_a_call_before() {
                     }
                     std::fs::remove_dir_all(&bench.dir).unwrap();
                     wrong
-                })
+                }))
             })
             .collect();
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
@@ -23572,7 +23611,7 @@ fn sweep_a_call_changes_only_the_field_it_gives() {
         let runs: Vec<_> = (0..4)
             .map(|n| {
                 let (next, of_examples) = (&next, &of_examples);
-                s.spawn(move || {
+                s.spawn(in_turn(move || {
                     let mut bench = ToolBench::new(&format!("sweepfields{n}"));
                     let (examples, unknown) = of_examples(&bench);
                     let mut wrong = if n == 0 { unknown } else { Vec::new() };
@@ -23587,7 +23626,7 @@ fn sweep_a_call_changes_only_the_field_it_gives() {
                     }
                     std::fs::remove_dir_all(&bench.dir).unwrap();
                     wrong
-                })
+                }))
             })
             .collect();
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
