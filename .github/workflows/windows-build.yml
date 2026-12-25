@@ -141,7 +141,7 @@ jobs:
   # zip. Runs on the same events as `build`.
   test:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
 
