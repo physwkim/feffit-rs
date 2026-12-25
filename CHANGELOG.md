@@ -234,6 +234,8 @@ versioned independently.
   they take `_2`, `_3`, … instead.
 - Save Items no longer replaces a table that holds groups not in the
   current run; it writes `save_items_2_*.txt` instead.
+- A FEFF10 run that FEFF gives up on ends with its error on Linux too; it
+  could wait without end, and any FEFF run after it.
 - A FEFF run no longer replaces other files in the Atoms folder, nor
   lists path files left there by an earlier run; a run with different
   results goes to a `feff_2`, `feff_3`, … folder inside it.

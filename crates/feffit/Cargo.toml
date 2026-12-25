@@ -45,8 +45,8 @@ xraydb = { workspace = true }
 
 # The FEFF10 end-to-end tests own their `main`: the stage-worker hook has to be
 # the first statement of the *test binary's* `main`, because feff10 re-executes
-# the current executable as a single-stage worker on Windows (libtest's `main`
-# would run the whole suite in that child instead of the stage).
+# the current executable as a single-stage worker (libtest's `main` would run
+# the whole suite in that child instead of the stage).
 [[test]]
 name = "feff10_pipeline"
 harness = false

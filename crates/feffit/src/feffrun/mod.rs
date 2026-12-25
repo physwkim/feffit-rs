@@ -42,14 +42,16 @@
 //! # The FEFF10 stage worker
 //!
 //! FEFF's Fortran modules keep allocated state between stages, so [`Feff10`]
-//! gives every stage its own process: a `fork()` on Unix, and otherwise a
-//! re-execution of the host executable as a single-stage worker — always on
-//! Windows, and on macOS once AppKit is initialized (a forked GUI process
-//! aborts in the Objective-C runtime). The re-execution only works if the
-//! host recognises when it *is* the worker, which is what [`init_worker`]
-//! does: every executable that runs [`Feff10`] must call it as the first
-//! statement of `main()`. Without it the pipeline fails on those hosts with
-//! a configuration error before any stage runs.
+//! gives every stage its own process: a re-execution of the host executable as
+//! a single-stage worker. That only works if the host recognises when it *is*
+//! the worker, which is what [`init_worker`] does: every executable that runs
+//! [`Feff10`] must call it as the first statement of `main()`. Without it a
+//! stage is a `fork()` of the host where that is an option. On Windows, and on
+//! macOS once AppKit is initialized (a forked GUI process aborts in the
+//! Objective-C runtime), it is not, and the pipeline fails with a
+//! configuration error before any stage runs. A forked stage that FEFF gives
+//! up on also runs the host's exit handlers, without the host's threads: one
+//! that waits for a thread, as a graphics driver's may, never ends.
 //!
 //! # Locating the executables
 //!
@@ -265,8 +267,8 @@ impl Feff8l {
 ///
 /// Available only with the **`feff10`** cargo feature. Unlike [`Feff8l`],
 /// FEFF10 needs no external executables: the `feff10` crate compiles the FEFF10
-/// Fortran into this binary and runs each stage in a fresh process (a fork, or
-/// a re-execution of this binary as a stage worker), writing the same
+/// Fortran into this binary and runs each stage in a fresh process (a
+/// re-execution of this binary as a stage worker), writing the same
 /// `feffNNNN.dat` files into the working directory. The host executable must
 /// call [`init_worker`] first thing in `main()`; see the module docs.
 #[cfg(feature = "feff10")]
@@ -282,9 +284,9 @@ pub struct Feff10 {
 /// When the current process was spawned by [`Feff10`] as a stage worker, this
 /// runs that single FEFF stage and exits — it never returns. Otherwise it
 /// records that the hook is installed and returns at once. Without the hook,
-/// [`Feff10`] fails with a configuration error wherever a fork is not an
-/// option (Windows; macOS with AppKit initialized). A no-op without the
-/// `feff10` feature.
+/// [`Feff10`] forks the host, and fails with a configuration error wherever a
+/// fork is not an option (Windows; macOS with AppKit initialized); see the
+/// module docs. A no-op without the `feff10` feature.
 pub fn init_worker() {
     #[cfg(feature = "feff10")]
     feff10::worker::init();
@@ -315,7 +317,20 @@ impl Feff10 {
         // interface) holds for any feff.inp.
         let content = ensure_path_output(&content);
         written_by(workdir, || {
-            let run = feff10::run_str(&content, workdir);
+            use feff10::config::StageIsolation;
+            let isolation = if feff10::worker::installed() {
+                StageIsolation::Worker
+            } else {
+                StageIsolation::Auto
+            };
+            let run = feff10::FeffInput::parse(&content).and_then(|input| {
+                let config = feff10::FeffConfigBuilder::new()
+                    .work_dir(workdir)
+                    .input(input)
+                    .stage_isolation(isolation)
+                    .build()?;
+                feff10::FeffPipeline::new(config).run()
+            });
             run.map(|_| ()).map_err(|e| FeffError::Backend {
                 backend: "feff10",
                 message: e.to_string(),
