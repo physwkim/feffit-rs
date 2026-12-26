@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::widgets::{file_name_of, select_list};
+use crate::status_log::{LogEntry, StatusLog};
+use crate::widgets::{file_name_of, keyed_row, select_list, when_some};
 
 /// Folder navigation plus the two-pane transfer list.
 ///
@@ -24,6 +25,7 @@ use crate::widgets::{file_name_of, select_list};
 /// folders into one selection; only the *Available* listing follows the folder.
 /// Each staged file carries the host's tag `T` for it, given when it was staged
 /// (Plot Data's graph item, which the selector may have left since).
+#[derive(Clone)]
 pub struct FileBrowser<T = ()> {
     /// The folder being browsed.
     dir: Option<PathBuf>,
@@ -215,7 +217,7 @@ impl<T: Clone> FileBrowser<T> {
                 .on_hover_text("Jump to a folder outside this tree")
                 .clicked()
             {
-                let mut fd = rfd::FileDialog::new();
+                let mut fd = crate::desktop::FileDialog::new();
                 if let Some(dir) = self.dir.as_ref() {
                     fd = fd.set_directory(dir);
                 }
@@ -235,15 +237,19 @@ impl<T: Clone> FileBrowser<T> {
                 }
             }
         });
-        if !self.subdirs.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for d in &self.subdirs {
-                    if ui.small_button(format!("📁 {}", file_name_of(d))).clicked() {
-                        nav = Some(d.clone());
+        let subdirs = Some(&self.subdirs).filter(|dirs| !dirs.is_empty());
+        when_some(ui, subdirs, |ui, subdirs| {
+            // One key for all: a wrapped row takes no scope for each.
+            keyed_row(ui, subdirs, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for d in subdirs {
+                        if ui.small_button(format!("📁 {}", file_name_of(d))).clicked() {
+                            nav = Some(d.clone());
+                        }
                     }
-                }
+                })
             });
-        }
+        });
         match nav {
             Some(target) => {
                 // The staged set survives navigation so files can be gathered
@@ -256,7 +262,8 @@ impl<T: Clone> FileBrowser<T> {
         }
     }
 
-    /// Render the two panes and the transfer buttons. `keep` is the same
+    /// Render the two panes under their headers and the transfer buttons
+    /// between them, in the width there is. `keep` is the same
     /// predicate [`refresh`](Self::refresh) takes — the lists are re-listed in
     /// place when a button changes them — and `=>` stages under `tag`. Returns
     /// whether the staged set changed.
@@ -274,18 +281,22 @@ impl<T: Clone> FileBrowser<T> {
         let mut do_clear = false;
         let mut do_delete = false;
 
-        let pane_w = ((ui.available_width() - 72.0) * 0.5).max(150.0);
+        // The buttons are as wide as their text and the right pane takes what
+        // they leave, so this only sets how even the two panes are.
+        let buttons_w = 76.0;
+        let left_w = ((ui.available_width() - buttons_w) * 0.5).max(0.0);
 
         ui.horizontal_top(|ui| {
             // LEFT — Available Data.
             ui.vertical(|ui| {
-                ui.set_width(pane_w);
+                ui.set_width(left_w);
+                ui.strong("Available Data");
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{}_avail", self.id))
                     .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_min_width(pane_w);
+                        ui.set_min_width(ui.available_width());
                         let avail = self.available.clone();
                         select_list(ui, &avail, &mut self.avail_hi, &mut self.avail_anchor);
                     });
@@ -293,7 +304,8 @@ impl<T: Clone> FileBrowser<T> {
 
             // MIDDLE — transfer buttons.
             ui.vertical(|ui| {
-                ui.add_space(8.0);
+                let header_h = ui.text_style_height(&egui::TextStyle::Body);
+                ui.add_space(header_h + ui.spacing().item_spacing.y + 8.0);
                 if ui
                     .button("=>")
                     .on_hover_text("Stage highlighted for loading")
@@ -326,23 +338,25 @@ impl<T: Clone> FileBrowser<T> {
 
             // RIGHT — Selected Data, with Sort / Clear all.
             ui.vertical(|ui| {
-                ui.set_width(pane_w);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.strong("Selected Data");
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
                         if ui.button("Clear all").clicked() {
                             do_clear = true;
                         }
                         if ui.button("Sort").clicked() {
                             do_sort = true;
                         }
-                    });
-                });
+                    },
+                );
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{}_sel", self.id))
                     .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_min_width(pane_w);
+                        ui.set_min_width(ui.available_width());
                         let staged: Vec<PathBuf> =
                             self.staged.iter().map(|(p, _)| p.clone()).collect();
                         select_list(ui, &staged, &mut self.sel_hi, &mut self.sel_anchor);
@@ -388,19 +402,25 @@ impl<T: Clone> FileBrowser<T> {
         changed
     }
 
-    /// Render the delete confirmation modal, if a delete is pending. Returns
-    /// `true` when files were actually removed (the host may need to drop the
-    /// traces that were reading them).
+    /// Render the delete confirmation modal, if a delete is pending. Once it is
+    /// carried out, returns the report also given to `log`, which names the
+    /// files that could not be deleted (the host may need to drop the traces
+    /// that were reading the others).
     ///
     /// Deletion is irreversible and the button sits beside two that merely move
     /// rows between panes, so the confirmation is not optional: nothing leaves
     /// the disk without this dialog being answered.
     #[must_use]
-    pub fn confirm_delete(&mut self, ctx: &egui::Context, keep: impl Fn(&Path) -> bool) -> bool {
+    pub fn confirm_delete(
+        &mut self,
+        ctx: &egui::Context,
+        keep: impl Fn(&Path) -> bool,
+        log: &mut StatusLog,
+    ) -> Option<String> {
         if self.pending_delete.is_empty() && self.delete_errors.is_empty() {
-            return false;
+            return None;
         }
-        let mut deleted = false;
+        let mut told = None;
         let mut close = false;
         egui::Window::new("Delete files")
             .id(egui::Id::unique((self.id, "delete")))
@@ -440,9 +460,10 @@ impl<T: Clone> FileBrowser<T> {
                         .button(egui::RichText::new("Delete").color(ui.visuals().error_fg_color))
                         .clicked()
                     {
+                        let mut deleted = 0;
                         for p in std::mem::take(&mut self.pending_delete) {
                             match std::fs::remove_file(&p) {
-                                Ok(()) => deleted = true,
+                                Ok(()) => deleted += 1,
                                 Err(e) => self
                                     .delete_errors
                                     .push(format!("{}: {e}", file_name_of(&p))),
@@ -454,6 +475,17 @@ impl<T: Clone> FileBrowser<T> {
                         self.avail_hi.clear();
                         self.sel_hi.clear();
                         close = self.delete_errors.is_empty();
+                        let outcome = if close {
+                            Ok(format!("Deleted {deleted} file(s)."))
+                        } else {
+                            Err(format!(
+                                "Deleted {deleted} file(s); {} could not be deleted.",
+                                self.delete_errors.len()
+                            ))
+                        };
+                        let failed = self.delete_errors.iter().map(LogEntry::error);
+                        let (Ok(t) | Err(t)) = log.report(outcome, failed.collect());
+                        told = Some(t);
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending_delete.clear();
@@ -461,32 +493,15 @@ impl<T: Clone> FileBrowser<T> {
                     }
                 });
             });
-        if deleted {
+        if told.is_some() {
             self.refresh(&keep);
         }
         if close {
             self.pending_delete.clear();
             self.delete_errors.clear();
         }
-        deleted
+        told
     }
-}
-
-/// The header row above [`FileBrowser::panes`] — "Available Data" over the
-/// left pane, "Selected Data" over the right — with the same column widths,
-/// so every staging dialog carries the same two-pane chrome.
-pub fn pane_headers(ui: &mut egui::Ui) {
-    ui.horizontal_top(|ui| {
-        let pane_w = ((ui.available_width() - 72.0) * 0.5).max(150.0);
-        ui.vertical(|ui| {
-            ui.set_width(pane_w);
-            ui.strong("Available Data");
-        });
-        ui.add_space(72.0 - ui.spacing().item_spacing.x * 2.0);
-        ui.vertical(|ui| {
-            ui.strong("Selected Data");
-        });
-    });
 }
 
 #[cfg(test)]

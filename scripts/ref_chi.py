@@ -18,7 +18,7 @@ KEYs: degen s02 e0 ei deltar sigma2 third fourth  (omitted -> larch defaults)
 import sys
 import numpy as np
 
-KTOE = 3.8099819442818976
+KTOE = 3.8099821161548597
 ETOK = 1.0 / KTOE
 SMALL = 1.0e-6
 

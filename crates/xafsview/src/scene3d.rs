@@ -113,16 +113,6 @@ impl Axes3d {
     }
 }
 
-/// The smallest and largest finite value, if there is one.
-pub fn finite_span(vs: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
-    vs.into_iter()
-        .filter(|v| v.is_finite())
-        .fold(None, |span, v| match span {
-            None => Some((v, v)),
-            Some((lo, hi)) => Some((f64::min(lo, v), f64::max(hi, v))),
-        })
-}
-
 fn bounds() -> (Vec3, Vec3) {
     (
         Vec3::new(0.0, 0.0, 0.0),
@@ -131,7 +121,8 @@ fn bounds() -> (Vec3, Vec3) {
 }
 
 /// A surface over a `rows × cols` grid whose node `(row, col)` is the data
-/// point `at(row, col)`, coloured by its height (the y value).
+/// point `at(row, col)`, coloured by its height (the y value), with a hole
+/// around a node that is no number.
 pub fn grid_surface(
     axes: &Axes3d,
     rows: usize,
@@ -158,7 +149,12 @@ pub fn grid_surface(
                 row * cols + col,
             ]
             .map(|i| i as u32);
-            indices.extend([a, b, c, b, d, c]);
+            for triangle in [[a, b, c], [b, d, c]] {
+                let mut corners = triangle.iter().map(|&i| positions[i as usize]);
+                if corners.all(|p| p.iter().all(|v| v.is_finite())) {
+                    indices.extend(triangle);
+                }
+            }
         }
     }
     ColormapMesh3D::new()
@@ -270,15 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn a_span_skips_values_that_are_not_finite() {
-        assert_eq!(
-            finite_span([2.0, f64::NAN, -1.0, f64::INFINITY]),
-            Some((-1.0, 2.0))
-        );
-        assert_eq!(finite_span([f64::NAN]), None);
-    }
-
-    #[test]
     fn a_flat_span_sits_mid_box() {
         let a = Axis::span("y", 2.0, 2.0);
         assert_eq!(a.world(2.0, 1), WORLD[1] / 2.0);
@@ -316,5 +303,31 @@ mod tests {
             [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4]
         );
         assert_eq!(mesh.value_data(), [0.5; 6]);
+    }
+
+    #[test]
+    fn a_grid_surface_has_a_hole_around_a_node_that_is_no_number() {
+        let axes = Axes3d::new(
+            Axis::span("x", 0.0, 2.0),
+            Axis::span("y", 0.0, 1.0),
+            Axis::span("z", 0.0, 1.0),
+        );
+        let without = |gaps: &[(usize, usize)], v: f64| {
+            let height = |at| if gaps.contains(&at) { v } else { 0.5 };
+            let mesh = grid_surface(
+                &axes,
+                2,
+                3,
+                |r, c| [c as f64, height((r, c)), r as f64],
+                Colormap::new(rsplot::ColormapName::Plasma, 0.0, 1.0),
+            );
+            assert_eq!(mesh.len(), 6);
+            mesh.indices().unwrap().to_vec()
+        };
+        for v in [f64::NAN, f64::INFINITY] {
+            assert_eq!(without(&[(0, 0)], v), [1, 4, 3, 1, 2, 4, 2, 5, 4]);
+            assert_eq!(without(&[(0, 1)], v), [2, 5, 4]);
+            assert_eq!(without(&[(0, 1), (1, 2)], v), [0u32; 0]);
+        }
     }
 }

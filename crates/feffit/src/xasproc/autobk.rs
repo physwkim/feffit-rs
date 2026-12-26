@@ -12,24 +12,25 @@
 use std::f64::consts::PI;
 
 use crate::lm::{LmConfig, lmdif};
-use crate::xafsft::{Window, ftwindow, xftf_fast};
+use crate::number::{self, BadNumber, Place, require};
+use crate::xafsft::{FtGrid, Taper, Window, listed};
 use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
 
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{ETOK, index_nearest, index_of, interp_linear, remove_dups};
+use crate::xasproc::mathutils::{
+    ETOK, grid_len, index_nearest, index_of, interp_linear, nudge_repeats,
+};
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge};
 use crate::xasproc::special::{erf, t_ppf};
 
-/// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
-const TINY_ENERGY: f64 = 0.00050;
 /// `xftf_fast`'s default `kstep`. larch's residual calls `xftf_fast(...,
 /// nfft=nfft)` without forwarding `kstep`, so the FT scaling always uses 0.05
 /// regardless of the autobk output `kstep`. Replicated here for parity.
 const FT_KSTEP: f64 = 0.05;
 
 /// Tunable inputs to [`autobk`]; defaults reproduce larch's `autobk` defaults.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutobkParams {
     /// distance (Ang) in chi(R) above which signal is ignored. Default 1.
     pub rbkg: f64,
@@ -60,7 +61,8 @@ pub struct AutobkParams {
     /// high-energy clamp weight. Default 1.
     pub clamp_hi: f64,
     /// k grid (`Å⁻¹`) of an optional standard `chi(k)` used to constrain the
-    /// background fit. Must accompany [`chi_std`](Self::chi_std). Default `None`.
+    /// background fit, in rising order. Must accompany
+    /// [`chi_std`](Self::chi_std). Default `None`.
     pub k_std: Option<Vec<f64>>,
     /// values of an optional standard `chi(k)` (a theoretical/FEFF first-shell
     /// `chi`) the spline is fit against: the residual minimizes the low-`R`
@@ -90,6 +92,64 @@ impl Default for AutobkParams {
             k_std: None,
             chi_std: None,
         }
+    }
+}
+
+impl AutobkParams {
+    fn check(&self) -> Result<(), BadNumber> {
+        require(self.rbkg.is_finite(), "rbkg", "a finite number")?;
+        if let Some(ek0) = self.ek0 {
+            number::end("ek0", ek0)?;
+        }
+        if let Some(step) = self.edge_step {
+            number::divisor("edge_step", step)?;
+        }
+        number::size("kmin", self.kmin)?;
+        if let Some(kmax) = self.kmax {
+            number::end("kmax", kmax)?;
+        }
+        number::weight("kweight", self.kweight)?;
+        number::size("clamp_lo", self.clamp_lo)?;
+        number::size("clamp_hi", self.clamp_hi)?;
+        match (&self.k_std, &self.chi_std) {
+            (Some(k), Some(chi)) => check_standard(k, chi),
+            (None, None) => Ok(()),
+            (Some(_), None) => require(false, "chi_std", "given with k_std"),
+            (None, Some(_)) => require(false, "k_std", "given with chi_std"),
+        }
+    }
+
+    fn taper(&self, kmax: f64) -> Result<Taper, BadNumber> {
+        let range = [self.kmin, kmax, self.dk, self.dk];
+        Taper::new(["kmin", "kmax", "dk", "dk"], range, self.win)
+    }
+
+    /// Refuses a window that lets nothing through of the χ(k) over `k` it gave.
+    pub(crate) fn check_window(&self, k: &[f64]) -> Result<(), BadNumber> {
+        let taper = self.taper(k.last().copied().unwrap_or(0.0))?;
+        taper.lets_through(k, &taper.over(&listed(k)))
+    }
+}
+
+/// What [`autobk`] refuses of a standard given as
+/// [`k_std`](AutobkParams::k_std) and [`chi_std`](AutobkParams::chi_std): χ(k)
+/// must be readable off it at any k. `np.interp` answers for one that does not
+/// rise too, with values the standard does not have.
+pub fn check_standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
+    require(!k.is_empty(), "k_std", "one k or more")?;
+    number::paired(k, ("chi_std", chi))?;
+    let needs = "a finite number, as every point of the χ(k) standard";
+    number::finite("k_std", k, 0..k.len(), needs)?;
+    let needs = number::squared(needs);
+    number::finite_at(("k_std", k), ("chi_std", chi), 0..k.len(), needs)?;
+    match k.windows(2).position(|w| w[1] < w[0]) {
+        None => Ok(()),
+        Some(i) => Err(BadNumber {
+            name: "k_std",
+            at: Some(Place::Index(i + 1)),
+            needs: "no less than the k before it: a χ(k) standard rises in k",
+            found: None,
+        }),
     }
 }
 
@@ -140,13 +200,17 @@ pub struct Autobk {
     pub mu_fit: Vec<f64>,
     /// `sum(resid^2)` at the solution.
     pub chisqr: f64,
-    /// reduced chi-square `chisqr / (2*irbkg + 2*nclamp - nspl)`.
+    /// reduced chi-square `chisqr / max(1, 2*irbkg + 2*nclamp - nspl)`.
     pub redchi: f64,
     /// unscaled covariance `(JᵀJ)⁻¹` of the `nspl` knot coefficients
     /// (`scipy.optimize.leastsq`'s `cov_x`); `None` if the fit was singular.
     pub covar: Option<Vec<Vec<f64>>>,
     /// per-coefficient standard error `sqrt(redchi*covar[i,i])` (`nspl`).
     pub coefs_std: Vec<f64>,
+    /// after how many evaluations the search for the spline gave up at its
+    /// limit, everything here then being of the best spline it had; `None`
+    /// when it settled.
+    pub gave_up: Option<i32>,
 }
 
 /// Output of [`autobk_delta_chi`]: `err_sigma`-level uncertainty bands for
@@ -168,12 +232,25 @@ pub struct AutobkDelta {
 ///
 /// Returns `None` when the fit produced no covariance, or when the resulting
 /// band contains NaN — mirroring larch, which leaves `delta_chi`/`delta_bkg`
-/// unset in those cases.
+/// unset in those cases — and when the parts of `out`, changed since
+/// [`autobk`], are not of one fit's lengths.
 pub fn autobk_delta_chi(out: &Autobk, err_sigma: f64) -> Option<AutobkDelta> {
     let covar = out.covar.as_ref()?;
     let nspl = out.nspl;
     let nchi = out.k.len();
-    let nmue = out.iemax - out.iek0 + 1;
+    let nmue = out.kraw_fit.len();
+    let of_one_fit = out.iemax < out.bkg.len()
+        && out.iek0.checked_add(nmue) == Some(out.iemax + 1)
+        && out.mu_fit.len() == nmue
+        && nspl > out.order
+        && out.knots.len() == nspl + out.order + 1
+        && out.coefs.len() >= nspl
+        && out.coefs_std.len() >= nspl
+        && covar.len() >= nspl
+        && covar.iter().all(|row| row.len() >= nspl);
+    if !of_one_fit {
+        return None;
+    }
     // No degrees of freedom: larch's t.ppf gives NaN there, which drops the band.
     if nchi <= nspl || nmue <= nspl {
         return None;
@@ -298,7 +375,7 @@ fn resid(
     order: usize,
     kout: &[f64],
     ftwin: &[f64],
-    nfft: usize,
+    ft_grid: FtGrid,
     irbkg: usize,
     nclamp: usize,
     clamp_lo: f64,
@@ -323,9 +400,11 @@ fn resid(
         .zip(ftwin)
         .map(|(c, w)| Complex64::new(c * w, 0.0))
         .collect();
-    let ft = xftf_fast(&windowed, nfft, FT_KSTEP);
+    let ft = ft_grid.forward(&windowed);
 
-    let mut out = Vec::with_capacity(2 * irbkg + 2 * nclamp);
+    let nch = chi.len();
+    let nc = nclamp.min(nch);
+    let mut out = Vec::with_capacity(2 * irbkg.min(ft.len()) + 2 * nc);
     for c in ft.iter().take(irbkg) {
         out.push(c.re);
         out.push(c.im);
@@ -335,8 +414,6 @@ fn resid(
     }
     let mean_sq = out.iter().map(|v| v * v).sum::<f64>() / out.len() as f64;
     let scale = 0.1 + 10.0 * mean_sq;
-    let nch = chi.len();
-    let nc = nclamp.min(nch);
     for &c in chi.iter().take(nc) {
         out.push(clamp_lo.abs() * scale * c);
     }
@@ -350,8 +427,12 @@ fn resid(
 /// background `mu_0(E)`, the output k grid, and `chi(k)`.
 ///
 /// Fails on energies that do not increase, on fewer than four points from E0
-/// to `kmax` (the spline needs them), and where [`pre_edge`] fails when it has
-/// to supply `ek0` or `edge_step`.
+/// to `kmax` (the spline needs them), on a k grid longer than `nfft`, and where
+/// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`; and on a
+/// parameter it cannot compute with, which the error names. A NaN or infinite
+/// μ from E0 to `kmax` is one, as the spline would carry it to every k where
+/// larch returns a χ(k) of NaN; below E0 it does no harm. One in the standard
+/// is another: larch gives back the background it started from.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     if energy_in.len() != mu_in.len() {
         return Err(ReduceError::LengthMismatch {
@@ -359,7 +440,8 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
             y: mu_in.len(),
         });
     }
-    let energy = remove_dups(energy_in, TINY_ENERGY);
+    p.check()?;
+    let energy = nudge_repeats(energy_in);
     let mu = mu_in.to_vec();
     let n = energy.len();
 
@@ -370,17 +452,24 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let (ek0, edge_step) = match (p.ek0.filter(|&e| e >= emin && e <= emax), p.edge_step) {
         (Some(ek0), Some(edge_step)) => (ek0, edge_step),
         (ek0, edge_step) => {
-            let pe = pre_edge(&energy, &mu, &PreEdgeParams::default())?;
+            let pre = PreEdgeParams {
+                step: edge_step,
+                ..Default::default()
+            };
+            let pe = pre_edge(&energy, &mu, &pre)?;
             (ek0.unwrap_or(pe.e0), edge_step.unwrap_or(pe.edge_step))
         }
     };
 
     let kstep = p.kstep;
     let nfft = p.nfft;
+    let grid = FtGrid::new(nfft, kstep)?;
+    let ft_grid = FtGrid::new(nfft, FT_KSTEP)?;
     let kmin = p.kmin;
 
     let iek0 = index_of(&energy, ek0);
-    let rgrid = PI / (kstep * nfft as f64);
+    number::finite("energy", energy_in, iek0..n, "a finite number from E0 up")?;
+    let rgrid = grid.rstep();
     let rbkg = p.rbkg.max(2.0 * rgrid); // larch raises rbkg, leaves rgrid as is
 
     // ungridded k (kraw)
@@ -399,10 +488,20 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     };
 
     // gridded output k
-    let nkout = (1.01 + kmax / kstep) as usize;
+    let nkout = grid_len(1.01 + kmax / kstep, Region::AboveE0, nfft)?;
     let kout: Vec<f64> = (0..nkout).map(|i| kstep * i as f64).collect();
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;
+    // A knot starts from the points five to either side of its own.
+    number::finite_at(
+        ("energy", energy_in),
+        ("mu", mu_in),
+        iek0..n.min(iemax + 6),
+        number::squared(
+            "a finite number for a background: remove the point, or clamp the counts when the \
+             file is read",
+        ),
+    )?;
     let order = 3;
     // larch's interpolating spline through the fit range needs order+1 points
     // there, strictly increasing, and the FT window as many output points from
@@ -423,29 +522,14 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     // interpolate an optional standard chi(k) onto the output grid (larch:
     // `if chi_std is not None and k_std is not None: chi_std = np.interp(kout, k_std, chi_std)`).
     // Only `resid` consumes this; the reported chi stays the true (mu-bkg)/edge_step.
-    let chi_std: Option<Vec<f64>> = match (&p.k_std, &p.chi_std) {
-        (Some(ks), Some(cs)) => {
-            if ks.len() != cs.len() {
-                return Err(ReduceError::LengthMismatch {
-                    x: ks.len(),
-                    y: cs.len(),
-                });
-            }
-            // np.interp refuses an empty standard
-            if ks.is_empty() {
-                return Err(ReduceError::TooFewPoints {
-                    region: Region::Spectrum,
-                    need: 1,
-                    got: 0,
-                });
-            }
-            Some(interp_linear(&kout, ks, cs))
-        }
-        _ => None,
-    };
+    let chi_std = p
+        .k_std
+        .as_ref()
+        .zip(p.chi_std.as_ref())
+        .map(|(k, chi)| interp_linear(&kout, k, chi));
 
     // FT window times k-weighting
-    let win = ftwindow(&kout, Some(kmin), Some(kmax), p.dk, Some(p.dk), p.win);
+    let win = p.taper(kmax)?.over(&listed(&kout));
     let ftwin: Vec<f64> = kout
         .iter()
         .zip(&win)
@@ -453,7 +537,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         .collect();
 
     // number of spline knots and FT cutoff (irbkg uses the un-clamped nspl)
-    let mut nspl = 1 + (2.0 * rbkg * (kmax - kmin) / PI) as usize;
+    let mut nspl = 1usize.saturating_add((2.0 * rbkg * (kmax - kmin) / PI) as usize);
     let irbkg = (1.0 + (nspl as f64 - 1.0) * PI / (2.0 * rgrid * (kmax - kmin))) as usize;
     if let Some(nk) = p.nknots {
         nspl = nk;
@@ -471,6 +555,15 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         let i2 = ik.saturating_sub(5);
         spl_k[i] = kraw[ik];
         spl_y[i] = (2.0 * mu[ik + iek0] + mu[i1 + iek0] + mu[i2 + iek0]) / 4.0;
+    }
+    // Two knots on one data point leave the spline undefined.
+    let got = 1 + spl_k.windows(2).filter(|w| w[0] < w[1]).count();
+    if got < nspl {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Knots,
+            need: nspl,
+            got,
+        });
     }
 
     let (knots, mut coefs, _k) = splrep(
@@ -507,7 +600,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let chi_std_r = chi_std.as_deref();
     let fcn = |v: &[f64]| -> Vec<f64> {
         resid(
-            v, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots_r, order, &kout_r, &ftwin_r, nfft,
+            v, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots_r, order, &kout_r, &ftwin_r, ft_grid,
             irbkg, p.nclamp, p.clamp_lo, p.clamp_hi,
         )
     };
@@ -519,19 +612,29 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         epsfcn: 1.0e-6,
         factor: 100.0,
     };
+    // With fewer residuals than knots MINPACK returns the start unfitted.
+    let got = fcn(&vcoefs).len();
+    if got < nspl {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::BelowRbkg,
+            need: nspl,
+            got,
+        });
+    }
     let result = lmdif(fcn, &vcoefs, &cfg);
-    // unscaled covariance (scipy leastsq `cov_x`) before consuming `result`
+    // unscaled covariance (scipy leastsq `cov_x`)
     let covar = result.covar();
-    let best = result.x;
+    let (best, gave_up) = result.best().ok_or(ReduceError::NonFinite)?;
 
     // chisqr / redchi exactly as larch: chisqr = sum(resid(best)^2),
-    // redchi = chisqr / (2*irbkg + 2*nclamp - nspl)
+    // redchi = chisqr / (2*irbkg + 2*nclamp - nspl), but, as lmfit, by 1 where
+    // larch divides by 0
     let final_resid = resid(
-        &best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, nfft, irbkg,
+        best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, ft_grid, irbkg,
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();
-    let redchi = chisqr / ((2 * irbkg + 2 * p.nclamp) as f64 - nspl as f64);
+    let redchi = chisqr / (2.0 * irbkg as f64 + 2.0 * p.nclamp as f64 - nspl as f64).max(1.0);
     let coefs_std: Vec<f64> = (0..nspl)
         .map(|i| match &covar {
             Some(c) => (redchi * c[i][i]).sqrt(),
@@ -541,7 +644,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
 
     // assemble final coefficients (larch final_coefs[:nspl]=best; [nspl:]=best[-1])
     let mut final_coefs = coefs.clone();
-    final_coefs[..nspl].copy_from_slice(&best);
+    final_coefs[..nspl].copy_from_slice(best);
     let best_last = best[nspl - 1];
     for c in final_coefs.iter_mut().skip(nspl) {
         *c = best_last;
@@ -589,5 +692,6 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         redchi,
         covar,
         coefs_std,
+        gave_up,
     })
 }

@@ -13,8 +13,9 @@
 //! See the crate-level docs for the deferred space-group work.
 
 use crate::feffinp::element::{symbol_to_z, z_to_symbol};
-use crate::feffinp::lattice::Lattice;
+use crate::feffinp::lattice::{Lattice, cartesian};
 use crate::feffinp::{Edge, Error};
+use crate::number::{self, BadNumber};
 
 /// One atom of the input cell, by fractional coordinate.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,13 @@ impl Site {
             element: element.into(),
             frac: [x, y, z],
         }
+    }
+
+    /// The position is one a cell's contents can be told from: further out,
+    /// too few digits are left of the place within the cell.
+    pub(super) fn check(&self) -> Result<(), BadNumber> {
+        let near = self.frac.iter().all(|f| f.abs() <= 1000.0);
+        number::require(near, "frac", "3 numbers between -1000 and 1000")
     }
 }
 
@@ -83,19 +91,26 @@ fn canonical(symbol: &str) -> String {
         .unwrap_or_else(|| symbol.trim().to_owned())
 }
 
+/// The most cell sites a cluster is gathered from, a hundred times what a
+/// 12 Å cluster of a one-site 1 Å cubic cell needs: a smaller cell, or one
+/// with no volume, is no crystal FEFF can be run on, and would not finish.
+const MAX_SITES_SEARCHED: f64 = 2.0e6;
+
 impl Crystal {
     /// Build the absorber-centred cluster of every atom within `cluster_size`
     /// (Å) of site `absorber_index`, for the given `edge`.
     ///
-    /// Returns an error for an out-of-range absorber index, a non-positive
-    /// cluster size, or an unrecognised element symbol.
+    /// Returns an error for an out-of-range absorber index, a cluster size not
+    /// above 0, an unrecognised element symbol, a position more than 1000 cells
+    /// out, edges or angles that make no cell, or a cell too small for the
+    /// cluster.
     pub fn cluster(
         &self,
         absorber_index: usize,
         cluster_size: f64,
         edge: Edge,
     ) -> Result<Cluster, Error> {
-        if cluster_size.is_nan() || cluster_size <= 0.0 {
+        if !cluster_size.is_finite() || cluster_size <= 0.0 {
             return Err(Error::BadClusterSize(cluster_size));
         }
         let abs_site = self
@@ -107,10 +122,23 @@ impl Crystal {
             if symbol_to_z(&s.element).is_none() {
                 return Err(Error::UnknownElement(s.element.clone()));
             }
+            s.check()?;
         }
 
-        let p0 = self.lattice.frac_to_cart(abs_site.frac);
-        let [na, nb, nc] = self.repl_counts(cluster_size);
+        let vectors = self.lattice.vectors()?;
+        let p0 = cartesian(&vectors, abs_site.frac);
+        let [na, nb, nc] = self.repl_counts(cluster_size)?;
+
+        // Each site by its image within a cell of the absorber, which the
+        // counts are for.
+        let near = |s: &Site| {
+            let mut frac = s.frac;
+            for (f, a) in frac.iter_mut().zip(abs_site.frac) {
+                *f -= (*f - a).trunc();
+            }
+            frac
+        };
+        let sites: Vec<[f64; 3]> = self.sites.iter().map(near).collect();
 
         let mut atoms: Vec<ClusterAtom> = Vec::new();
         for i in -na..=na {
@@ -122,12 +150,9 @@ impl Crystal {
                         if sidx == absorber_index && i == 0 && j == 0 && k == 0 {
                             continue;
                         }
-                        let frac = [
-                            s.frac[0] + i as f64,
-                            s.frac[1] + j as f64,
-                            s.frac[2] + k as f64,
-                        ];
-                        let cart = self.lattice.frac_to_cart(frac);
+                        let [x, y, z] = sites[sidx];
+                        let frac = [x + i as f64, y + j as f64, z + k as f64];
+                        let cart = cartesian(&vectors, frac);
                         let rel = [cart[0] - p0[0], cart[1] - p0[1], cart[2] - p0[2]];
                         let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
                         if d <= cluster_size + 1e-8 {
@@ -204,9 +229,10 @@ impl Crystal {
     /// Per-axis replication counts that guarantee every atom within
     /// `cluster_size` of any cell point is generated: `⌈r / dₚ⌉ + 1`, where
     /// `dₚ` is the interplanar spacing (cell volume / opposite-face area).
-    fn repl_counts(&self, cluster_size: f64) -> [i32; 3] {
-        let [va, vb, vc] = self.lattice.vectors();
-        let vol = self.lattice.volume().max(1e-12);
+    /// Refused past [`MAX_SITES_SEARCHED`].
+    fn repl_counts(&self, cluster_size: f64) -> Result<[i32; 3], Error> {
+        let [va, vb, vc] = self.lattice.vectors()?;
+        let vol = self.lattice.volume()?;
         let area = |u: [f64; 3], w: [f64; 3]| {
             let c = [
                 u[1] * w[2] - u[2] * w[1],
@@ -215,15 +241,17 @@ impl Crystal {
             ];
             (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
         };
-        let count = |d_perp: f64| -> i32 {
-            let d = if d_perp > 1e-12 { d_perp } else { 1e-12 };
-            (cluster_size / d).ceil() as i32 + 1
-        };
-        [
-            count(vol / area(vb, vc).max(1e-12)),
-            count(vol / area(va, vc).max(1e-12)),
-            count(vol / area(va, vb).max(1e-12)),
-        ]
+        let count = |face: f64| (cluster_size * face / vol).ceil() + 1.0;
+        let n = [
+            count(area(vb, vc)),
+            count(area(va, vc)),
+            count(area(va, vb)),
+        ];
+        let searched = n.iter().map(|n| 2.0 * n + 1.0).product::<f64>() * self.sites.len() as f64;
+        if searched.is_nan() || searched > MAX_SITES_SEARCHED {
+            return Err(Error::CellTooSmall(cluster_size));
+        }
+        Ok(n.map(|n| n as i32))
     }
 }
 
@@ -254,7 +282,7 @@ impl Cluster {
         s.push_str(" POTENTIALS\n");
         s.push_str(" *    ipot   Z   tag\n");
         for p in &self.potentials {
-            s.push_str(&format!("    {:5}{:5}   {:<6}\n", p.ipot, p.z, p.tag));
+            s.push_str(&format!("    {:5} {:4}   {:<6}\n", p.ipot, p.z, p.tag));
         }
         s.push('\n');
 
@@ -262,7 +290,7 @@ impl Cluster {
         s.push_str(" *      x          y          z      ipot  tag      distance\n");
         for a in &self.atoms {
             s.push_str(&format!(
-                "{:11.5}{:11.5}{:11.5}{:5}   {:<6}{:11.5}\n",
+                " {:10.5} {:10.5} {:10.5} {:4}   {:<6} {:10.5}\n",
                 a.xyz[0], a.xyz[1], a.xyz[2], a.ipot, a.tag, a.distance
             ));
         }
@@ -425,5 +453,22 @@ mod tests {
             bad.cluster(0, 3.0, Edge::K),
             Err(Error::UnknownElement(_))
         ));
+        assert!(fcc_cu().cluster(0, 12.0, Edge::K).is_ok());
+        let of = |lattice| {
+            let crystal = Crystal {
+                lattice,
+                ..fcc_cu()
+            };
+            crystal.cluster(0, 6.0, Edge::K).unwrap_err()
+        };
+        assert!(matches!(of(Lattice::cubic(0.01)), Error::CellTooSmall(_)));
+        for a in [0.0, f64::NAN] {
+            assert!(of(Lattice::cubic(a)).to_string().starts_with("a must be"));
+        }
+        let flat = Lattice {
+            gamma: 0.0,
+            ..Lattice::cubic(3.61)
+        };
+        assert!(of(flat).to_string().starts_with("gamma must be"));
     }
 }

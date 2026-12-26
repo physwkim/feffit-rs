@@ -1,25 +1,29 @@
 //! XANES linear-combination fitting — port of
-//! `larch.math.lincombo_fitting.lincombo_fit` (the default configuration:
-//! `sum_to_one=True`, `vary_e0=False`, no explicit per-component bounds).
+//! `larch.math.lincombo_fitting.lincombo_fit` (`vary_e0=False`), with or
+//! without `sum_to_one` and with or without Athena's 0 to 1 bounds on every
+//! weight (larch's `minvals` / `maxvals` of 0 and 1).
 //!
 //! Given a target spectrum `ydat` and `ncomps` component spectra `ycomps[i]`
 //! (all already on the target's energy grid — `groups2matrix`'s cubic
 //! interpolation onto a common grid is the caller's job), find weights `c_i`
-//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. larch seeds the weights with
-//! an unconstrained `np.linalg.lstsq`, then refines with `lmfit.minimize`
-//! imposing the `sum_to_one` constraint (`c_{n-1} = 1 - sum(c_0..c_{n-2})`, a
-//! derived parameter — so only `n-1` weights actually vary).
+//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. Under `sum_to_one` one weight
+//! follows from the others, so only `n-1` vary.
 //!
-//! Parity is *not* bit-exact: the lstsq seed uses `nalgebra`'s SVD rather than
-//! LAPACK `gelsd`, so it differs at ~1e-11. The refined weights converge to the
-//! same constrained optimum and agree to ~1e-9 (lmfit's default `ftol`/`xtol`
-//! are `1.5e-8`).
+//! larch searches with `lmfit.minimize` from an unconstrained least-squares
+//! seed. The model is linear, so the weights of least misfit are solved for
+//! here instead: lmfit's search agrees to ~1e-9 where it gets there, but with
+//! bounds it can stop at a weight on 0 that the least misfit has not.
 //!
-//! Only the default config is ported. Per-component bounds and `vary_e0` would
-//! additionally need lmfit's MINUIT-style bounded-parameter transform and an
-//! energy-shift cubic re-interpolation; those are intentionally omitted.
+//! larch derives the last weight, 1 minus the others, and lmfit clips it to its
+//! bounds: where the others pass 1 it is 0, the sum is more than 1, and the
+//! answer changes with the standard listed last. Here every weight is bounded
+//! and the sum kept, so the order of the standards changes nothing.
+//!
+//! `vary_e0` would need an energy-shift cubic re-interpolation and is not
+//! ported.
 
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{Bounds, Linear, Spread, ways};
+use crate::number;
 use nalgebra::{DMatrix, DVector};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -37,8 +41,13 @@ use crate::xasproc::mathutils::{index_of, interp_cubic, lstsq};
 /// Returns `(xdat, rows)` where `rows[0]` is the reference y on `xdat` and
 /// `rows[i]` is curve `i` interpolated onto `xdat`. The slice may hold one
 /// point or none, as numpy's does; the fits that read it set their own
-/// minimum. Fails if `curves` is empty, the reference has no point, a curve
-/// pairs arrays of different lengths, or [`interp_cubic`] refuses a curve.
+/// minimum. Fails if `xmin` or `xmax` is NaN, `curves` is empty, the reference
+/// has no point, a curve pairs arrays of different lengths, or
+/// [`interp_cubic`] refuses a curve.
+///
+/// A curve that ends inside the slice is carried on past its end by
+/// [`interp_cubic`], as larch does, and nothing says so: a caller that fits the
+/// rows has to keep to the energies every curve has.
 ///
 /// This is the regridding step shared by LCF ([`lincombo_fit`], reference =
 /// the unknown) and PCA ([`pca_train`](crate::xasproc::pca::pca_train), reference = the
@@ -49,15 +58,13 @@ pub fn groups2matrix(
     xmin: f64,
     xmax: f64,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), ReduceError> {
+    number::end("xmin", xmin)?;
+    number::end("xmax", xmax)?;
     let &(x0, y0) = curves
         .first()
         .ok_or(ReduceError::TooFewComponents { need: 1, got: 0 })?;
-    if x0.len() != y0.len() {
-        return Err(ReduceError::LengthMismatch {
-            x: x0.len(),
-            y: y0.len(),
-        });
-    }
+    number::paired(x0, ("y", y0))?;
+    number::whole("x", x0)?;
     if x0.is_empty() {
         return Err(ReduceError::TooFewPoints {
             region: Region::Spectrum,
@@ -67,6 +74,7 @@ pub fn groups2matrix(
     }
     let imin = index_of(x0, xmin);
     let imax = (index_of(x0, xmax) + 1).max(imin);
+    number::finite_at(("x", x0), ("y", y0), imin..imax, "a finite number")?;
     let xdat = x0[imin..imax].to_vec();
     let mut rows = Vec::with_capacity(curves.len());
     rows.push(y0[imin..imax].to_vec());
@@ -79,13 +87,19 @@ pub fn groups2matrix(
 /// Tunable inputs to [`lincombo_fit`].
 #[derive(Debug, Clone)]
 pub struct LincomboParams {
-    /// force the weights to sum to 1 via a derived last weight. Default true.
+    /// force the weights to sum to 1. Default true.
     pub sum_to_one: bool,
+    /// keep every weight between 0 and 1, Athena's default (larch's default
+    /// leaves them free). Default false.
+    pub bounded: bool,
 }
 
 impl Default for LincomboParams {
     fn default() -> Self {
-        LincomboParams { sum_to_one: true }
+        LincomboParams {
+            sum_to_one: true,
+            bounded: false,
+        }
     }
 }
 
@@ -94,6 +108,14 @@ impl Default for LincomboParams {
 pub struct Lincombo {
     /// fitted component weights `c_i`.
     pub weights: Vec<f64>,
+    /// each weight's uncertainty, lmfit's `stderr` (the covariance scaled by
+    /// the reduced chi-square, all weights taken as free of their bounds): `None`
+    /// for a weight [`on_bound`](Self::on_bound), and for every weight where
+    /// lmfit gives none, no weight varies or the covariance is singular, and
+    /// where the fit leaves no misfit to take them from.
+    pub stderr: Vec<Option<f64>>,
+    /// the weights the fit left on 0 or 1, in a fit that gives uncertainties.
+    pub on_bound: Vec<usize>,
     /// unconstrained least-squares seed weights (`np.linalg.lstsq`).
     pub weights_lstsq: Vec<f64>,
     /// sum of the fitted weights (1 when `sum_to_one`).
@@ -108,25 +130,12 @@ pub struct Lincombo {
     pub yfit: Vec<f64>,
 }
 
-/// lmfit's `leastsq` defaults (no tolerance overrides in `lincombo_fit`):
-/// `ftol=xtol=1.5e-8`, `gtol=0`, `epsfcn=1e-10`, `maxfev=2*max_nfev` with
-/// `max_nfev` defaulting to 100000, `factor=100`.
-fn lmfit_default_cfg() -> LmConfig {
-    LmConfig {
-        ftol: 1.5e-8,
-        xtol: 1.5e-8,
-        gtol: 0.0,
-        maxfev: 200_000,
-        epsfcn: 1.0e-10,
-        factor: 100.0,
-    }
-}
-
 /// `larch.math.lincombo_fitting.lincombo_fit` (default config).
 ///
 /// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Fails, as
 /// larch does, with no component, fewer points than varied weights, or a
-/// non-finite value.
+/// non-finite value, and where larch's R factor is NaN: with no point, or
+/// data that are all 0.
 pub fn lincombo_fit(
     ydat: &[f64],
     ycomps: &[Vec<f64>],
@@ -137,27 +146,21 @@ pub fn lincombo_fit(
     if ncomps == 0 {
         return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
     }
-    if let Some(c) = ycomps.iter().find(|c| c.len() != npts) {
-        return Err(ReduceError::LengthMismatch {
-            x: npts,
-            y: c.len(),
-        });
-    }
-    // varying weights: all of them, or all-but-last under sum_to_one
-    let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
-    if npts < nvary {
+    number::finite("ydat", ydat, 0..npts, number::squared("a finite number"))?;
+    number::rows("ycomps", ycomps, npts)?;
+    let ways = ways(ncomps, p.sum_to_one);
+    let nvary = ways.ncols();
+    let need = nvary.max(1);
+    if npts < need {
         return Err(ReduceError::TooFewPoints {
             region: Region::FitRange,
-            need: nvary,
+            need,
             got: npts,
         });
     }
-    if !ydat
-        .iter()
-        .chain(ycomps.iter().flatten())
-        .all(|v| v.is_finite())
-    {
-        return Err(ReduceError::NonFinite);
+    let denom: f64 = ydat.iter().map(|&y| y * y).sum();
+    if denom == 0.0 {
+        return Err(ReduceError::NoSignal);
     }
 
     let a = DMatrix::from_fn(npts, ncomps, |r, c| ycomps[c][r]);
@@ -167,54 +170,50 @@ pub fn lincombo_fit(
         .copied()
         .collect();
 
-    // reconstruct the full weight vector from the varying subset
-    let full_weights = |v: &[f64]| -> Vec<f64> {
-        let mut c = vec![0.0; ncomps];
-        c[..nvary].copy_from_slice(&v[..nvary]);
-        if p.sum_to_one {
-            c[ncomps - 1] = 1.0 - v[..nvary].iter().sum::<f64>();
-        }
-        c
+    let bounds = if p.bounded {
+        Bounds { min: 0.0, max: 1.0 }
+    } else {
+        FREE
     };
-
-    let model = |c: &[f64]| -> Vec<f64> {
-        (0..npts)
-            .map(|j| {
-                let mut y = 0.0;
-                for (i, comp) in ycomps.iter().enumerate() {
-                    y += c[i] * comp[j];
-                }
-                y
-            })
-            .collect()
+    let weights = if p.bounded || p.sum_to_one {
+        least_misfit(&a, ydat, p.sum_to_one, bounds)
+    } else {
+        ls_vals.clone()
     };
-
-    let resid = |v: &[f64]| -> Vec<f64> {
-        let c = full_weights(v);
-        let yfit = model(&c);
-        (0..npts).map(|j| yfit[j] - ydat[j]).collect()
-    };
-
-    let seed: Vec<f64> = ls_vals[..nvary].to_vec();
-    let result = lmfit_leastsq(
-        |v| Ok(resid(v)),
-        &seed,
-        &lmfit_default_cfg(),
-        || ReduceError::NonFinite,
-    )?;
-
-    let weights = full_weights(&result.x);
-    let yfit = model(&weights);
+    let yfit: Vec<f64> = (0..npts)
+        .map(|j| weights.iter().zip(ycomps).map(|(w, y)| w * y[j]).sum())
+        .collect();
     let total: f64 = weights.iter().sum();
 
     let chisqr: f64 = (0..npts).map(|j| (yfit[j] - ydat[j]).powi(2)).sum();
     // lmfit divides by max(1, nfree)
     let redchi = chisqr / (npts - nvary).max(1) as f64;
-    let denom: f64 = ydat.iter().map(|&y| y * y).sum();
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
+
+    if !chisqr.is_finite() {
+        return Err(ReduceError::NonFinite);
+    }
+
+    // Only the last way moves the last weight, so each is put last in turn. From
+    // a sum over the ways, beside two standards nearly alike, rounding is left.
+    let error = |k: usize| {
+        let others = (0..ncomps).filter(|&i| i != k);
+        let order: Vec<usize> = others.chain([k]).collect();
+        let rates = a.select_columns(&order) * &ways;
+        let slopes: Vec<f64> = ways.row(ncomps - 1).iter().copied().collect();
+        let (from, rounding) = (vec![0.0; nvary], Linear::ROUNDING * a.norm());
+        Spread::linear(&rates, &from, FREE, rounding, redchi, rfactor)?.of(&slopes)
+    };
+    let errors: Option<Vec<f64>> = (0..ncomps).map(error).collect();
+    let on = |k: usize| (errors.as_ref()).is_some_and(|e| bounds.on(weights[k], e[k]));
+    let on_bound: Vec<usize> = (0..ncomps).filter(|&k| on(k)).collect();
+    let told = |k: usize| errors.as_ref().filter(|_| !on(k)).map(|e| e[k]);
+    let stderr = (0..ncomps).map(told).collect();
 
     Ok(Lincombo {
         weights,
+        stderr,
+        on_bound,
         weights_lstsq: ls_vals,
         total,
         chisqr,
@@ -222,6 +221,33 @@ pub fn lincombo_fit(
         rfactor,
         yfit,
     })
+}
+
+const FREE: Bounds = Bounds {
+    min: f64::NEG_INFINITY,
+    max: f64::INFINITY,
+};
+
+/// The weights of the columns of `a` with the least misfit to `y`. Where
+/// several have it, as with two standards alike, those near equal weights are
+/// taken.
+fn least_misfit(a: &DMatrix<f64>, y: &[f64], whole: bool, bounds: Bounds) -> Vec<f64> {
+    let n = a.ncols();
+    let mut with_y = a.clone().insert_column(n, 0.0);
+    with_y.column_mut(n).copy_from_slice(y);
+    let unit = with_y.amax();
+    with_y.unscale_mut(unit);
+    let r = with_y.qr().r();
+    // The sum keeps each to 1; one of them is always off 0.
+    let max = if whole { f64::INFINITY } else { bounds.max };
+    let fit = Linear {
+        a: r.columns(0, n).into_owned(),
+        y: r.column(n).into_owned(),
+        bounds: vec![Bounds { max, ..bounds }; n],
+        whole,
+    };
+    let (weights, _) = fit.solve(DVector::from_element(n, 1.0 / n as f64));
+    weights.iter().map(|w| w.min(bounds.max)).collect()
 }
 
 #[cfg(test)]
@@ -292,8 +318,9 @@ mod tests {
     }
 
     /// larch's `lincombo_fit` on these curves over the one-point range 9000 to
-    /// 9000 eV and the empty range 9010 to 9000 eV: lmfit fits as long as no
-    /// more weights vary than there are points.
+    /// 9000 eV: lmfit fits as long as no more weights vary than there are
+    /// points. Over the empty range 9010 to 9000 eV it fits too when none
+    /// varies, with an R factor of NaN; here no fit is made.
     #[test]
     fn lincombo_fits_the_ranges_larch_fits() {
         let e: Vec<f64> = (0..=100).map(|i| 8950.0 + i as f64).collect();
@@ -306,7 +333,14 @@ mod tests {
         let fit = |xmin: f64, xmax: f64, ncomps: usize, sum_to_one: bool| {
             let curves = [(&e[..], &unknown[..]), (&e[..], &g0[..]), (&e[..], &g2[..])];
             groups2matrix(&curves[..=ncomps], xmin, xmax).and_then(|(_, rows)| {
-                lincombo_fit(&rows[0], &rows[1..], &LincomboParams { sum_to_one })
+                lincombo_fit(
+                    &rows[0],
+                    &rows[1..],
+                    &LincomboParams {
+                        sum_to_one,
+                        bounded: false,
+                    },
+                )
             })
         };
         let too_few = |need, got| {
@@ -341,10 +375,15 @@ mod tests {
         );
         assert_eq!(fit(9000.0, 9000.0, 2, false).err(), too_few(2, 1));
 
-        let none = fit(9010.0, 9000.0, 1, true).expect("no weight varies");
-        assert_eq!((none.weights, none.chisqr), (vec![1.0], 0.0));
+        assert_eq!(fit(9010.0, 9000.0, 1, true).err(), too_few(1, 0));
         assert_eq!(fit(9010.0, 9000.0, 2, true).err(), too_few(1, 0));
         assert_eq!(fit(9010.0, 9000.0, 1, false).err(), too_few(1, 0));
+    }
+
+    #[test]
+    fn data_that_are_0_are_refused() {
+        let fit = lincombo_fit(&[0.0; 3], &[vec![1.0; 3]], &LincomboParams::default());
+        assert_eq!(fit.err(), Some(ReduceError::NoSignal));
     }
 
     #[test]
@@ -353,6 +392,7 @@ mod tests {
         let short = [0.0, 1.0, 2.0];
         let dup = [0.0, 1.0, 1.0, 2.0];
         let matrix = |x: &[f64], y: &[f64]| groups2matrix(&[(&x0[..], &x0[..]), (x, y)], 0.0, 3.0);
+        let told = |m: Result<_, ReduceError>| m.unwrap_err().to_string();
         assert_eq!(
             matrix(&short, &short),
             Err(ReduceError::TooFewPoints {
@@ -363,12 +403,12 @@ mod tests {
         );
         assert_eq!(matrix(&dup, &dup), Err(ReduceError::NotIncreasing));
         assert_eq!(
-            matrix(&x0, &short),
-            Err(ReduceError::LengthMismatch { x: 4, y: 3 })
+            told(matrix(&x0, &short)),
+            "y must be as long as the array it goes with"
         );
         assert_eq!(
-            matrix(&[0.0, f64::NAN, 2.0, 3.0], &x0),
-            Err(ReduceError::NonFinite)
+            told(matrix(&[0.0, f64::NAN, 2.0, 3.0], &x0)),
+            "x[1] must be a finite number"
         );
     }
 
@@ -398,7 +438,15 @@ mod tests {
         )
         .expect("matrix");
         let comps = rows[1..].to_vec();
-        let lc = lincombo_fit(&rows[0], &comps, &LincomboParams { sum_to_one: true }).expect("fit");
+        let lc = lincombo_fit(
+            &rows[0],
+            &comps,
+            &LincomboParams {
+                sum_to_one: true,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert!((lc.weights[0] - 0.3).abs() < 1e-6, "w0={}", lc.weights[0]);
         assert!((lc.weights[1] - 0.7).abs() < 1e-6, "w1={}", lc.weights[1]);
     }
@@ -407,9 +455,25 @@ mod tests {
     fn lincombo_fits_one_component_as_larch_does() {
         let y: Vec<f64> = (0..20).map(|i| (i as f64 * 0.3).sin()).collect();
         let comp = vec![y.iter().map(|v| 0.9 * v).collect::<Vec<f64>>()];
-        let fixed = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: true }).expect("fit");
+        let fixed = lincombo_fit(
+            &y,
+            &comp,
+            &LincomboParams {
+                sum_to_one: true,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert_eq!(fixed.weights, vec![1.0]);
-        let free = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: false }).expect("fit");
+        let free = lincombo_fit(
+            &y,
+            &comp,
+            &LincomboParams {
+                sum_to_one: false,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert!(
             (free.weights[0] - 1.0 / 0.9).abs() < 1e-9,
             "{:?}",
@@ -421,8 +485,14 @@ mod tests {
     fn lincombo_refuses_what_larch_refuses() {
         let y = vec![1.0, 2.0];
         let comps = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]];
-        let free = LincomboParams { sum_to_one: false };
-        let summed = LincomboParams { sum_to_one: true };
+        let free = LincomboParams {
+            sum_to_one: false,
+            bounded: false,
+        };
+        let summed = LincomboParams {
+            sum_to_one: true,
+            bounded: false,
+        };
         assert_eq!(
             lincombo_fit(&y, &[], &summed).err(),
             Some(ReduceError::TooFewComponents { need: 1, got: 0 })
@@ -438,8 +508,10 @@ mod tests {
         let fit = lincombo_fit(&y, &comps, &summed).expect("two points, two varied weights");
         assert!(fit.redchi.is_finite());
         assert_eq!(
-            lincombo_fit(&[1.0, f64::NAN], &comps, &summed).err(),
-            Some(ReduceError::NonFinite)
+            lincombo_fit(&[1.0, f64::NAN], &comps, &summed)
+                .unwrap_err()
+                .to_string(),
+            "ydat[1] must be a finite number"
         );
     }
 }

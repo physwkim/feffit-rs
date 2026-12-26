@@ -13,26 +13,35 @@
 //! GUI's *Multiple_data* menu and *Plot Data* window without depending on any GUI
 //! toolkit, so they stay unit-testable.
 
+pub mod athena;
 pub mod batch;
 pub mod clean;
 pub mod group;
+mod label;
+pub mod process;
 pub mod reader;
 pub mod reduce;
 pub mod xmu;
 
+pub use athena::{
+    AthenaArgs, AthenaError, AthenaProject, AthenaRecord, Exported, Imported, ImportedGroup,
+    PerlValue, Reduced, Stages,
+};
 pub use batch::{
-    average_curves, group_name_from_path, make_xmu_batch, peak_in_range, reduce_all, reduce_group,
-    resample_matrix,
+    ReduceParams, average_curves, build_group, group_name_from_path, make_xmu_batch, peak_in_range,
+    reduce_all, reduce_group, resample_matrix,
 };
 pub use clean::{
-    RangeSide, SmoothForm, auto_deglitch, deglitch_point, deglitch_range, find_glitches, smooth_mu,
-    trim,
+    EditError, RangeSide, SmoothForm, auto_deglitch, deglitch_point, deglitch_range, find_glitches,
+    smooth_mu, trim,
 };
-pub use group::{Folders, Session, XasGroup};
-pub use reader::{ColumnFile, ReadError, RoleGuess, is_data_row, read_chi_dat};
+pub use group::{DataType, Folders, Reference, Session, XasGroup};
+pub use label::LabelRole;
+pub use reader::{ColumnFile, EnergyUnit, ReadError, RoleGuess, is_data_row, read_chi_dat};
 pub use reduce::{FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group};
 pub use xmu::{
-    MONITOR_FLOOR, MonitorPolicy, MuSpec, XmuError, build_mu, fluorescence_mu, transmission_mu,
+    EnergyColumn, MONITOR_FLOOR, MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu,
+    fluorescence_mu, transmission_mu,
 };
 
 // Re-export the engine parameter/window types so downstream crates (the GUI,

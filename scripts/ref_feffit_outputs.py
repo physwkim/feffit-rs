@@ -18,6 +18,7 @@ Run from the repo root with the project venv (xraylarch installed):
 import numpy as np
 from lmfit import Parameters
 from larch import Group
+from larch.fitting import guess, param, param_group
 from larch.xafs import feffpath, feffit_transform, feffit_dataset, feffit
 from larch.xafs.feffdat import ff2chi
 
@@ -59,11 +60,10 @@ def run_fit(k, chi):
     data = Group(k=k, chi=chi)
     paths = [feffpath(f"{DATADIR}/{f}", **w) for f, w in zip(PATHFILES, PATH_WIRING)]
     ds = feffit_dataset(data=data, paths=paths, transform=trans, epsilon_k=EPSILON_K)
-    params = Parameters()
-    for name, val in VAR_INIT.items():
-        params.add(name, value=val, vary=True)
-    for name, expr in DERIVED.items():
-        params.add(name, expr=expr)
+    params = param_group(
+        **{name: guess(val) for name, val in VAR_INIT.items()},
+        **{name: param(expr) for name, expr in DERIVED.items()},
+    )
     return feffit(params, ds, rmax_out=RMAX_OUT, path_outputs=True)
 
 

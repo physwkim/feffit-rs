@@ -35,6 +35,7 @@
 
 pub mod bkg;
 pub mod dataset;
+pub mod digits;
 pub mod fit;
 pub mod outputs;
 pub mod transform;
@@ -46,7 +47,9 @@ pub mod transform;
 pub mod feffdat;
 pub mod feffinp;
 pub mod feffrun;
+mod linear;
 pub mod lm;
+mod number;
 pub mod params;
 pub mod textio;
 pub mod xafsft;
@@ -55,8 +58,9 @@ pub mod xasproc;
 
 pub use dataset::DataSet;
 pub use fit::{
-    Best, FeffitResult, FitDataSet, FitError, PATH_PNAMES, PathParam, PathSpec, Spec, feffit,
-    feffit_eval,
+    Best, FeffitResult, FitDataSet, FitError, NoErrors, PATH_PNAMES, PathParam, PathSpec, Spec,
+    feffit, feffit_eval,
 };
+pub use number::{BadNumber, Place};
 pub use outputs::{DataSetOutput, XafsOutput, xafsft};
 pub use transform::{FitSpace, Transform};

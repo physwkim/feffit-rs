@@ -6,13 +6,13 @@
 //! extrapolated jump at `E0` as the edge step, and normalize. The wrapper adds
 //! the flattened spectrum and the first/second derivatives.
 
+use crate::number::{self, BadNumber, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    gradient, index_nearest, index_of, polyfit, py_slice, remove_dups, remove_nans2,
+    dmude, index_nearest, index_of, nudge_repeats, polyfit, py_slice, remove_nans2,
 };
 
-const TINY_ENERGY: f64 = 0.00050;
 const MAX_NNORM: usize = 5;
 
 /// Round half to even (Python `round` / `numpy.round` semantics), used by
@@ -32,7 +32,7 @@ fn round_half_even(x: f64) -> f64 {
 }
 
 /// Tunable inputs to [`pre_edge`]; `None` reproduces larch's auto-defaults.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreEdgeParams {
     pub e0: Option<f64>,
     pub step: Option<f64>,
@@ -70,7 +70,46 @@ impl Default for PreEdgeParams {
     }
 }
 
-/// Output of [`pre_edge`], on the cleaned (sorted, deduped) energy grid.
+impl PreEdgeParams {
+    fn check(&self) -> Result<(), BadNumber> {
+        check_edge(self.e0, self.pre1, self.pre2, self.norm1, self.norm2)?;
+        if let Some(step) = self.step {
+            number::divisor("step", step)?;
+        }
+        require(
+            (-10..=10).contains(&self.nvict),
+            "nvict",
+            "a whole number between -10 and 10",
+        )
+    }
+}
+
+/// The edge energy and fit ranges of any normalization. An E0 past the data
+/// is one it finds itself.
+pub(crate) fn check_edge(
+    e0: Option<f64>,
+    pre1: Option<f64>,
+    pre2: Option<f64>,
+    norm1: Option<f64>,
+    norm2: Option<f64>,
+) -> Result<(), BadNumber> {
+    if let Some(e0) = e0 {
+        number::end("e0", e0)?;
+    }
+    for (name, v) in [
+        ("pre1", pre1),
+        ("pre2", pre2),
+        ("norm1", norm1),
+        ("norm2", norm2),
+    ] {
+        if let Some(v) = v {
+            number::size(name, v)?;
+        }
+    }
+    Ok(())
+}
+
+/// Output of [`pre_edge`], on the energies [`energy_rows`] gives.
 #[derive(Debug, Clone)]
 pub struct PreEdge {
     pub energy: Vec<f64>,
@@ -97,7 +136,6 @@ pub struct PreEdge {
 
 /// Result of the inner `preedge` (no flattening / derivatives).
 pub(crate) struct PreedgeCore {
-    pub(crate) energy: Vec<f64>,
     pub(crate) e0: f64,
     pub(crate) ie0: usize,
     pub(crate) edge_step: f64,
@@ -123,22 +161,79 @@ pub fn energy_rows(energy: &[f64], y: &[f64]) -> (Vec<usize>, Vec<f64>) {
         .collect();
     rows.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
     let e: Vec<f64> = rows.iter().map(|&i| energy[i]).collect();
-    (rows, remove_dups(&e, TINY_ENERGY))
+    (rows, nudge_repeats(&e))
+}
+
+/// larch's normalization range, relative to E0, for data reaching `above`
+/// eV past E0: `norm1` and `norm2` as given, each on "auto" when `None`.
+///
+/// Fails on a number it cannot compute with, which the error names.
+pub fn norm_range(
+    above: f64,
+    norm1: Option<f64>,
+    norm2: Option<f64>,
+) -> Result<(f64, f64), BadNumber> {
+    number::size("above", above)?;
+    check_edge(None, None, None, norm1, norm2)?;
+    let mut norm2 = norm2.unwrap_or_else(|| 5.0 * round_half_even(above / 5.0));
+    if norm2 < 0.0 {
+        norm2 = above - norm2;
+    }
+    norm2 = norm2.min(above);
+    let mut norm1 = norm1.unwrap_or_else(|| 25.0_f64.min(5.0 * round_half_even(norm2 / 15.0)));
+    if norm1 > norm2 {
+        std::mem::swap(&mut norm1, &mut norm2);
+    }
+    Ok((norm1.min(norm2 - 2.0), norm2))
+}
+
+/// A curve that has to have an edge at E0, and what to check where it does not.
+pub(crate) type Curve = (&'static str, &'static str);
+pub(crate) const MU: Curve = ("μ(E)", "E0 and the ranges");
+
+pub(crate) fn no_edge((curve, check): Curve, e0: f64, step: f64) -> ReduceError {
+    ReduceError::NoEdge {
+        curve,
+        e0,
+        step,
+        check,
+    }
+}
+
+/// The size of the `step`, up or down, found by a fit to `y` with `weights`;
+/// fails on one lost in the rounding of the points with a weight, for which larch
+/// puts 1e-12.
+pub(crate) fn require_step(
+    curve: Curve,
+    y: &[f64],
+    weights: &[f64],
+    e0: f64,
+    step: f64,
+) -> Result<f64, ReduceError> {
+    let fitted = y.iter().zip(weights).filter(|(_, w)| **w > 0.0);
+    let top = fitted.fold(0.0f64, |m, (v, _)| m.max(v.abs()));
+    let size = step.abs();
+    if size > 1.0e-12 && size > 1.0e-9 * top {
+        Ok(size)
+    } else {
+        Err(no_edge(curve, e0, step))
+    }
 }
 
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
 pub(crate) fn preedge_core(
+    curve: Curve,
     energy_in: &[f64],
     mu_in: &[f64],
     p: &PreEdgeParams,
 ) -> Result<PreedgeCore, ReduceError> {
+    p.check()?;
     let (energy, mu) = remove_nans2(energy_in, mu_in);
-    let energy = remove_dups(&energy, TINY_ENERGY);
+    let energy = nudge_repeats(&energy);
     let n = energy.len();
 
     let e0 = resolve_e0(&energy, &mu, p.e0)?;
     let ie0 = index_nearest(&energy, e0);
-    let e0 = energy[ie0];
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -167,21 +262,7 @@ pub(crate) fn preedge_core(
         npre = 0;
     }
 
-    // post-edge range
-    let mut norm2 = p
-        .norm2
-        .unwrap_or_else(|| 5.0 * round_half_even((emax - e0) / 5.0));
-    if norm2 < 0.0 {
-        norm2 = emax - e0 - norm2;
-    }
-    norm2 = norm2.min(emax - e0);
-    let mut norm1 = p
-        .norm1
-        .unwrap_or_else(|| 25.0_f64.min(5.0 * round_half_even(norm2 / 15.0)));
-    if norm1 > norm2 {
-        std::mem::swap(&mut norm1, &mut norm2);
-    }
-    norm1 = norm1.min(norm2 - 2.0);
+    let (norm1, norm2) = norm_range(emax - e0, p.norm1, p.norm2)?;
 
     let mut nnorm = match p.nnorm {
         Some(v) => v,
@@ -201,8 +282,14 @@ pub(crate) fn preedge_core(
         if p2 == p1 {
             p2 += 1;
         }
-        // An empty range gives a NaN mean, as numpy's does.
         let mu_pre = &mu[py_slice(n, p1, p2)];
+        if mu_pre.is_empty() {
+            return Err(ReduceError::TooFewPoints {
+                region: Region::PreEdge,
+                need: 1,
+                got: 0,
+            });
+        }
         let mu_mean = mu_pre.iter().sum::<f64>() / mu_pre.len() as f64;
         precoefs = [mu_mean, 0.0];
         vec![mu_mean; n]
@@ -218,7 +305,7 @@ pub(crate) fn preedge_core(
         let pre = py_slice(n, p1, p2);
         let ex = &energy[pre.clone()];
         let mx = &omu[pre];
-        let c = polyfit(ex, mx, 1);
+        let c = polyfit(ex, mx, 1)?;
         precoefs[0] = c[0];
         precoefs[1] = if c.len() > 1 { c[1] } else { 0.0 };
         energy
@@ -226,6 +313,8 @@ pub(crate) fn preedge_core(
             .map(|&e| (precoefs[0] + e * precoefs[1]) * e.powi(-nvict))
             .collect()
     };
+
+    let pre = py_slice(n, p1, p2);
 
     // ---- normalization (post-edge) fit ----
     p1 = index_of(&energy, norm1 + e0) as i64;
@@ -248,8 +337,10 @@ pub(crate) fn preedge_core(
             got: 0,
         });
     }
+    // numpy picks one of the polynomials too few points leave open.
+    nnorm = nnorm.min(post.len() - 1);
     let presub: Vec<f64> = post.clone().map(|i| mu[i] - pre_edge[i]).collect();
-    let coefs = polyfit(&energy[post], &presub, nnorm);
+    let coefs = polyfit(&energy[post.clone()], &presub, nnorm)?;
 
     let mut post_edge = pre_edge.clone();
     for (deg, &c) in coefs.iter().enumerate() {
@@ -257,11 +348,15 @@ pub(crate) fn preedge_core(
             *pe += c * e.powi(deg as i32);
         }
     }
-    let edge_step = p
-        .step
-        .unwrap_or(post_edge[ie0] - pre_edge[ie0])
-        .abs()
-        .max(1.0e-12);
+    let edge_step = match p.step {
+        Some(step) => step.abs(),
+        None => {
+            let mut weights = vec![0.0; n];
+            weights[pre].fill(1.0);
+            weights[post].fill(1.0);
+            require_step(curve, &mu, &weights, e0, post_edge[ie0] - pre_edge[ie0])?
+        }
+    };
     let norm: Vec<f64> = mu
         .iter()
         .zip(&pre_edge)
@@ -269,7 +364,6 @@ pub(crate) fn preedge_core(
         .collect();
 
     Ok(PreedgeCore {
-        energy,
         e0,
         ie0,
         edge_step,
@@ -291,7 +385,9 @@ pub(crate) fn preedge_core(
 /// adding the flattened spectrum and first/second derivatives.
 ///
 /// Fails on too few points to find E0 or to fit the post-edge, as larch's own
-/// step would.
+/// step would, on a parameter it cannot compute with, which the error names, and
+/// where no `step` is given and the one found, up or down, is lost in rounding:
+/// larch takes 1e-12 for it.
 pub fn pre_edge(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -300,8 +396,8 @@ pub fn pre_edge(
     let (rows, energy) = energy_rows(energy_in, mu_in);
     let mu: Vec<f64> = rows.iter().map(|&i| mu_in[i]).collect();
 
-    let core = preedge_core(&energy, &mu, p)?;
-    let ie0 = core.ie0;
+    let core = preedge_core(MU, &energy, &mu, p)?;
+    let ie0 = index_nearest(&energy, core.e0);
 
     // flattened spectrum: subtract (post_edge - pre_edge)/edge_step, pinned at ie0
     let mut flat = core.norm.clone();
@@ -319,19 +415,11 @@ pub fn pre_edge(
         flat[..ie0].copy_from_slice(&core.norm[..ie0]);
     }
 
-    let dmude = {
-        let gn = gradient(&core.norm);
-        let ge = gradient(&core.energy);
-        gn.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
-    };
-    let d2mude = {
-        let gd = gradient(&dmude);
-        let ge = gradient(&core.energy);
-        gd.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
-    };
+    let slope = dmude(&core.norm, &energy);
+    let d2mude = dmude(&slope, &energy);
 
     Ok(PreEdge {
-        energy: core.energy,
+        energy,
         rows,
         e0: core.e0,
         edge_step: core.edge_step,
@@ -339,7 +427,7 @@ pub fn pre_edge(
         flat,
         pre_edge: core.pre_edge,
         post_edge: core.post_edge,
-        dmude,
+        dmude: slope,
         d2mude,
         norm_coefs: core.norm_coefs,
         precoefs: core.precoefs,

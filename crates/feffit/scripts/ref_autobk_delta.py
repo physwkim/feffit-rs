@@ -60,9 +60,9 @@ with open(out, "w") as f:
     f.write(f"iemax {d.iemax!r}\n")
     f.write(f"nchi {nchi!r}\n")
     f.write(f"nmue {nmue!r}\n")
-    f.write(f"redchi {d.redchi!r}\n")
-    f.write(f"chisqr {d.chisqr!r}\n")
-    f.write(f"prob {prob!r}\n")
+    f.write(f"redchi {float(d.redchi)!r}\n")
+    f.write(f"chisqr {float(d.chisqr)!r}\n")
+    f.write(f"prob {float(prob)!r}\n")
     f.write(f"df_chi {df_chi!r}\n")
     f.write(f"df_bkg {df_bkg!r}\n")
     f.write(f"tppf_chi {float(t.ppf(prob, df_chi))!r}\n")
@@ -72,15 +72,15 @@ with open(out, "w") as f:
 
     # covariance (nspl x nspl) and per-coef std the bands derive from
     for i in range(nspl):
-        f.write(f"coefs_std {i} {d.coefs_std[i]!r}\n")
+        f.write(f"coefs_std {i} {float(d.coefs_std[i])!r}\n")
         for j in range(nspl):
-            f.write(f"covar {i} {j} {d.covar[i, j]!r}\n")
+            f.write(f"covar {i} {j} {float(d.covar[i, j])!r}\n")
 
     # uncertainty bands (sampled)
     for i in range(0, len(g.delta_chi), 5):
-        f.write(f"dchi {i} {g.delta_chi[i]!r}\n")
+        f.write(f"dchi {i} {float(g.delta_chi[i])!r}\n")
     for i in range(0, len(g.delta_bkg), 20):
-        f.write(f"dbkg {i} {g.delta_bkg[i]!r}\n")
+        f.write(f"dbkg {i} {float(g.delta_bkg[i])!r}\n")
 
     # --- standalone special-function spot tables ---
     erf_xs = [0.0, 0.1, 0.5, 0.7071067811865476, 1.0, 1.5, 2.0, 3.0,

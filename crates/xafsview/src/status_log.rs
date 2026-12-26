@@ -6,12 +6,14 @@
 //! aggregated into bare counters ("build errors 2") with the per-file reasons
 //! discarded. This module is the single owner of both surfaces: every
 //! user-visible outcome goes through [`StatusLog::info`] / [`StatusLog::error`]
-//! (which set the strip line *and* append to the log), and batch loops add the
-//! per-file reasons with [`StatusLog::detail_error`] (append-only, so the
-//! summary line stays readable). The "Log…" button on the strip opens the
-//! detached window with the whole session's messages.
+//! (which set the strip line *and* append to the log), and a batch reports each
+//! item it skipped or failed with its summary through [`StatusLog::report`],
+//! which keeps the strip line to the summary. The "Log…" button on the strip
+//! opens the detached window with the whole session's messages.
 
 use eframe::egui;
+
+use crate::limit::Limit;
 
 /// Severity of one log entry — errors render highlighted in the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,9 +28,52 @@ pub struct LogEntry {
     pub message: String,
 }
 
+impl LogEntry {
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            level: LogLevel::Info,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            level: LogLevel::Error,
+            message: message.into(),
+        }
+    }
+}
+
+/// How many items a batch's MCP reply names; the log has the others.
+const TOLD: usize = 20;
+
 /// Keep the log bounded: a beamline session can emit thousands of per-file
 /// messages; the oldest fall off past this many entries.
 const MAX_ENTRIES: usize = 1000;
+
+/// How many of the newest messages MCP `log` asks for: past the log's length,
+/// all of them.
+pub const LAST: Limit<usize> = Limit::new("last", 0..=usize::MAX);
+
+/// `text` with `items`, which the log has, below it: the first [`TOLD`],
+/// errors before the rest, and how many more there are. A single one that the
+/// text already names is not told twice.
+pub fn with_items(text: String, items: &[LogEntry]) -> String {
+    if matches!(items, [one] if text.contains(&one.message)) {
+        return text;
+    }
+    let mut lines = vec![text];
+    let of = |level| items.iter().filter(move |e| e.level == level);
+    let first = of(LogLevel::Error).chain(of(LogLevel::Info)).take(TOLD);
+    lines.extend(first.map(|e| e.message.clone()));
+    if items.len() > TOLD {
+        lines.push(format!(
+            "… and {} more, each in the log (the log tool)",
+            items.len() - TOLD
+        ));
+    }
+    lines.join("\n")
+}
 
 /// The status strip line + the cumulative session log (see the module docs).
 pub struct StatusLog {
@@ -65,6 +110,39 @@ impl StatusLog {
     /// loops call this once per failed file and then set one summary line.
     pub fn detail_error(&mut self, message: impl Into<String>) {
         self.push(LogLevel::Error, message.into());
+    }
+
+    /// Report a batch: `outcome`, its summary, on the strip line, and each of
+    /// `items` — what it skipped or failed, with the reason — in the log before
+    /// it. Returns `outcome` with the items below, for an MCP reply.
+    pub fn report(
+        &mut self,
+        outcome: Result<String, String>,
+        items: Vec<LogEntry>,
+    ) -> Result<String, String> {
+        let told = self.tell(outcome.clone(), items);
+        match outcome {
+            Ok(m) => self.info(m),
+            Err(e) => self.error(e),
+        }
+        told
+    }
+
+    /// Log `items`, and return `outcome` with them below it, as
+    /// [`with_items`] writes them.
+    pub fn tell(
+        &mut self,
+        outcome: Result<String, String>,
+        items: Vec<LogEntry>,
+    ) -> Result<String, String> {
+        let told = match outcome {
+            Ok(m) => Ok(with_items(m, &items)),
+            Err(e) => Err(with_items(e, &items)),
+        };
+        for LogEntry { level, message } in items {
+            self.push(level, message);
+        }
+        told
     }
 
     /// The text the status strip shows.

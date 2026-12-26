@@ -6,17 +6,27 @@
 //! user's intent into a [`FeffitAction`] for the actions that need app-owned
 //! resources (a file dialog, the current group's data); list/table edits it
 //! applies to itself directly. The actual fit assembly lives in
-//! [`FeffitUi::run`], which the app calls with the group's `k`/`chi`.
+//! [`FeffitUi::run_group`], which the app calls with the group.
+
+use std::path::Path;
+use std::sync::Arc;
 
 use eframe::egui;
-use feffit::feffdat::FeffPath;
+use feffit::digits::{found, given, statistic, value_and_error};
+use feffit::feffdat::{FeffDatFile, FeffPath, KGrid};
 use feffit::params::Parameters;
-use feffit::xasdata::Window;
+use feffit::xasdata::{Window, XasGroup};
 use feffit::{
-    DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, XafsOutput, feffit,
-    feffit_eval, xafsft,
+    DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform, XafsOutput,
+    feffit, feffit_eval, xafsft,
 };
 use rsplot::widget::form;
+
+use crate::chi_io::one_line;
+use crate::limit::{Limit, free};
+use crate::plot_files::GraphItem;
+use crate::same::{same_value, same_values};
+use crate::widgets::{Numbered, keyed_row, when_some};
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -63,13 +73,28 @@ impl Bounds {
 }
 
 /// One global fit variable / constraint row.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct ParamRow {
     name: String,
     kind: ParamKind,
     value: f64,
     expr: String,
     bounds: Bounds,
+}
+
+/// A `feffit.inp` can give NaN for the value.
+impl PartialEq for ParamRow {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            kind,
+            value,
+            expr,
+            bounds,
+        } = other;
+        same_value(self.value, *value)
+            && (&self.name, &self.kind, &self.expr, &self.bounds) == (name, kind, expr, bounds)
+    }
 }
 
 impl ParamRow {
@@ -81,6 +106,54 @@ impl ParamRow {
             expr: String::new(),
             bounds: Bounds::NONE,
         }
+    }
+}
+
+/// The global parameters as an MCP `set_params` call changes them, the
+/// table's own once the whole call is checked.
+pub struct GlobalParams(Vec<ParamRow>);
+
+impl GlobalParams {
+    /// Change what is given of the parameter `name`, or add it, and tell what
+    /// it is now. `kind` is "vary" or "fixed" (at its value) or "expr" (its
+    /// expression), the table's three kinds.
+    pub fn set(
+        &mut self,
+        name: &str,
+        kind: &str,
+        value: Option<f64>,
+        expr: Option<&str>,
+    ) -> Result<String, String> {
+        let needs = |what: &str| format!("parameter \"{name}\": kind \"{kind}\" needs {what}");
+        let at = self.0.iter().position(|row| row.name == name);
+        let mut row = match at {
+            Some(i) => self.0[i].clone(),
+            None if value.is_none() && kind != "expr" => return Err(needs("a value")),
+            None => ParamRow::var(name, 0.0),
+        };
+        row.kind = match kind {
+            "vary" => ParamKind::Vary,
+            "fixed" => ParamKind::Fixed,
+            "expr" => ParamKind::Expr,
+            other => return Err(format!("unknown parameter kind \"{other}\" for \"{name}\"")),
+        };
+        row.value = value.unwrap_or(row.value);
+        if let Some(expr) = expr {
+            row.expr = expr.to_owned();
+        }
+        let now = if row.kind == ParamKind::Expr {
+            if row.expr.trim().is_empty() {
+                return Err(needs("an expression"));
+            }
+            format!("param {name} = {kind} \"{}\"", row.expr)
+        } else {
+            format!("param {name} = {kind} {}", row.value)
+        };
+        match at {
+            Some(i) => self.0[i] = row,
+            None => self.0.push(row),
+        }
+        Ok(now)
     }
 }
 
@@ -100,12 +173,15 @@ const LOC_SIG: usize = 1;
 const LOC_THIRD: usize = 2;
 const LOC_FOURTH: usize = 3;
 
-/// The ranges of the FT-window fields, which a band drag on the graph is held
-/// to as well.
-const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
-const KMAX_RANGE: std::ops::RangeInclusive<f64> = 6.0..=20.0;
-const RMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
-const RMAX_RANGE: std::ops::RangeInclusive<f64> = 1.0..=8.0;
+/// The Transform fields' limits; those of the k- and R-window also bound a
+/// band drag on the graph.
+pub(crate) const KMIN: Limit<f64> = Limit::new("fit kmin", 0.0..=8.0);
+pub(crate) const KMAX: Limit<f64> = Limit::new("fit kmax", 6.0..=20.0);
+pub(crate) const RMIN: Limit<f64> = Limit::new("fit rmin", 0.0..=4.0);
+pub(crate) const RMAX: Limit<f64> = Limit::new("fit rmax", 1.0..=8.0);
+pub(crate) const DK: Limit<f64> = Limit::new("fit dk", 0.0..=4.0);
+pub(crate) const DR: Limit<f64> = Limit::new("fit dr", 0.0..=2.0);
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("fit kweight", 0..=4);
 
 /// One per-path fit parameter: a refined (`Vary` = "guess") or held
 /// (`Fixed` = "set") value, an `Expr` override (an expression over other
@@ -194,10 +270,30 @@ pub struct PathWiring {
     pub fourth: Option<String>,
 }
 
+/// A path's FEFF data as loaded, equal to another's when the files say the same,
+/// whatever they are called.
+#[derive(Clone)]
+struct FeffData(Arc<FeffPath>);
+
+impl PartialEq for FeffData {
+    fn eq(&self, other: &Self) -> bool {
+        // As text, which has every field and finds a NaN of the header equal to
+        // itself.
+        let said = |FeffData(path): &Self| {
+            let file = FeffDatFile {
+                filename: None,
+                ..path.feffdat().clone()
+            };
+            format!("{file:?}")
+        };
+        Arc::ptr_eq(&self.0, &other.0) || said(self) == said(other)
+    }
+}
+
 /// One loaded Feff path: the shared-parameter wiring (editable expressions over
 /// the global variables / the `.dat` file) plus the per-path local fit
 /// parameters ([`PATH_LOCALS`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PathRow {
     label: String,
     /// The path's number, fixed when it is added: its per-path variables are
@@ -206,7 +302,7 @@ struct PathRow {
     reff: f64,
     nleg: usize,
     enabled: bool,
-    path: FeffPath,
+    feff: FeffData,
     /// Editable expressions for the shared path parameters: `degen` (from the
     /// file), `e0`/`deltar` wired to the global variables, and `ei`.
     degen: String,
@@ -225,16 +321,16 @@ impl PathRow {
     /// from the file, `e0`/`Δr` bound to the shared globals, the amplitude
     /// `amp·N`, and a refined per-path σ² — ready to fit.
     fn new(label: String, path: FeffPath, number: usize) -> Self {
-        let reff = path.feffdat.reff;
-        let nleg = path.feffdat.nleg;
-        let degen = format!("{}", path.feffdat.degen);
+        let reff = path.feffdat().reff;
+        let nleg = path.feffdat().nleg;
+        let degen = format!("{}", path.feffdat().degen);
         Self {
             label,
             number,
             reff,
             nleg,
             enabled: true,
-            path,
+            feff: FeffData(Arc::new(path)),
             degen,
             e0: "del_e0".to_owned(),
             ei: "0".to_owned(),
@@ -244,10 +340,15 @@ impl PathRow {
         }
     }
 
+    /// What tells the path's widgets from those of another.
+    fn key(&self) -> (usize, String) {
+        (self.number, self.label.clone())
+    }
+
     /// Reset this path's parameters to the standard first-shell starter wiring
     /// (the original "Init" button for the selected path).
     fn reset_specs(&mut self) {
-        self.degen = format!("{}", self.path.feffdat.degen);
+        self.degen = format!("{}", self.feff.0.feffdat().degen);
         self.e0 = "del_e0".to_owned();
         self.ei = "0".to_owned();
         self.deltar = "alpha*reff".to_owned();
@@ -255,9 +356,32 @@ impl PathRow {
         self.locals = default_locals();
     }
 
+    /// Its label, with its folder where another of `rows` has the same.
+    fn told_from(&self, rows: &[&PathRow]) -> String {
+        let label = one_line(&self.label);
+        let file = self.feff.0.feffdat().filename.as_deref();
+        match file.and_then(|f| Path::new(f).parent()) {
+            Some(folder) if rows.iter().filter(|p| p.label == self.label).count() > 1 => {
+                format!("{label} in {}", one_line(&folder.display().to_string()))
+            }
+            _ => label,
+        }
+    }
+
+    /// Its number and file, as errors and the status line call a path.
+    fn told(&self, rows: &[&PathRow]) -> String {
+        format!("path {}, {}", self.number, self.told_from(rows))
+    }
+
     /// The variable name of local `li`: `<base><number>`.
     fn local_name(&self, li: usize) -> String {
         format!("{}{}", PATH_LOCALS[li].0, self.number)
+    }
+
+    /// The local that defines the variable `name` in a fit.
+    fn registered(&self, name: &str) -> Option<usize> {
+        let li = (0..PATH_LOCALS.len()).find(|&li| self.local_name(li) == name)?;
+        (self.enabled && self.locals[li].registers()).then_some(li)
     }
 
     /// Assemble this path's [`PathSpec`].
@@ -287,13 +411,37 @@ impl PathRow {
 /// to the last data k (larch `xftf_prep`).
 fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let kmax = k.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let n = ((1.01 + kmax / trans.kstep) as usize).min(trans.k_grid().len());
+    let n = ((1.01 + kmax / trans.kstep()) as usize).min(trans.k_grid().len());
     let grid = trans.k_grid()[..n].to_vec();
     let resampled = grid
         .iter()
         .map(|&q| feffit::feffdat::interp_linear(q, k, chi))
         .collect();
     (grid, resampled)
+}
+
+/// The sum of the χ of `dataset`'s paths at each of `k`, which need not lie on
+/// the transform's grid.
+fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, FitError> {
+    // The first point of a path's grid is taken as k = 0 and extrapolated from
+    // the next two, so a `k` that starts later is given a point before it.
+    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform().kstep()));
+    let mut grid = vec![0.0; lead];
+    grid.extend_from_slice(k);
+    let mut chi = vec![0.0; k.len()];
+    let grid = KGrid::Explicit(grid);
+    for (path, p) in dataset.paths.iter_mut().enumerate() {
+        p.calc_chi(&grid, dataset.interp)
+            .map_err(|e| FitError::Path {
+                dataset: 0,
+                path,
+                reason: e.to_string(),
+            })?;
+        for (sum, c) in chi.iter_mut().zip(&p.chi[lead..]) {
+            *sum += c;
+        }
+    }
+    Ok(chi)
 }
 
 /// A spec field is a constant when it parses as a number, else an expression.
@@ -537,7 +685,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
 /// Fit-transform (k/R window) settings for the FEFFIT fit. Public (with its
 /// fields) so the MCP `set_params` handler can patch it through
 /// [`FeffitUi::ft_mut`] exactly as the Transform box edits it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct FtSettings {
     pub kmin: f64,
     pub kmax: f64,
@@ -549,6 +697,32 @@ pub struct FtSettings {
     pub dr: f64,
     pub rwindow: Window,
     pub fitspace: FitSpace,
+}
+
+/// A `feffit.inp` can give NaN for a range.
+impl PartialEq for FtSettings {
+    fn eq(&self, other: &Self) -> bool {
+        let parts = |s: &Self| {
+            let Self {
+                kmin,
+                kmax,
+                kweight,
+                dk,
+                kwindow,
+                rmin,
+                rmax,
+                dr,
+                rwindow,
+                fitspace,
+            } = *s;
+            (
+                [kmin, kmax, dk, rmin, rmax, dr],
+                (kweight, kwindow, rwindow, fitspace),
+            )
+        };
+        let ((ranges, rest), (other_ranges, other_rest)) = (parts(self), parts(other));
+        same_values(&ranges, &other_ranges) && rest == other_rest
+    }
 }
 
 impl Default for FtSettings {
@@ -571,7 +745,7 @@ impl Default for FtSettings {
 impl FtSettings {
     /// Build the [`Transform`] for the fit. `nfft`/`kstep` use larch's defaults;
     /// `rbkg = 0` so the R-window starts at `rmin` (the fit lower bound).
-    fn to_transform(&self) -> Transform {
+    fn to_transform(&self) -> Result<Transform, String> {
         Transform::new(
             self.kmin,
             self.kmax,
@@ -589,6 +763,7 @@ impl FtSettings {
             0.0,
             self.fitspace,
         )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -603,6 +778,18 @@ pub enum PlotSpace {
     Q,
     /// `kʷ·χ(k)` and `χ(q)` overlaid (both vs Å⁻¹) — the original's "K+Q".
     KQ,
+}
+
+impl PlotSpace {
+    /// The item of Plot Data a fit of this space is sent as. Those of R and q
+    /// are magnitudes, as in their files; K+Q goes as its k half.
+    pub fn fit_item(self) -> GraphItem {
+        match self {
+            PlotSpace::K | PlotSpace::KQ => GraphItem::FitK,
+            PlotSpace::R => GraphItem::FitR,
+            PlotSpace::Q => GraphItem::FitQ,
+        }
+    }
 }
 
 /// For R/Q space, which component to draw.
@@ -674,6 +861,14 @@ impl ReportKind {
     }
 }
 
+/// What the text pop-up of the action rows shows.
+enum TextView {
+    /// The last run's log, as it is now.
+    Log,
+    /// A loaded result file.
+    File { name: String, text: String },
+}
+
 /// Data and model arrays from the last fit, ready to plot in any space.
 #[derive(Clone)]
 pub struct FeffitPlot {
@@ -682,24 +877,37 @@ pub struct FeffitPlot {
     pub model_chi: Vec<f64>,
     pub data: XafsOutput,
     pub model: XafsOutput,
-    /// The forward-FT window the transforms were made with: `kmin`, `kmax`,
-    /// the k-weight (also for the `kʷ·χ(k)` plot) and the taper `dk`.
-    pub kmin: f64,
-    pub kmax: f64,
+    /// The k-weight of the transforms, also for the `kʷ·χ(k)` plot.
     pub kweight: i32,
-    pub dk: f64,
     /// Whether `model`/`model_chi` are meaningful. `false` in "Only FT" mode
     /// (data transformed alone) so consumers skip the model curve and `.fit`
     /// output files.
     pub has_model: bool,
+    /// The [`crate::chi_io::provenance_reduction`] of its `.dat`/`.fit` files:
+    /// the group as it was fitted, whatever became of it since.
+    pub reduction: String,
 }
 
+/// The contents of a fit's files ([`crate::outputs::FEFFIT`]), or why it is not
+/// written.
+pub type OutputFiles = Result<[Option<String>; 6], String>;
+
 impl FeffitPlot {
-    /// The forward-FT window `(kmin, kmax, kweight, dk)` these transforms were
-    /// made with, for the `.dat`/`.fit` provenance header (see
-    /// [`crate::chi_io::provenance_header`]).
-    pub fn header_ft(&self) -> (f64, f64, i32, f64) {
-        (self.kmin, self.kmax, self.kweight, self.dk)
+    /// Whether `g`'s χ(k) is still the one fitted.
+    pub fn is_of(&self, g: &XasGroup) -> bool {
+        let same = |now: &Option<Vec<f64>>, fitted: &[f64]| {
+            now.as_ref().is_some_and(|now| same_values(now, fitted))
+        };
+        same(&g.k, &self.data_k) && same(&g.chi, &self.data_chi)
+    }
+
+    /// `g`'s label for these curves, marked once its χ(k) is another.
+    pub fn legend(&self, g: &XasGroup) -> String {
+        if self.is_of(g) {
+            g.label.clone()
+        } else {
+            format!("{} (stale)", g.label)
+        }
     }
 
     /// Build the `(x, data_y, model_y, x-label, y-label)` series for a given
@@ -755,54 +963,46 @@ impl FeffitPlot {
         ((kx, kd, km), (qx, qd, qm))
     }
 
-    /// The `(filename, content)` transforms the original's Plot Data reads,
-    /// named from `stem`. The three k/r/q-space data files
-    /// (`<stem>k.dat`/`r.dat`/`q.dat`) are always produced; the three model
-    /// files (`<stem>k.fit`/`r.fit`/`q.fit`) are added only when a model was
-    /// fit (`has_model`) — "Only FT" has no model, so it persists data alone.
-    /// Single owner of the field→file mapping, shared by the single-fit
-    /// on-disk writer and the batch `(name, content)` builder so both stay
-    /// byte-identical.
-    pub fn output_pairs(&self, stem: &str, header: &str) -> Vec<(String, String)> {
+    /// The transforms the original's Plot Data reads, as
+    /// [`crate::outputs::FEFFIT`] orders them, each under the provenance header
+    /// of `g`, the group fitted. The three k/r/q-space data files are always
+    /// produced; the three model files only when a model was fit (`has_model`)
+    /// — "Only FT" has no model, so it persists data alone. A transform without
+    /// a number is an error that names it.
+    pub fn output_files(&self, g: &XasGroup) -> OutputFiles {
         use crate::chi_io::{chik_string, complex5_string};
-        let (d, m) = (&self.data, &self.model);
-        // Data transforms always exist after a successful run, so the three
-        // `.dat` files always write. The `.fit` model files are added only
-        // when a model was actually fit — one uniform rule (persist exactly
-        // the transforms that exist), not a write-all-or-nothing gate.
         // R-space files name their axis `r`; q-space files name it `k` (the q
         // transform lives on a k-grid) — matching the reference UWXAFS files.
-        // `header` is the shared provenance block (built by the caller from the
-        // group + FT params), emitted byte-identically into all six files.
-        let mut pairs = vec![
-            (
-                format!("{stem}k.dat"),
-                chik_string(header, &self.data_k, &self.data_chi),
-            ),
-            (
-                format!("{stem}r.dat"),
-                complex5_string(header, "r", &d.r, &d.chir_mag, &d.chir_re, &d.chir_im),
-            ),
-            (
-                format!("{stem}q.dat"),
-                complex5_string(header, "k", &d.q, &d.chiq_mag, &d.chiq_re, &d.chiq_im),
-            ),
-        ];
-        if self.has_model {
-            pairs.push((
-                format!("{stem}k.fit"),
-                chik_string(header, &self.data_k, &self.model_chi),
-            ));
-            pairs.push((
-                format!("{stem}r.fit"),
-                complex5_string(header, "r", &m.r, &m.chir_mag, &m.chir_re, &m.chir_im),
-            ));
-            pairs.push((
-                format!("{stem}q.fit"),
-                complex5_string(header, "k", &m.q, &m.chiq_mag, &m.chiq_re, &m.chiq_im),
-            ));
-        }
-        pairs
+        let header = &(crate::chi_io::provenance_identity(g) + &self.reduction);
+        let files = |chi: &[f64], t: &XafsOutput| {
+            Ok::<_, String>([
+                Some(chik_string(header, &self.data_k, chi)?),
+                Some(complex5_string(
+                    header,
+                    "r",
+                    &t.r,
+                    &t.chir_mag,
+                    &t.chir_re,
+                    &t.chir_im,
+                )?),
+                Some(complex5_string(
+                    header,
+                    "k",
+                    &t.q,
+                    &t.chiq_mag,
+                    &t.chiq_re,
+                    &t.chiq_im,
+                )?),
+            ])
+        };
+        let of = |which: &str, e: String| format!("the {which}'s {e}");
+        let [k_dat, r_dat, q_dat] = files(&self.data_chi, &self.data).map_err(|e| of("data", e))?;
+        let [k_fit, r_fit, q_fit] = if self.has_model {
+            files(&self.model_chi, &self.model).map_err(|e| of("model", e))?
+        } else {
+            [None, None, None]
+        };
+        Ok([k_dat, r_dat, q_dat, k_fit, r_fit, q_fit])
     }
 }
 
@@ -867,23 +1067,24 @@ fn pick_part(
     }
 }
 
-/// One fitted path's data for the batch "Save Items": its feff path number
-/// (parsed from the `feffNNNN.dat` label), its `reff`, and the path parameters
-/// that were fitted (each as `value` + propagated stderr).
+/// One fitted path's data for the batch "Save Items": its number and file, its
+/// `reff`, and the path parameters that were fitted (each as `value` +
+/// propagated stderr).
 pub struct SavedPath {
-    /// The feff path number (`feff0007.dat` → 7), or the 1-based position when
-    /// the label carries no number.
+    /// [`PathRow::number`].
     pub number: usize,
+    /// Its label, with the folder where another path fitted has the same.
+    pub file: String,
     /// Half path length from the feff file.
     pub reff: f64,
     /// `(parameter name, value, stderr)` for each fitted path parameter, names
     /// drawn from [`feffit::PATH_PNAMES`].
-    params: Vec<(String, f64, f64)>,
+    params: Vec<(String, f64, Option<f64>)>,
 }
 
 impl SavedPath {
     /// `(value, stderr)` of the named path parameter, if it was fitted.
-    fn param(&self, name: &str) -> Option<(f64, f64)> {
+    fn param(&self, name: &str) -> Option<(f64, Option<f64>)> {
         self.params
             .iter()
             .find(|(n, _, _)| n == name)
@@ -894,62 +1095,281 @@ impl SavedPath {
     /// or `""` for the computed `reff + Δr` (Δr's value offset by the constant
     /// `reff`, carrying Δr's stderr). Missing parameters report `(0, 0)`, the
     /// original's `n = 0` filler for paths a fit does not use.
-    pub fn item(&self, key: &str) -> (f64, f64) {
+    pub fn item(&self, key: &str) -> (f64, Option<f64>) {
         if key.is_empty() {
-            let (dv, de) = self.param("deltar").unwrap_or((0.0, 0.0));
+            let (dv, de) = self.param("deltar").unwrap_or((0.0, Some(0.0)));
             (self.reff + dv, de)
         } else {
-            self.param(key).unwrap_or((0.0, 0.0))
+            self.param(key).unwrap_or((0.0, Some(0.0)))
         }
     }
 }
 
-/// The feff path number embedded in a `feffNNNN.dat` label (`feff0007.dat` → 7),
-/// if present.
-fn path_number(label: &str) -> Option<usize> {
-    let lower = label.to_ascii_lowercase();
-    let start = lower.find("feff")? + 4;
-    let digits: String = lower[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
-}
-
-/// The fit-relevant slice of one path — its wiring and locals, identified by
-/// label (the `.dat` contents never change under the UI). Part of [`FitInputs`].
-#[derive(Clone, PartialEq)]
-struct PathInputs {
-    label: String,
-    enabled: bool,
-    degen: String,
-    e0: String,
-    ei: String,
-    deltar: String,
-    s02_override: Option<String>,
-    locals: [PathLocal; 4],
-}
-
-/// A comparable snapshot of everything that feeds [`FeffitUi::run`]: the paths'
-/// wiring, the global variables, the transform, the user functions, and the fit
-/// mode — but not the plot selection (changing the view does not invalidate a
-/// fit). Captured when a run completes; staleness of the shown result is
-/// *computed* by comparing the snapshot against the current inputs
+/// Everything a run reads but the group: [`run`](Self::run) has nothing else to
+/// read, so what is missing here cannot shape a fit. Not the plot selection
+/// (changing the view does not invalidate a fit). Kept with the result, whose
+/// staleness is *computed* by comparing it against the current inputs
 /// ([`FeffitUi::result_is_stale`]), so no edit path can forget to flag it.
 #[derive(Clone, PartialEq)]
 struct FitInputs {
-    paths: Vec<PathInputs>,
-    params: Vec<ParamRow>,
     ft: FtSettings,
+    /// None for "Only FT", which transforms the data alone.
+    model: Option<ModelInputs>,
+}
+
+#[derive(Clone, PartialEq)]
+struct ModelInputs {
+    paths: Vec<PathRow>,
+    params: Vec<ParamRow>,
     user_funcs: String,
-    fit_mode: FitMode,
+    /// Fitted to the data, or left at the guess values ("No fit").
+    fit: bool,
+}
+
+/// A free variable of a run: its name and, for a per-path one, the data of its
+/// path. The number in the name goes to the next path once its own is removed.
+struct FreeVar {
+    name: String,
+    path: Option<FeffData>,
+}
+
+/// What [`FitInputs::run`] made.
+struct Ran {
+    /// The one-line status.
+    summary: String,
+    plot: FeffitPlot,
+    /// None when nothing was fitted.
+    result: Option<FeffitResult>,
+}
+
+/// What the last run made, and of what.
+struct LastRun {
+    inputs: FitInputs,
+    ran: Ran,
+}
+
+impl LastRun {
+    /// The paths fitted, by their place in it ([`feffit::PathParam::path`]).
+    fn paths(&self) -> Vec<&PathRow> {
+        (self.inputs.model.as_ref()).map_or_else(Vec::new, ModelInputs::fitted)
+    }
+}
+
+impl ModelInputs {
+    /// The paths of the fit, each in its place there.
+    fn fitted(&self) -> Vec<&PathRow> {
+        self.paths.iter().filter(|p| p.enabled).collect()
+    }
+
+    /// Why the fit was refused, a path told by its number and file. The data
+    /// set is the group's own, the only one there is.
+    fn refusal(&self, e: FitError) -> String {
+        match e {
+            FitError::Path { path, reason, .. } => {
+                let rows = self.fitted();
+                format!("{}: {reason}", rows[path].told(&rows))
+            }
+            FitError::DataSet { reason, .. } => reason,
+            e => e.to_string(),
+        }
+    }
+
+    /// Every fit variable, each name defined once: the global rows, the user
+    /// functions, and the per-path variables of the enabled paths. A second
+    /// definition of a name is an error naming both, never a silent replace.
+    fn fit_params(&self) -> Result<Parameters, String> {
+        let mut params = Parameters::new();
+        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
+            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
+            None => Ok(()),
+        };
+        for row in &self.params {
+            claim(&row.name, "a global variable".to_owned())?;
+            match row.kind {
+                ParamKind::Vary => params
+                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
+                    .map_err(|e| e.to_string())?,
+                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
+                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
+            }
+        }
+        // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
+        // Order-independent — the dependency resolve happens at fit time.
+        for (name, expr) in parse_user_funcs(&self.user_funcs) {
+            claim(&name, "a user function".to_owned())?;
+            match expr.parse::<f64>() {
+                Ok(v) => params.add_fixed(&name, v),
+                Err(_) => params.add_expr(&name, &expr),
+            }
+        }
+        for row in self.paths.iter().filter(|r| r.enabled) {
+            for (li, loc) in row.locals.iter().enumerate() {
+                if !loc.registers() {
+                    continue;
+                }
+                let name = row.local_name(li);
+                claim(&name, format!("path {}'s per-path parameter", row.number))?;
+                match loc.kind {
+                    ParamKind::Vary => params
+                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
+                        .map_err(|e| e.to_string())?,
+                    _ => params.add_fixed(&name, loc.value),
+                }
+            }
+        }
+        Ok(params)
+    }
+
+    fn free_var(&self, name: &str) -> FreeVar {
+        let of = self.paths.iter().find(|p| p.registered(name).is_some());
+        FreeVar {
+            name: name.to_owned(),
+            path: of.map(|p| p.feff.clone()),
+        }
+    }
+}
+
+impl FitInputs {
+    /// The group's own χ(k) against `dataset`'s paths at their current values,
+    /// and the transforms of both.
+    fn model_plot(
+        &self,
+        model: &ModelInputs,
+        dataset: &mut DataSet,
+        data_k: &[f64],
+        data_chi: &[f64],
+        rmax_out: f64,
+        reduction: String,
+    ) -> Result<FeffitPlot, String> {
+        let grid = dataset.model_k().to_vec();
+        let mut chi_at = |k: &[f64]| model_chi_at(dataset, k).map_err(|e| model.refusal(e));
+        let (model_chi, on_grid) = (chi_at(data_k)?, chi_at(&grid)?);
+        let transformed =
+            |chi: &[f64]| xafsft(dataset.transform(), chi, rmax_out).map_err(|e| e.to_string());
+        let (data, fitted) = (transformed(dataset.data_chi())?, transformed(&on_grid)?);
+        Ok(FeffitPlot {
+            data_k: data_k.to_vec(),
+            data_chi: data_chi.to_vec(),
+            model_chi,
+            data,
+            model: fitted,
+            kweight: self.ft.kweight,
+            has_model: true,
+            reduction,
+        })
+    }
+
+    /// Run the [`FitMode`] against `g`'s χ(k).
+    ///
+    /// - [`FitMode::OnlyFt`]: Fourier-transform the data alone (no paths needed).
+    /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
+    ///   values and overlay it — no optimisation, no statistics.
+    /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
+    fn run(&self, g: &XasGroup) -> Result<Ran, String> {
+        let (Some(data_k), Some(data_chi)) = (&g.k, &g.chi) else {
+            return Err("no chi(k) — run AUTOBK on this group first".to_owned());
+        };
+        if data_k.is_empty() || data_chi.len() != data_k.len() {
+            return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
+        }
+        if !data_k.iter().all(|k| k.is_finite()) || data_k.windows(2).any(|w| w[1] < w[0]) {
+            return Err("chi(k): k must be finite and ascending.".to_owned());
+        }
+        let rmax_out = self.ft.rmax + 2.0;
+        let (ft, transform) = (&self.ft, self.ft.to_transform()?);
+        let reduction = crate::chi_io::provenance_reduction(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
+        // Every transform below reads χ as sampled on the transform's own grid.
+        let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
+
+        // Only FT: transform the data on its own — no paths, no model, no fit.
+        let Some(model) = &self.model else {
+            let data = xafsft(&transform, &grid_chi, rmax_out).map_err(|e| e.to_string())?;
+            let plot = FeffitPlot {
+                data_k: data_k.to_vec(),
+                data_chi: data_chi.to_vec(),
+                model_chi: Vec::new(),
+                // Unused when `has_model` is false; clone the data so every plot
+                // array stays length-consistent without an empty-`XafsOutput`.
+                model: data.clone(),
+                data,
+                kweight: self.ft.kweight,
+                has_model: false,
+                reduction,
+            };
+            return Ok(Ran {
+                summary: "Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned(),
+                plot,
+                result: None,
+            });
+        };
+
+        let rows = model.fitted();
+        if rows.is_empty() {
+            return Err("No enabled Feff paths to fit.".to_owned());
+        }
+
+        let mut params = model.fit_params()?;
+        let mut feff_paths = Vec::new();
+        let mut specs = Vec::new();
+        for row in rows {
+            feff_paths.push(FeffPath::clone(&row.feff.0));
+            specs.push(row.to_pathspec());
+        }
+
+        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
+        let mut fds = vec![FitDataSet {
+            dataset,
+            specs,
+            epsilon_k: None,
+        }];
+
+        // No fit: forward-evaluate the model at the guess values, no optimisation.
+        if !model.fit {
+            let evaluated = feffit_eval(&mut params, &mut fds).map_err(|e| model.refusal(e));
+            let dataset = &mut fds[0].dataset;
+            let plot = evaluated
+                .and_then(|()| {
+                    self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)
+                })
+                .map_err(|why| format!("model eval failed: {why}"))?;
+            return Ok(Ran {
+                summary: "No fit: forward model at the current guess values.".to_owned(),
+                plot,
+                result: None,
+            });
+        }
+
+        // Fit: full least-squares optimisation.
+        let res = feffit(&mut params, &mut fds)
+            .map_err(|e| format!("fit failed: {}", model.refusal(e)))?;
+        let dataset = &mut fds[0].dataset;
+        let plot = self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)?;
+
+        let mut summary = format!(
+            "Fit: χ²ᵣ = {}, R = {}, n_idp = {:.1}, nvarys = {}, info = {}",
+            statistic(res.chi2_reduced, 4),
+            statistic(res.rfactor, 5),
+            res.n_idp,
+            res.nvarys,
+            res.info
+        );
+        if let Some(why) = no_errors(&res) {
+            summary.push_str(&format!("; {why}"));
+        }
+        Ok(Ran {
+            summary,
+            plot,
+            result: Some(res),
+        })
+    }
 }
 
 /// FEFFIT tab state: the path list, the variables, the transform, the plot
 /// selection, and the last fit result.
 pub struct FeffitUi {
     paths: Vec<PathRow>,
-    params: Vec<ParamRow>,
+    params: Vec<Numbered<ParamRow>>,
     ft: FtSettings,
     space: PlotSpace,
     part: PlotPart,
@@ -964,16 +1384,12 @@ pub struct FeffitUi {
     fit_mode: FitMode,
     /// Which "View …" result report pop-up is open (transient UI state).
     report_view: Option<ReportKind>,
-    /// An ad-hoc `(title, body)` text pop-up — a loaded result file or the log.
-    text_view: Option<(String, String)>,
+    /// What the ad-hoc text pop-up shows, while it is open.
+    text_view: Option<TextView>,
     /// The `(variable, previous value)` pairs the last "Use fit as guess"
     /// overwrote, so "Undo" can put them back.
-    param_undo: Option<Vec<(String, f64)>>,
-    result: Option<FeffitResult>,
-    /// The inputs snapshot taken when `result` was produced; `None` while no
-    /// fit has run. Compared against the live inputs to show the stale badge.
-    fitted_inputs: Option<FitInputs>,
-    plot: Option<FeffitPlot>,
+    param_undo: Option<Vec<(FreeVar, f64)>>,
+    last_run: Option<LastRun>,
     /// When set, draw a draggable FT-window band on the graph so the current
     /// graph's range — kmin/kmax on the k / q / K+Q graphs, rmin/rmax on the R
     /// graph — can be set by dragging its edges. Off by default; the Autobk tab
@@ -989,9 +1405,9 @@ impl Default for FeffitUi {
             // S₀² amplitude, ΔE₀, and the lattice expansion. (σ² and N are
             // per-path locals on each path, not globals.)
             params: vec![
-                ParamRow::var("amp", 0.9),
-                ParamRow::var("del_e0", 0.0),
-                ParamRow::var("alpha", 0.0),
+                Numbered::new(ParamRow::var("amp", 0.9)),
+                Numbered::new(ParamRow::var("del_e0", 0.0)),
+                Numbered::new(ParamRow::var("alpha", 0.0)),
             ],
             ft: FtSettings::default(),
             space: PlotSpace::R,
@@ -1002,9 +1418,7 @@ impl Default for FeffitUi {
             report_view: None,
             text_view: None,
             param_undo: None,
-            result: None,
-            fitted_inputs: None,
-            plot: None,
+            last_run: None,
             show_range: false,
         }
     }
@@ -1018,7 +1432,7 @@ impl FeffitUi {
     pub fn config_clone(&self) -> FeffitUi {
         FeffitUi {
             paths: self.paths.clone(),
-            params: self.params.clone(),
+            params: self.param_values().into_iter().map(Numbered::new).collect(),
             ft: self.ft.clone(),
             space: self.space,
             part: self.part,
@@ -1028,9 +1442,7 @@ impl FeffitUi {
             report_view: None,
             text_view: None,
             param_undo: None,
-            result: None,
-            fitted_inputs: None,
-            plot: None,
+            last_run: None,
             show_range: false,
         }
     }
@@ -1044,44 +1456,51 @@ impl FeffitUi {
     /// [`config_clone`]: Self::config_clone
     /// [`result_is_stale`]: Self::result_is_stale
     pub fn adopt_run(&mut self, fitted: FeffitUi) {
-        self.result = fitted.result;
-        self.fitted_inputs = fitted.fitted_inputs;
-        self.plot = fitted.plot;
+        self.last_run = fitted.last_run;
     }
 
-    /// Snapshot the current fit inputs for the staleness comparison.
+    /// What a run started now would read.
     fn fit_inputs(&self) -> FitInputs {
         FitInputs {
-            paths: self
-                .paths
-                .iter()
-                .map(|p| PathInputs {
-                    label: p.label.clone(),
-                    enabled: p.enabled,
-                    degen: p.degen.clone(),
-                    e0: p.e0.clone(),
-                    ei: p.ei.clone(),
-                    deltar: p.deltar.clone(),
-                    s02_override: p.s02_override.clone(),
-                    locals: p.locals.clone(),
-                })
-                .collect(),
-            params: self.params.clone(),
             ft: self.ft.clone(),
-            user_funcs: self.user_funcs.clone(),
-            fit_mode: self.fit_mode,
+            model: match self.fit_mode {
+                FitMode::OnlyFt => None,
+                FitMode::NoFit => Some(self.model_inputs(false)),
+                FitMode::Fit => Some(self.model_inputs(true)),
+            },
         }
     }
 
-    /// Whether the shown result no longer matches the current fit inputs (a
-    /// parameter, path, transform, or mode was edited since the fit ran). The
-    /// Results box shows a warning badge while this holds.
+    fn param_values(&self) -> Vec<ParamRow> {
+        self.params.iter().map(|row| (**row).clone()).collect()
+    }
+
+    fn model_inputs(&self, fit: bool) -> ModelInputs {
+        ModelInputs {
+            paths: self.paths.clone(),
+            params: self.param_values(),
+            user_funcs: self.user_funcs.clone(),
+            fit,
+        }
+    }
+
+    /// Whether what the last run left on the screen, a fit or only its curves,
+    /// no longer matches the current inputs (a parameter, path, transform, or
+    /// mode it read was edited since). The Results box shows a warning badge
+    /// while this holds.
     pub fn result_is_stale(&self) -> bool {
-        self.result.is_some()
-            && self
-                .fitted_inputs
-                .as_ref()
-                .is_some_and(|snap| *snap != self.fit_inputs())
+        let last = self.last_run.as_ref();
+        last.is_some_and(|last| last.inputs != self.fit_inputs())
+    }
+
+    /// The one-line status of the last run, while its curves are drawn.
+    pub fn last_summary(&self) -> Option<&str> {
+        self.last_run.as_ref().map(|last| last.ran.summary.as_str())
+    }
+
+    /// Whether `other` would fit a group the same way.
+    pub fn same_setup(&self, other: &FeffitUi) -> bool {
+        self.fit_inputs() == other.fit_inputs()
     }
 
     /// The FT-window bounds `(min, max)` to draw as a draggable band for the
@@ -1102,8 +1521,8 @@ impl FeffitUi {
     /// [`crate::plot::dragged_window`]). Returns whether the window changed.
     pub fn set_range_window(&mut self, a: f64, b: f64) -> bool {
         let (lo, hi, lo_range, hi_range) = match self.space {
-            PlotSpace::R => (&mut self.ft.rmin, &mut self.ft.rmax, RMIN_RANGE, RMAX_RANGE),
-            _ => (&mut self.ft.kmin, &mut self.ft.kmax, KMIN_RANGE, KMAX_RANGE),
+            PlotSpace::R => (&mut self.ft.rmin, &mut self.ft.rmax, RMIN.range, RMAX.range),
+            _ => (&mut self.ft.kmin, &mut self.ft.kmax, KMIN.range, KMAX.range),
         };
         match crate::plot::dragged_window(a, b, lo_range, hi_range) {
             Some((l, h)) => {
@@ -1117,46 +1536,21 @@ impl FeffitUi {
 
     /// The last fit result, if a fit has been run (for the batch result table).
     pub fn result(&self) -> Option<&FeffitResult> {
-        self.result.as_ref()
+        Some(self.last_fit()?.1)
     }
 
-    /// MCP `set_params`: add or update the global parameter `name`. `kind` is
-    /// "vary" or "fixed" (using `value`), or "expr" (using `expr`) — the same
-    /// three states as the parameter table's kind selector. An updated row
-    /// keeps its bounds.
-    pub fn set_global_param(
-        &mut self,
-        name: &str,
-        kind: &str,
-        value: f64,
-        expr: &str,
-    ) -> Result<(), String> {
-        let kind = match kind {
-            "vary" => ParamKind::Vary,
-            "fixed" => ParamKind::Fixed,
-            "expr" => ParamKind::Expr,
-            other => return Err(format!("unknown parameter kind \"{other}\" for \"{name}\"")),
-        };
-        if kind == ParamKind::Expr && expr.trim().is_empty() {
-            return Err(format!(
-                "parameter \"{name}\": kind \"expr\" needs an expression"
-            ));
-        }
-        match self.params.iter_mut().find(|p| p.name == name) {
-            Some(existing) => {
-                existing.kind = kind;
-                existing.value = value;
-                existing.expr = expr.to_owned();
-            }
-            None => self.params.push(ParamRow {
-                name: name.to_owned(),
-                kind,
-                value,
-                expr: expr.to_owned(),
-                bounds: Bounds::NONE,
-            }),
-        }
-        Ok(())
+    fn last_fit(&self) -> Option<(&LastRun, &FeffitResult)> {
+        let last = self.last_run.as_ref()?;
+        Some((last, last.ran.result.as_ref()?))
+    }
+
+    pub fn global_params(&self) -> GlobalParams {
+        GlobalParams(self.param_values())
+    }
+
+    /// A variable the table has already keeps its row.
+    pub fn set_global_params(&mut self, GlobalParams(params): GlobalParams) {
+        Numbered::replace(&mut self.params, params, |a, b| a.name == b.name);
     }
 
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform
@@ -1173,18 +1567,17 @@ impl FeffitUi {
     /// Per-path fitted data for the batch "Save Items", in the order the paths
     /// were fitted (the enabled rows). Empty until a fit has been run. The
     /// `path` index of each [`PathParam`](feffit::PathParam) matches the enabled
-    /// path position, since [`run`](Self::run) builds the fit's path list from
+    /// path position, since [`run_group`](Self::run_group) builds the fit's path list from
     /// exactly those rows in order.
     pub fn saved_paths(&self) -> Vec<SavedPath> {
-        let Some(res) = &self.result else {
+        let Some((last, res)) = self.last_fit() else {
             return Vec::new();
         };
-        self.paths
-            .iter()
-            .filter(|p| p.enabled)
-            .enumerate()
+        let rows = last.paths();
+        (rows.iter().enumerate())
             .map(|(pi, row)| SavedPath {
-                number: path_number(&row.label).unwrap_or(pi + 1),
+                number: row.number,
+                file: row.told_from(&rows),
                 reff: row.reff,
                 params: res
                     .path_params
@@ -1198,7 +1591,7 @@ impl FeffitUi {
 
     /// The last fit's plot arrays, if a fit has been run.
     pub fn plot(&self) -> Option<&FeffitPlot> {
-        self.plot.as_ref()
+        self.last_run.as_ref().map(|last| &last.ran.plot)
     }
 
     /// The active plot space and part.
@@ -1220,7 +1613,7 @@ impl FeffitUi {
     /// variables, derived constraints, and every path parameter with its
     /// propagated uncertainty. Empty string when no fit has been run.
     pub fn report_text(&self) -> String {
-        let Some(res) = &self.result else {
+        let Some((last, res)) = self.last_fit() else {
             return String::new();
         };
         let mut s = String::new();
@@ -1228,36 +1621,53 @@ impl FeffitUi {
         s.push_str(&format!("  n_independent  = {:.3}\n", res.n_idp));
         s.push_str(&format!("  n_varys        = {}\n", res.nvarys));
         s.push_str(&format!("  n_data         = {}\n", res.ndata));
-        s.push_str(&format!("  chi_square     = {:.6}\n", res.chi_square));
-        s.push_str(&format!("  reduced chi^2  = {:.6}\n", res.chi2_reduced));
-        s.push_str(&format!("  R-factor       = {:.6}\n", res.rfactor));
+        s.push_str(&format!(
+            "  chi_square     = {}\n",
+            statistic(res.chi_square, 6)
+        ));
+        s.push_str(&format!(
+            "  reduced chi^2  = {}\n",
+            statistic(res.chi2_reduced, 6)
+        ));
+        s.push_str(&format!(
+            "  R-factor       = {}\n",
+            statistic(res.rfactor, 6)
+        ));
         s.push_str(&format!("  Akaike (AIC)   = {:.4}\n", res.aic));
         s.push_str(&format!("  Bayesian (BIC) = {:.4}\n", res.bic));
         s.push_str(&format!("  n_function_evals = {}\n", res.nfev));
         s.push_str(&format!("  termination info = {}\n", res.info));
 
         s.push_str("\n=== Variables ===\n");
+        if let Some(why) = no_errors(res) {
+            s.push_str(&format!("  ({why})\n"));
+        }
         for b in &res.best {
-            s.push_str(&format!(
-                "  {:<14} = {:>12.6} +/- {:.6}\n",
-                b.name, b.value, b.stderr
-            ));
+            let (v, e) = value_and_error(b.value, b.stderr, 6);
+            s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", b.name));
         }
         if !res.derived.is_empty() {
             s.push_str("\n=== Derived (constraints) ===\n");
             for d in &res.derived {
-                s.push_str(&format!(
-                    "  {:<14} = {:>12.6} +/- {:.6}\n",
-                    d.name, d.value, d.stderr
-                ));
+                let (v, e) = value_and_error(d.value, d.stderr, 6);
+                s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", d.name));
             }
         }
 
         s.push_str("\n=== Path parameters ===\n");
-        for pp in &res.path_params {
+        let paths = last.paths();
+        for row in &paths {
             s.push_str(&format!(
-                "  ds{} path{} {:<8} = {:>12.6} +/- {:.6}\n",
-                pp.dataset, pp.path, pp.name, pp.value, pp.stderr
+                "  path{}: {}\n",
+                row.number,
+                row.told_from(&paths)
+            ));
+        }
+        for pp in &res.path_params {
+            let (v, e) = value_and_error(pp.value, pp.stderr, 6);
+            s.push_str(&format!(
+                "  ds{} path{} {:<8} = {v:>12} +/- {e}\n",
+                pp.dataset, paths[pp.path].number, pp.name
             ));
         }
         s
@@ -1272,7 +1682,8 @@ impl FeffitUi {
             let mut s = String::from("=== Fixed variables ===\n");
             let mut any = false;
             for row in self.params.iter().filter(|r| r.kind == ParamKind::Fixed) {
-                s.push_str(&format!("  {:<14} = {:>12.6}\n", row.name, row.value));
+                let v = given(row.value, format!("{:.6}", row.value));
+                s.push_str(&format!("  {:<14} = {v:>12}\n", row.name));
                 any = true;
             }
             if !any {
@@ -1281,26 +1692,30 @@ impl FeffitUi {
             return s;
         }
 
-        let Some(res) = &self.result else {
+        let Some((last, res)) = self.last_fit() else {
             return "Run a fit first — this report needs fit results.".to_owned();
         };
         match kind {
             ReportKind::FixValues => unreachable!("handled above"),
             ReportKind::FitValues => {
                 let mut s = String::from("=== Free variables (value ± stderr) ===\n");
+                if let Some(why) = no_errors(res) {
+                    s.push_str(&format!("  ({why})\n"));
+                }
                 for b in &res.best {
-                    s.push_str(&format!(
-                        "  {:<14} = {:>12.6} ± {:.6}\n",
-                        b.name, b.value, b.stderr
-                    ));
+                    let (v, e) = value_and_error(b.value, b.stderr, 6);
+                    s.push_str(&format!("  {:<14} = {v:>12} ± {e}\n", b.name));
                 }
                 s
             }
             ReportKind::Correlations => {
                 let mut s = String::from("=== Correlations between free variables ===\n");
-                let Some(cov) = &res.covar else {
-                    s.push_str("  (covariance unavailable — the Jacobian was singular)\n");
-                    return s;
+                let cov = match &res.covar {
+                    Ok(cov) => cov,
+                    Err(why) => {
+                        s.push_str(&format!("  (none: {why})\n"));
+                        return s;
+                    }
                 };
                 let n = res.best.len();
                 // corr[i][j] = cov[i][j] / sqrt(cov[i][i]·cov[j][j]); list each
@@ -1308,14 +1723,17 @@ impl FeffitUi {
                 let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
                 for i in 0..n {
                     for j in (i + 1)..n {
-                        let d = (cov[i][i] * cov[j][j]).sqrt();
-                        let c = if d > 0.0 { cov[i][j] / d } else { 0.0 };
-                        pairs.push((i, j, c));
+                        if let (Some(a), Some(b), Some(c)) = (cov[i][i], cov[j][j], cov[i][j]) {
+                            pairs.push((i, j, c / (a * b).sqrt()));
+                        }
                     }
+                }
+                if let Some(why) = no_errors(res) {
+                    s.push_str(&format!("  ({why})\n"));
                 }
                 pairs.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
                 if pairs.is_empty() {
-                    s.push_str("  (fewer than two free variables)\n");
+                    s.push_str("  (fewer than two free variables with an uncertainty)\n");
                 }
                 for (i, j, c) in pairs {
                     s.push_str(&format!(
@@ -1327,16 +1745,17 @@ impl FeffitUi {
             }
             ReportKind::PathSumm => {
                 let mut s = String::from("=== Path parameters ===\n");
-                let mut last = usize::MAX;
+                let paths = last.paths();
+                let mut told = usize::MAX;
                 for pp in &res.path_params {
-                    if pp.path != last {
-                        s.push_str(&format!("\n  path {}:\n", pp.path));
-                        last = pp.path;
+                    if pp.path != told {
+                        let row = paths[pp.path];
+                        let file = row.told_from(&paths);
+                        s.push_str(&format!("\n  path {}, {file}:\n", row.number));
+                        told = pp.path;
                     }
-                    s.push_str(&format!(
-                        "    {:<8} = {:>12.6} ± {:.6}\n",
-                        pp.name, pp.value, pp.stderr
-                    ));
+                    let (v, e) = value_and_error(pp.value, pp.stderr, 6);
+                    s.push_str(&format!("    {:<8} = {v:>12} ± {e}\n", pp.name));
                 }
                 s
             }
@@ -1352,9 +1771,18 @@ impl FeffitUi {
                     "  n_data, n_free = {}, {}  (residual points, minus n_varys)\n",
                     res.ndata, res.nfree
                 ));
-                s.push_str(&format!("  chi_square     = {:.6}\n", res.chi_square));
-                s.push_str(&format!("  reduced chi^2  = {:.6}\n", res.chi2_reduced));
-                s.push_str(&format!("  R-factor       = {:.6}\n", res.rfactor));
+                s.push_str(&format!(
+                    "  chi_square     = {}\n",
+                    statistic(res.chi_square, 6)
+                ));
+                s.push_str(&format!(
+                    "  reduced chi^2  = {}\n",
+                    statistic(res.chi2_reduced, 6)
+                ));
+                s.push_str(&format!(
+                    "  R-factor       = {}\n",
+                    statistic(res.rfactor, 6)
+                ));
                 s.push_str(&format!("  Akaike (AIC)   = {:.4}\n", res.aic));
                 s.push_str(&format!("  Bayesian (BIC) = {:.4}\n", res.bic));
                 s
@@ -1363,10 +1791,20 @@ impl FeffitUi {
         }
     }
 
-    /// Open the ad-hoc text pop-up (a loaded result file, or the log) with the
-    /// given title and body.
-    pub fn show_text(&mut self, title: impl Into<String>, body: String) {
-        self.text_view = Some((title.into(), body));
+    /// Open the ad-hoc text pop-up on `text`, read from the file `name`.
+    pub fn show_file(&mut self, name: String, text: String) {
+        self.text_view = Some(TextView::File { name, text });
+    }
+
+    /// What "Open log" shows: the last run's fit report, or what the run did
+    /// when it fitted nothing.
+    fn log_text(&self) -> String {
+        let report = self.report_text();
+        if report.is_empty() {
+            self.last_summary().unwrap_or("No fit result.").to_owned()
+        } else {
+            report
+        }
     }
 
     /// Apply a parsed [`FeffitInp`]'s non-path settings — FT windows, fit mode,
@@ -1422,7 +1860,7 @@ impl FeffitUi {
             .filter_map(|v| Some((v.name.clone(), v.value.parse().ok()?)))
             .collect();
         let mut unresolved = Vec::new();
-        self.params = inp
+        let params = inp
             .vars
             .iter()
             .map(|v| {
@@ -1452,6 +1890,7 @@ impl FeffitUi {
                 }
             })
             .collect();
+        self.set_global_params(GlobalParams(params));
         self.paths.clear();
         self.selected_path = 0;
         self.param_undo = None;
@@ -1461,9 +1900,7 @@ impl FeffitUi {
 
     /// Forget the last run's result and plot.
     pub fn clear_outcome(&mut self) {
-        self.result = None;
-        self.fitted_inputs = None;
-        self.plot = None;
+        self.last_run = None;
     }
 
     /// Add a path loaded for a `Load inp` import, applying the `.inp`'s
@@ -1511,14 +1948,18 @@ impl FeffitUi {
     /// Records the previous values so [`undo_guess`](Self::undo_guess) can
     /// revert. Returns how many variables were updated.
     pub fn adopt_fit_as_guess(&mut self) -> usize {
-        let best: Vec<(String, f64)> = match &self.result {
-            Some(res) => res.best.iter().map(|b| (b.name.clone(), b.value)).collect(),
-            None => return 0,
+        let Some(LastRun { inputs, ran }) = &self.last_run else {
+            return 0;
         };
+        let (Some(model), Some(res)) = (&inputs.model, &ran.result) else {
+            return 0;
+        };
+        let best = res.best.iter();
+        let best: Vec<_> = best.map(|b| (model.free_var(&b.name), b.value)).collect();
         let mut previous = Vec::new();
-        for (name, v) in best {
-            if let Some(slot) = self.guess_value_mut(&name) {
-                previous.push((name, std::mem::replace(slot, v)));
+        for (var, v) in best {
+            if let Some(slot) = self.guess_value_mut(&var) {
+                previous.push((var, std::mem::replace(slot, v)));
             }
         }
         let updated = previous.len();
@@ -1534,34 +1975,29 @@ impl FeffitUi {
         let Some(previous) = self.param_undo.take() else {
             return false;
         };
-        for (name, v) in previous {
-            if let Some(slot) = self.guess_value_mut(&name) {
+        for (var, v) in previous {
+            if let Some(slot) = self.guess_value_mut(&var) {
                 *slot = v;
             }
         }
         true
     }
 
-    /// The starting value of the free variable `name`: a `Vary` global row or
-    /// an enabled `Vary` per-path local, named as [`fit_params`](Self::fit_params)
-    /// names them.
-    fn guess_value_mut(&mut self, name: &str) -> Option<&mut f64> {
-        if let Some(row) = self
-            .params
-            .iter_mut()
-            .find(|r| r.kind == ParamKind::Vary && r.name == name)
-        {
+    /// The starting value of `var` while it is still a free variable.
+    fn guess_value_mut(&mut self, var: &FreeVar) -> Option<&mut f64> {
+        let Some(feff) = &var.path else {
+            let mut rows = self.params.iter_mut();
+            let row = rows.find(|r| r.kind == ParamKind::Vary && r.name == var.name)?;
             return Some(&mut row.value);
-        }
-        self.paths.iter_mut().filter(|p| p.enabled).find_map(|p| {
-            let li = (0..PATH_LOCALS.len()).find(|&li| p.local_name(li) == name)?;
-            let loc = &mut p.locals[li];
-            (loc.registers() && loc.kind == ParamKind::Vary).then_some(&mut loc.value)
+        };
+        self.paths.iter_mut().find_map(|p| {
+            let loc = p.registered(&var.name).map(|li| &mut p.locals[li])?;
+            (loc.kind == ParamKind::Vary && p.feff == *feff).then_some(&mut loc.value)
         })
     }
 
     /// The number for a path added now: past every number in use, so no
-    /// earlier path's variables are taken over.
+    /// variable of another path in the list is taken over.
     fn next_path_number(&self) -> usize {
         self.paths.iter().map(|p| p.number).max().unwrap_or(0) + 1
     }
@@ -1577,24 +2013,26 @@ impl FeffitUi {
         self.paths.len()
     }
 
-    /// Remove the path at `idx` (0-based, in add order), returning its label;
-    /// `None` when out of range. Owns the `selected_path` clamp, so every
-    /// removal (the path row's delete box, MCP `remove_paths`) keeps the
-    /// selection in range.
+    /// Remove the path at `idx` (0-based, in add order), returning its
+    /// [`path_name`](Self::path_name) before; `None` when out of range. The
+    /// selected path stays selected; when it is the one removed, the next is,
+    /// or the last.
     pub fn remove_path(&mut self, idx: usize) -> Option<String> {
         if idx >= self.paths.len() {
             return None;
         }
-        let row = self.paths.remove(idx);
-        if self.selected_path >= self.paths.len() {
-            self.selected_path = self.paths.len().saturating_sub(1);
+        let name = self.path_name(idx);
+        self.paths.remove(idx);
+        let last = self.paths.len().saturating_sub(1);
+        if idx < self.selected_path || self.selected_path > last {
+            self.selected_path -= 1;
         }
-        Some(row.label)
+        Some(name)
     }
 
     /// MCP `add_path`: add a path with [`PathWiring`] overrides applied over
-    /// the standard starter wiring.
-    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) {
+    /// the standard starter wiring; returns its index.
+    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) -> usize {
         let mut row = PathRow::new(label, path, self.next_path_number());
         if let Some(s) = w.degen {
             row.degen = s;
@@ -1628,6 +2066,7 @@ impl FeffitUi {
             }
         }
         self.paths.push(row);
+        self.paths.len() - 1
     }
 
     /// MCP `set_path`: one path row's controls — Init, the include checkbox,
@@ -1636,12 +2075,7 @@ impl FeffitUi {
     /// the tab's widgets do.
     pub fn apply_mcp_path(&mut self, a: &crate::mcp::SetPathArgs) -> Result<String, String> {
         let n = self.paths.len();
-        let idx = a.index;
-        if idx >= n {
-            return Err(format!(
-                "path index {idx} out of range ({n} path(s) loaded)"
-            ));
-        }
+        let idx = a.index.index("path", n)?;
         for (slot, arg) in [
             (LOC_N, &a.n),
             (LOC_SIG, &a.sigma2),
@@ -1654,7 +2088,8 @@ impl FeffitUi {
                 parse_kind(k).map_err(|e| format!("{}: {e}", PATH_LOCALS[slot].0))?;
             }
         }
-        let row = &mut self.paths[idx];
+        // A local is checked as the call leaves it, `init` included.
+        let mut row = self.paths[idx].clone();
         if a.init == Some(true) {
             row.reset_specs();
         }
@@ -1675,7 +2110,7 @@ impl FeffitUi {
             if let Some(k) = &l.kind {
                 loc.kind = parse_kind(k)?;
             }
-            if let Some(v) = l.value {
+            if let Some(v) = free(&l.value, "a path's value fields take any number") {
                 loc.value = v;
             }
             if let Some(e) = &l.expr {
@@ -1701,19 +2136,33 @@ impl FeffitUi {
         if let Some(s02) = &a.s02 {
             row.s02_override = (!s02.trim().is_empty()).then(|| s02.clone());
         }
+        self.paths[idx] = row;
         if a.select == Some(true) {
             self.selected_path = idx;
         }
         Ok(self.path_text(idx))
     }
 
-    /// One path row as text: label, geometry, the include / selected flags,
+    /// What an MCP reply calls a path: its index in the list, which the tools
+    /// take, and its number and label, which the list and the errors show.
+    pub fn path_name(&self, idx: usize) -> String {
+        let p = &self.paths[idx];
+        format!("index {idx}: path {} \"{}\"", p.number, one_line(&p.label))
+    }
+
+    /// What the status line calls a path.
+    pub fn path_told(&self, idx: usize) -> String {
+        let rows: Vec<_> = self.paths.iter().collect();
+        rows[idx].told(&rows)
+    }
+
+    /// One path row as text: its name, geometry, the include / selected flags,
     /// each per-path local, the shared wiring and the s02 override.
     fn path_text(&self, idx: usize) -> String {
         let p = &self.paths[idx];
         let mut s = format!(
-            "path {idx} \"{}\": reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
-            p.label,
+            "{}: reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
+            self.path_name(idx),
             p.reff,
             p.nleg,
             p.enabled,
@@ -1746,161 +2195,22 @@ impl FeffitUi {
         self.paths.iter().any(|p| p.enabled)
     }
 
-    /// Every fit variable, each name defined once: the global rows, the user
-    /// functions, and the per-path variables of the enabled paths. A second
-    /// definition of a name is an error naming both, never a silent replace.
-    fn fit_params(&self) -> Result<Parameters, String> {
-        let mut params = Parameters::new();
-        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
-            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
-            None => Ok(()),
-        };
-        for row in &self.params {
-            claim(&row.name, "a global variable".to_owned())?;
-            match row.kind {
-                ParamKind::Vary => params
-                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
-                    .map_err(|e| e.to_string())?,
-                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
-                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
-            }
-        }
-        // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
-        // Order-independent — the dependency resolve happens at fit time.
-        for (name, expr) in parse_user_funcs(&self.user_funcs) {
-            claim(&name, "a user function".to_owned())?;
-            match expr.parse::<f64>() {
-                Ok(v) => params.add_fixed(&name, v),
-                Err(_) => params.add_expr(&name, &expr),
-            }
-        }
-        for row in self.paths.iter().filter(|r| r.enabled) {
-            for (li, loc) in row.locals.iter().enumerate() {
-                if !loc.registers() {
-                    continue;
-                }
-                let name = row.local_name(li);
-                claim(&name, format!("path {}'s per-path parameter", row.number))?;
-                match loc.kind {
-                    ParamKind::Vary => params
-                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
-                        .map_err(|e| e.to_string())?,
-                    _ => params.add_fixed(&name, loc.value),
-                }
-            }
-        }
-        Ok(params)
-    }
-
-    /// Run the active [`FitMode`] against `data_k`/`data_chi`, storing the result
+    /// Run the active [`FitMode`] against `g`'s χ(k), storing the result
     /// (when fitting) and the data-vs-model plot arrays. Returns a one-line status
     /// on success or an error message.
-    ///
-    /// - [`FitMode::OnlyFt`]: Fourier-transform the data alone (no paths needed).
-    /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
-    ///   values and overlay it — no optimisation, no statistics.
-    /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
-    pub fn run(&mut self, data_k: &[f64], data_chi: &[f64]) -> Result<String, String> {
+    pub fn run_group(&mut self, g: &XasGroup) -> Result<String, String> {
         // The result and plot always describe this run: a failure leaves none.
         self.clear_outcome();
-        if data_k.is_empty() || data_chi.len() != data_k.len() {
-            return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
-        }
-        if !data_k.iter().all(|k| k.is_finite()) || data_k.windows(2).any(|w| w[1] < w[0]) {
-            return Err("chi(k): k must be finite and ascending.".to_owned());
-        }
-        let rmax_out = self.ft.rmax + 2.0;
-        let transform = self.ft.to_transform();
-        // Every transform below reads χ as sampled on the transform's own grid.
-        let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
-
-        // Only FT: transform the data on its own — no paths, no model, no fit.
-        if self.fit_mode == FitMode::OnlyFt {
-            let data = xafsft(&transform, &grid_chi, rmax_out);
-            self.plot = Some(FeffitPlot {
-                data_k: data_k.to_vec(),
-                data_chi: data_chi.to_vec(),
-                model_chi: Vec::new(),
-                // Unused when `has_model` is false; clone the data so every plot
-                // array stays length-consistent without an empty-`XafsOutput`.
-                model: data.clone(),
-                data,
-                kmin: self.ft.kmin,
-                kmax: self.ft.kmax,
-                kweight: self.ft.kweight,
-                dk: self.ft.dk,
-                has_model: false,
-            });
-            return Ok("Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned());
-        }
-
-        if !self.has_enabled_path() {
-            return Err("No enabled Feff paths to fit.".to_owned());
-        }
-
-        let mut params = self.fit_params()?;
-        let mut feff_paths = Vec::new();
-        let mut specs = Vec::new();
-        for row in self.paths.iter().filter(|r| r.enabled) {
-            feff_paths.push(row.path.clone());
-            specs.push(row.to_pathspec());
-        }
-
-        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
-        let mut fds = vec![FitDataSet {
-            dataset,
-            specs,
-            epsilon_k: None,
-        }];
-
-        // No fit: forward-evaluate the model at the guess values, no optimisation.
-        if self.fit_mode == FitMode::NoFit {
-            feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
-            let model_chi = fds[0].dataset.model_chi_sum();
-            let out = fds[0].dataset.save_outputs(rmax_out, false);
-            self.plot = Some(FeffitPlot {
-                data_k: data_k.to_vec(),
-                data_chi: data_chi.to_vec(),
-                model_chi,
-                data: out.data,
-                model: out.model,
-                kmin: self.ft.kmin,
-                kmax: self.ft.kmax,
-                kweight: self.ft.kweight,
-                dk: self.ft.dk,
-                has_model: true,
-            });
-            return Ok("No fit: forward model at the current guess values.".to_owned());
-        }
-
-        // Fit: full least-squares optimisation.
-        let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
-
-        // Model chi(k) on the data grid, and forward-FT of both data and model.
-        let model_chi = fds[0].dataset.model_chi_sum();
-        let out = fds[0].dataset.save_outputs(rmax_out, false);
-        self.plot = Some(FeffitPlot {
-            data_k: data_k.to_vec(),
-            data_chi: data_chi.to_vec(),
-            model_chi,
-            data: out.data,
-            model: out.model,
-            kmin: self.ft.kmin,
-            kmax: self.ft.kmax,
-            kweight: self.ft.kweight,
-            dk: self.ft.dk,
-            has_model: true,
-        });
-
-        let summary = format!(
-            "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",
-            res.chi2_reduced, res.rfactor, res.n_idp, res.nvarys, res.info
-        );
-        self.result = Some(res);
-        // Freshness snapshot: the badge compares the live inputs against this.
-        self.fitted_inputs = Some(self.fit_inputs());
+        let inputs = self.fit_inputs();
+        let ran = inputs.run(g)?;
+        let summary = ran.summary.clone();
+        self.last_run = Some(LastRun { inputs, ran });
         Ok(summary)
+    }
+
+    #[cfg(test)]
+    pub fn run(&mut self, k: &[f64], chi: &[f64]) -> Result<String, String> {
+        self.run_group(&XasGroup::from_chi("g", k.to_vec(), chi.to_vec()))
     }
 
     /// Render the control column. Returns a [`FeffitAction`] for app-owned work.
@@ -1913,8 +2223,8 @@ impl FeffitUi {
         ui: &mut egui::Ui,
         show_all_fits: &mut bool,
         show_all_enabled: bool,
-        fitted_group: Option<(usize, &str)>,
-        current_group: Option<(usize, &str)>,
+        fitted_group: Option<(usize, &XasGroup)>,
+        current_group: Option<(usize, &XasGroup)>,
     ) -> Option<FeffitAction> {
         let mut action = None;
 
@@ -1932,52 +2242,28 @@ impl FeffitUi {
                 .show(ui, |ui| {
                     crate::widgets::uniform_num_fields(ui);
                     let name = ui.label("kmin");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.kmin)
-                            .speed(0.1)
-                            .range(KMIN_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN.range).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("rmin");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.rmin)
-                            .speed(0.05)
-                            .range(RMIN_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN.range).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kmax");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.kmax)
-                            .speed(0.1)
-                            .range(KMAX_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX.range).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("rmax");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.rmax)
-                            .speed(0.05)
-                            .range(RMAX_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX.range).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("dk");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.dk)
-                            .speed(0.1)
-                            .range(0.0..=4.0),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK.range).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("dr");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.dr)
-                            .speed(0.05)
-                            .range(0.0..=2.0),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR.range).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kweight");
-                    ui.add(egui::DragValue::new(&mut self.ft.kweight).range(0..=4))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT.range))
                         .labelled_by(name.id);
                     ui.label("fit space");
                     ui.horizontal(|ui| {
@@ -2036,36 +2322,39 @@ impl FeffitUi {
                     .max_height(132.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for i in 0..n {
+                        let rows = self.paths.iter_mut().enumerate();
+                        let key = |(_, p): &(usize, &mut PathRow)| p.key();
+                        crate::widgets::keyed_rows(ui, rows, key, |ui, (i, p)| {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.paths[i].enabled, "")
+                                ui.checkbox(&mut p.enabled, "")
                                     .on_hover_text("include this path in the fit");
                                 let selected = i == self.selected_path;
-                                let text = format!(
-                                    "{}  (reff={:.3})",
-                                    self.paths[i].label, self.paths[i].reff
-                                );
+                                let text =
+                                    format!("{}  (path {}, reff={:.3})", p.label, p.number, p.reff);
                                 if ui.selectable_label(selected, text).clicked() {
                                     self.selected_path = i;
                                 }
                             });
-                        }
+                        });
                     });
                 ui.horizontal(|ui| {
                     let idx = self.selected_path;
-                    if crate::widgets::delete_box(ui)
-                        .on_hover_text("remove the selected path")
-                        .clicked()
-                    {
-                        remove_path = Some(idx);
-                    }
-                    if ui
-                        .button("Init")
-                        .on_hover_text("reset the selected path's parameters to their defaults")
-                        .clicked()
-                    {
-                        self.paths[idx].reset_specs();
-                    }
+                    let p = &mut self.paths[idx];
+                    crate::widgets::keyed_row(ui, p.key(), |ui| {
+                        if crate::widgets::delete_box(ui)
+                            .on_hover_text("remove the selected path")
+                            .clicked()
+                        {
+                            remove_path = Some(idx);
+                        }
+                        if ui
+                            .button("Init")
+                            .on_hover_text("reset the selected path's parameters to their defaults")
+                            .clicked()
+                        {
+                            p.reset_specs();
+                        }
+                    });
                     if ui
                         .button("Init all")
                         .on_hover_text("reset every path's parameters to their defaults")
@@ -2076,12 +2365,11 @@ impl FeffitUi {
                         }
                     }
                 });
-                let idx = self.selected_path;
-                {
-                    let p = &mut self.paths[idx];
+                let p = &mut self.paths[self.selected_path];
+                crate::widgets::keyed_row(ui, p.key(), |ui| {
                     ui.weak(format!(
-                        "{}  (reff={:.3}, nleg={})",
-                        p.label, p.reff, p.nleg
+                        "{}  (path {}, reff={:.3}, nleg={})",
+                        p.label, p.number, p.reff, p.nleg
                     ));
                     // Per-path fit parameters (the original's per-path Guess/Set
                     // block): N, σ², 3rd/4th cumulant, each the variable
@@ -2103,7 +2391,7 @@ impl FeffitUi {
                                     )
                                     .on_hover_text(hint)
                                 });
-                                egui::ComboBox::from_id_salt(("ploc", idx, li))
+                                egui::ComboBox::from_id_salt(("ploc", li))
                                     .selected_text(kind_name(loc.kind))
                                     .width(56.0)
                                     .show_ui(ui, |ui| {
@@ -2117,7 +2405,7 @@ impl FeffitUi {
                                     })
                                     .response
                                     .labelled_by(label.id);
-                                match loc.kind {
+                                keyed_row(ui, loc.kind == ParamKind::Expr, |ui| match loc.kind {
                                     ParamKind::Expr => {
                                         // expressions can be long — fill the row
                                         ui.add(
@@ -2127,10 +2415,10 @@ impl FeffitUi {
                                         .labelled_by(label.id);
                                     }
                                     _ => {
-                                        ui.add(egui::DragValue::new(&mut loc.value).speed(0.001))
+                                        ui.add(value_field(&mut loc.value, loc.kind, 0.001))
                                             .labelled_by(label.id);
                                     }
-                                }
+                                });
                                 if loc.kind == ParamKind::Vary {
                                     bounds_ui(ui, &mut loc.bounds, &name, 0.001);
                                 }
@@ -2160,7 +2448,7 @@ impl FeffitUi {
                     if let Some(s02) = &p.s02_override {
                         ui.weak(format!("s02 = {s02}  (from .inp)"));
                     }
-                }
+                });
                 if let Some(i) = remove_path {
                     self.remove_path(i);
                 }
@@ -2184,7 +2472,7 @@ impl FeffitUi {
                             .on_hover_text(hint)
                             .clicked()
                         {
-                            self.params.push(ParamRow::var(name, val));
+                            self.params.push(Numbered::new(ParamRow::var(name, val)));
                             ui.close();
                         }
                     }
@@ -2194,14 +2482,17 @@ impl FeffitUi {
                         .on_hover_text("add a blank row to name yourself")
                         .clicked()
                     {
-                        self.params.push(ParamRow::var("new", 0.0));
+                        self.params.push(Numbered::new(ParamRow::var("new", 0.0)));
                         ui.close();
                     }
                 });
                 // "Use fit as guess" copies the best-fit values back onto the
                 // vary variables as new starting guesses; "Undo" reverts it.
                 if ui
-                    .add_enabled(self.result.is_some(), egui::Button::new("Use fit as guess"))
+                    .add_enabled(
+                        self.result().is_some(),
+                        egui::Button::new("Use fit as guess"),
+                    )
                     .on_hover_text("adopt the best-fit values as the new starting guesses")
                     .clicked()
                 {
@@ -2222,7 +2513,7 @@ impl FeffitUi {
                 self.undo_guess();
             }
             let mut remove_param = None;
-            for (i, row) in self.params.iter_mut().enumerate() {
+            Numbered::rows(&mut self.params, ui, |ui, i, row| {
                 // value/expr fills up to the trailing delete box, so every
                 // row's delete box sits at the right edge in one aligned column.
                 ui.horizontal(|ui| {
@@ -2231,7 +2522,7 @@ impl FeffitUi {
                             .desired_width(72.0)
                             .hint_text("name"),
                     );
-                    egui::ComboBox::from_id_salt(("pkind", i))
+                    egui::ComboBox::from_id_salt("pkind")
                         .selected_text(kind_name(row.kind))
                         .width(64.0)
                         .show_ui(ui, |ui| {
@@ -2255,9 +2546,9 @@ impl FeffitUi {
                             }
                         },
                         |ui| {
-                            match row.kind {
+                            keyed_row(ui, row.kind == ParamKind::Expr, |ui| match row.kind {
                                 ParamKind::Vary | ParamKind::Fixed => {
-                                    ui.add(egui::DragValue::new(&mut row.value).speed(0.01))
+                                    ui.add(value_field(&mut row.value, row.kind, 0.01))
                                         .on_hover_text(format!("{} value", row.name));
                                 }
                                 ParamKind::Expr => {
@@ -2267,14 +2558,14 @@ impl FeffitUi {
                                     )
                                     .on_hover_text(format!("{} expression", row.name));
                                 }
-                            }
+                            });
                             if row.kind == ParamKind::Vary {
                                 bounds_ui(ui, &mut row.bounds, &row.name, 0.01);
                             }
                         },
                     );
                 });
-            }
+            });
             if let Some(i) = remove_param {
                 self.params.remove(i);
             }
@@ -2316,7 +2607,8 @@ impl FeffitUi {
             // ignores it. The original labels this "Graph type", which collides
             // with the Autobk tab's curve-kind selector of the same name;
             // "Component" says what Re/Im/Am/Ph are — components of complex χ.
-            if self.space != PlotSpace::K {
+            let complex = (self.space != PlotSpace::K).then_some(());
+            when_some(ui, complex, |ui, ()| {
                 ui.horizontal(|ui| {
                     rsplot::widget::form::label(ui, GRAPH_LABEL_W, "Component");
                     for (p, lbl) in [
@@ -2330,7 +2622,7 @@ impl FeffitUi {
                         }
                     }
                 });
-            }
+            });
             // A draggable FT-window band so the range can be set on the graph:
             // kmin/kmax on the k / q graphs, rmin/rmax on the R graph. Off by
             // default (the Autobk tab carries the same toggle).
@@ -2361,32 +2653,43 @@ impl FeffitUi {
             // so no input changes and the parameter badge below stays quiet).
             ui.horizontal(|ui| {
                 ui.strong("Results");
-                if let (Some(_), Some((_, g))) = (&self.result, fitted_group) {
-                    ui.weak(format!("— {g}"));
+                if let (Some(_), Some((_, g))) = (&self.last_run, fitted_group) {
+                    ui.weak(format!("— {}", g.label));
                 }
             });
-            if self.result.is_some()
-                && let Some((fitted, g)) = fitted_group
-                && Some(fitted) != current_group.map(|(i, _)| i)
-            {
+            let current = current_group.map(|(i, _)| i);
+            let other =
+                fitted_group.filter(|(i, _)| self.last_run.is_some() && Some(*i) != current);
+            when_some(ui, other, |ui, (_, g)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
-                        "⚠ Fitted on {g}; the current group is {} — Run to fit it.",
-                        current_group.map_or("none", |(_, l)| l)
+                        "⚠ Run on {}; the current group is {} — Run to refresh.",
+                        g.label,
+                        current_group.map_or("none", |(_, g)| g.label.as_str())
                     ),
                 );
-            }
-            // Freshness: the numbers below describe the *last* fit; warn when
-            // the inputs were edited since, so stale statistics are not read as
-            // the current parameters' outcome.
-            if self.result_is_stale() {
+            });
+            let changed = fitted_group.filter(|(_, g)| self.plot().is_some_and(|p| !p.is_of(g)));
+            when_some(ui, changed, |ui, (_, g)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "⚠ Parameters changed since this fit — Run to refresh.",
+                    format!(
+                        "⚠ χ(k) of {} changed since this run — Run to refresh.",
+                        g.label
+                    ),
                 );
-            }
-            if let Some(res) = &self.result {
+            });
+            // Freshness: the graph and the numbers below are the *last* run's; warn
+            // when the inputs were edited since, so they are not read as the
+            // current parameters' outcome.
+            when_some(ui, self.result_is_stale().then_some(()), |ui, ()| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "⚠ Parameters changed since this run — Run to refresh.",
+                );
+            });
+            when_some(ui, self.result(), |ui, res| {
                 ui.strong("Feffit out data");
                 egui::Grid::new("feffit_stats")
                     .num_columns(2)
@@ -2410,6 +2713,9 @@ impl FeffitUi {
                         stat_row(ui, "AIC", res.aic);
                         stat_row(ui, "BIC", res.bic);
                     });
+                when_some(ui, no_errors(res), |ui, why| {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {why}"));
+                });
                 ui.add_space(4.0);
                 ui.strong("Best-fit variables");
                 egui::Grid::new("feffit_best")
@@ -2417,16 +2723,18 @@ impl FeffitUi {
                     .show(ui, |ui| {
                         for b in &res.best {
                             ui.monospace(&b.name);
-                            ui.monospace(format!("{:.5} ± {:.5}", b.value, b.stderr));
+                            let (v, e) = value_and_error(b.value, b.stderr, 5);
+                            ui.monospace(format!("{v} ± {e}"));
                             ui.end_row();
                         }
                         for d in &res.derived {
                             ui.weak(&d.name);
-                            ui.weak(format!("{:.5} ± {:.5}", d.value, d.stderr));
+                            let (v, e) = value_and_error(d.value, d.stderr, 5);
+                            ui.weak(format!("{v} ± {e}"));
                             ui.end_row();
                         }
                     });
-            }
+            });
 
             // --- View … result reports (the original's "Feffit out data" buttons) -
             ui.add_space(4.0);
@@ -2434,7 +2742,7 @@ impl FeffitUi {
             ui.horizontal_wrapped(|ui| {
                 // Most reports need a fit result; "Fix values" reads the parameter
                 // table, so it is always available.
-                let have = self.result.is_some();
+                let have = self.result().is_some();
                 for (kind, enabled) in [
                     (ReportKind::Correlations, have),
                     (ReportKind::FitValues, have),
@@ -2477,8 +2785,11 @@ impl FeffitUi {
             if widgets::primary(ui, "Run", ROW_BTN, can_run).clicked() {
                 action = Some(FeffitAction::Run);
             }
-            if widgets::action_enabled(ui, "Send to Plot Data", ROW_BTN, self.plot.is_some())
-                .on_hover_text("open the Plot Data overlay for this group")
+            if widgets::action_enabled(ui, "Send to Plot Data", ROW_BTN, self.plot().is_some())
+                .on_hover_text(format!(
+                    "open Plot Data with this fit as {}, the quantity its files are drawn as",
+                    self.space.fit_item().y_label()
+                ))
                 .clicked()
             {
                 action = Some(FeffitAction::SendToPlotData);
@@ -2490,15 +2801,7 @@ impl FeffitUi {
                 .clicked()
             {
                 // Our equivalent of feffit.log is the full fit report.
-                let body = self.report_text();
-                self.text_view = Some((
-                    "Feffit log".to_owned(),
-                    if body.is_empty() {
-                        "No fit has been run yet.".to_owned()
-                    } else {
-                        body
-                    },
-                ));
+                self.text_view = Some(TextView::Log);
             }
             if widgets::action(ui, "Load inp", ROW_BTN)
                 .on_hover_text("import a UWXAFS feffit.inp (windows, variables, paths)")
@@ -2509,16 +2812,22 @@ impl FeffitUi {
             if widgets::action(ui, "Load result", ROW_BTN).clicked() {
                 action = Some(FeffitAction::LoadResult);
             }
-            if widgets::action_enabled(ui, "Save result", ROW_BTN, self.result.is_some()).clicked()
+            if widgets::action_enabled(ui, "Save result", ROW_BTN, self.result().is_some())
+                .clicked()
             {
                 action = Some(FeffitAction::SaveResult);
             }
         });
 
         // The ad-hoc text pop-up (loaded result file / log).
-        if let Some((title, body)) = self.text_view.clone()
-            && !text_window(ui, "feffit_text", &title, &body)
-        {
+        let still_open = match &self.text_view {
+            Some(TextView::Log) => text_window(ui, "feffit_text", "Feffit log", &self.log_text()),
+            Some(TextView::File { name, text }) => {
+                text_window(ui, "feffit_text", &format!("Loaded: {name}"), text)
+            }
+            None => false,
+        };
+        if !still_open {
             self.text_view = None;
         }
 
@@ -2546,11 +2855,46 @@ fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
     open
 }
 
+/// What the user reads where a fit gives all or some of its variables no
+/// uncertainty.
+pub fn no_errors(res: &FeffitResult) -> Option<String> {
+    if let Err(why) = &res.covar {
+        return Some(format!("no uncertainties: {why}"));
+    }
+    if res.on_bound.is_empty() {
+        return None;
+    }
+    let on = res.on_bound.join(", ");
+    let mut why = format!(
+        "no uncertainty for {on}: ended on the min or max; widen or clear it, or fix the variable"
+    );
+    if !res.without_effect.is_empty() {
+        let lost = res.without_effect.join(", ");
+        why.push_str(&format!(
+            "; no uncertainty for {lost}: no effect with {on} on the min or max"
+        ));
+    }
+    Some(why)
+}
+
 /// A statistics grid row.
-fn stat_row(ui: &mut egui::Ui, label: &str, value: f64) {
+fn stat_row(ui: &mut egui::Ui, label: &str, value: impl Into<Option<f64>>) {
     ui.label(label);
-    ui.monospace(format!("{value:.5}"));
+    ui.monospace(statistic(value, 5));
     ui.end_row();
+}
+
+/// The field of the number a parameter is held at or starts from.
+fn value_field(value: &mut f64, kind: ParamKind, speed: f64) -> crate::widgets::NumberField<'_> {
+    crate::widgets::number(value)
+        .speed(speed)
+        .custom_formatter(move |v, decimals| {
+            let layout = egui::emath::format_with_decimals_in_range(v, decimals);
+            match kind {
+                ParamKind::Fixed => given(v, layout),
+                _ => found(v, v, layout),
+            }
+        })
 }
 
 /// The min and max fields of the free variable `name`. A cleared field, shown
@@ -2561,12 +2905,12 @@ fn bounds_ui(ui: &mut egui::Ui, bounds: &mut Bounds, name: &str, speed: f64) {
         (&mut bounds.max, "max", f64::INFINITY),
     ] {
         ui.add(
-            egui::DragValue::new(value)
+            crate::widgets::number(value)
                 .speed(speed)
                 .custom_formatter(|v, decimals| match v {
                     f64::INFINITY => "∞".to_owned(),
                     f64::NEG_INFINITY => "-∞".to_owned(),
-                    _ => egui::emath::format_with_decimals_in_range(v, decimals),
+                    _ => given(v, egui::emath::format_with_decimals_in_range(v, decimals)),
                 })
                 .custom_parser(move |text| match text.trim() {
                     "" => Some(none),
@@ -2638,38 +2982,32 @@ fn window_name(w: Window) -> &'static str {
 mod tests {
     use super::*;
     #[test]
-    fn path_number_parses_feff_label() {
-        assert_eq!(path_number("feff0007.dat"), Some(7));
-        assert_eq!(path_number("FEFF0123.DAT"), Some(123));
-        assert_eq!(path_number("dir/feff0002.dat"), Some(2));
-        assert_eq!(path_number("custom_path.dat"), None);
-    }
-
-    #[test]
     fn saved_path_item_maps_keys_and_computes_reff_plus_delr() {
         let sp = SavedPath {
             number: 1,
+            file: "feff0001.dat".to_owned(),
             reff: 2.50,
             params: vec![
-                ("degen".to_owned(), 12.0, 1.5),
-                ("deltar".to_owned(), 0.03, 0.004),
-                ("sigma2".to_owned(), 0.009, 0.0008),
+                ("degen".to_owned(), 12.0, Some(1.5)),
+                ("deltar".to_owned(), 0.03, Some(0.004)),
+                ("sigma2".to_owned(), 0.009, None),
             ],
         };
         // A plain key returns that parameter's (value, stderr).
-        assert_eq!(sp.item("degen"), (12.0, 1.5));
+        assert_eq!(sp.item("degen"), (12.0, Some(1.5)));
+        assert_eq!(sp.item("sigma2"), (0.009, None));
         // reff+Δr ("" key): reff offset by Δr's value, carrying Δr's stderr.
         let (v, e) = sp.item("");
         assert!((v - 2.53).abs() < 1e-12, "reff+delr value {v}");
-        assert!((e - 0.004).abs() < 1e-12, "reff+delr err {e}");
+        assert_eq!(e, Some(0.004));
         // A parameter not fitted reports the (0, 0) filler.
-        assert_eq!(sp.item("e0"), (0.0, 0.0));
+        assert_eq!(sp.item("e0"), (0.0, Some(0.0)));
     }
 
     use feffit::feffdat::FeffDatFile;
     use feffit::xasdata::{
-        AutobkParams, ColumnFile, MonitorPolicy, MuSpec, PreEdgeParams, XasGroup, autobk_group,
-        build_mu, normalize,
+        AutobkParams, ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, PreEdgeParams, XasGroup,
+        autobk_group, build_mu, normalize,
     };
 
     // Workspace fixtures: a real Cu mu(E) and the two first-shell Cu Feff paths.
@@ -2682,7 +3020,10 @@ mod tests {
         let cf = ColumnFile::from_text(CU_XMU).expect("parse cu.xmu");
         let (energy, mu) = build_mu(
             &cf,
-            &MuSpec::Raw { energy: 0, mu: 1 },
+            &MuSpec::Raw {
+                energy: EnergyColumn::guessed(0),
+                mu: 1,
+            },
             MonitorPolicy::AsRecorded,
         )
         .unwrap();
@@ -2701,11 +3042,11 @@ mod tests {
         };
         ui.add_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
         );
         ui.add_path(
             "feff0002.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0002)),
+            FeffPath::new(FeffDatFile::parse(FEFF0002).unwrap()).unwrap(),
         );
         ui
     }
@@ -2747,7 +3088,7 @@ mod tests {
         );
         let mut ui = FeffitUi::default();
         let unresolved = ui.apply_inp(&inp).expect("a feffit.inp");
-        let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n).clone();
+        let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n);
         assert!(matches!(row("a").kind, ParamKind::Fixed) && row("a").value == 0.5);
         assert!(matches!(row("drcorr").kind, ParamKind::Expr));
         assert_eq!(row("drcorr").expr, "0.01 * reff");
@@ -2790,7 +3131,7 @@ mod tests {
         let want: Vec<f64> = ui
             .paths
             .iter()
-            .map(|r| 0.01 * r.path.feffdat.reff)
+            .map(|r| 0.01 * r.feff.0.feffdat().reff)
             .collect();
         assert_eq!(deltar, want);
     }
@@ -2821,15 +3162,21 @@ mod tests {
         let mut ui = feffit_ui_with_paths();
         ui.paths.remove(0);
         assert!(matches!(ui.paths[0].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig2"));
-        ui.add_path("again".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
+        ui.add_path(
+            "again".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+        );
         assert!(matches!(ui.paths[1].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig3"));
     }
 
     #[test]
     fn a_variable_name_defined_twice_is_rejected() {
         let mut ui = feffit_ui_with_paths();
-        ui.params.push(ParamRow::var("sig1", 0.0047));
-        let err = ui.fit_params().expect_err("duplicate sig1 must be refused");
+        ui.params.push(Numbered::new(ParamRow::var("sig1", 0.0047)));
+        let err = ui
+            .model_inputs(true)
+            .fit_params()
+            .expect_err("duplicate sig1 must be refused");
         assert!(err.contains("sig1"), "{err}");
     }
 
@@ -2840,10 +3187,14 @@ mod tests {
         let mut ui = FeffitUi::default();
         ui.apply_inp(&inp).expect("a feffit.inp");
         for (ip, file) in inp.paths.iter().zip([FEFF0001, FEFF0002]) {
-            ui.add_inp_path(ip.file.clone(), FeffPath::new(FeffDatFile::parse(file)), ip);
+            ui.add_inp_path(
+                ip.file.clone(),
+                FeffPath::new(FeffDatFile::parse(file).unwrap()).unwrap(),
+                ip,
+            );
         }
         assert!(matches!(ui.paths[0].to_pathspec().degen, Spec::Expr(ref s) if s == "n1"));
-        let file_degen = FeffDatFile::parse(FEFF0002).degen;
+        let file_degen = FeffDatFile::parse(FEFF0002).unwrap().degen;
         assert!(matches!(ui.paths[1].to_pathspec().degen, Spec::Const(d) if d == file_degen));
     }
 
@@ -2854,10 +3205,10 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
-        let params = ui.fit_params().expect("no clash");
+        let params = ui.model_inputs(true).fit_params().expect("no clash");
         assert_eq!(params.value("sig1"), Some(0.0047));
     }
 
@@ -2869,7 +3220,7 @@ mod tests {
             let chi: Vec<f64> = k.iter().map(|&k| chi_at(k)).collect();
             let mut ui = FeffitUi::default();
             ui.run(&k, &chi).expect("only FT");
-            ui.plot.unwrap().data.chir_re
+            ui.plot().unwrap().data.chir_re.clone()
         };
         let (on, off) = (only_ft(0.0), only_ft(0.05));
         let peak = on.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -2905,7 +3256,11 @@ mod tests {
 
     #[test]
     fn seeded_path_wires_default_variables() {
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         let spec = row.to_pathspec();
         // Amplitude is the shared `amp` times the per-path N (fixed at 1); e0/Δr
         // wire to the shared globals; σ² is the per-path `sig1` variable.
@@ -2923,7 +3278,11 @@ mod tests {
     fn per_path_sigma_uses_the_path_number() {
         // Path 2's σ² is a distinct variable `sig2`, so two paths refine
         // independent Debye-Waller factors.
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 2);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            2,
+        );
         let spec1 = row.to_pathspec();
         assert!(matches!(spec1.sigma2, Spec::Expr(ref s) if s == "sig2"));
         assert!(matches!(spec1.s02, Spec::Expr(ref s) if s == "amp*N2"));
@@ -2931,7 +3290,11 @@ mod tests {
 
     #[test]
     fn disabled_local_becomes_a_constant_and_registers_no_variable() {
-        let mut row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let mut row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         // Turn σ² off: it should fall back to its constant value, not `sig1`.
         row.locals[LOC_SIG].enabled = false;
         row.locals[LOC_SIG].value = 0.005;
@@ -3059,7 +3422,7 @@ mod tests {
         let msg = ui.run(&k, &chi).expect("fit should run");
         assert!(msg.contains("χ²ᵣ"), "status summarizes the fit: {msg}");
 
-        let res = ui.result.as_ref().expect("result stored");
+        let res = ui.result().expect("result stored");
         assert!(
             (1..=4).contains(&res.info),
             "MINPACK should report success (info 1-4), got {}",
@@ -3076,7 +3439,7 @@ mod tests {
             "R={}",
             res.rfactor
         );
-        assert!(res.chi2_reduced.is_finite());
+        assert!(res.chi2_reduced.is_some_and(f64::is_finite));
 
         // The shared globals and both per-path σ² must appear in the best-fit table.
         for name in ["amp", "del_e0", "alpha", "sig1", "sig2"] {
@@ -3106,7 +3469,7 @@ mod tests {
         let (k, chi) = cu_kchi();
         let mut ui = feffit_ui_with_paths();
         let best = |ui: &FeffitUi, name: &str| {
-            let res = ui.result.as_ref().expect("a fit ran");
+            let res = ui.result().expect("a fit ran");
             res.best.iter().find(|b| b.name == name).unwrap().value
         };
         ui.run(&k, &chi).expect("free fit");
@@ -3120,7 +3483,17 @@ mod tests {
         let path1 = ui.paths.iter_mut().find(|p| p.number == 1).unwrap();
         assert_eq!(path1.local_name(LOC_SIG), "sig1");
         path1.locals[LOC_SIG].bounds.min = sig1_min;
-        ui.run(&k, &chi).expect("bounded fit");
+        let said = ui.run(&k, &chi).expect("bounded fit");
+        for text in [said, ui.report_for(ReportKind::FitValues)] {
+            let why = "no uncertainty for amp, sig1: ended on the min or max;";
+            assert!(text.contains(why), "{text}");
+        }
+        let pairs = ui.report_for(ReportKind::Correlations);
+        let of_pairs = pairs.lines().filter(|l| l.contains(" = "));
+        let of_pairs: Vec<&str> = of_pairs.collect();
+        assert_eq!(of_pairs.len(), 3, "{pairs}");
+        let held = |l: &&str| l.contains("amp") || l.contains("sig1");
+        assert!(!of_pairs.iter().any(held), "{pairs}");
         let (amp, sig1) = (best(&ui, "amp"), best(&ui, "sig1"));
         assert!(
             amp <= amp_max && amp > amp_max - 0.01,
@@ -3134,6 +3507,7 @@ mod tests {
         let row = ui.params.iter_mut().find(|r| r.name == "amp").unwrap();
         row.bounds = Bounds { min: 0.5, max: 0.5 };
         let err = ui
+            .model_inputs(true)
             .fit_params()
             .expect_err("min == max leaves nothing to fit");
         assert!(err.contains("'amp'"), "{err}");
@@ -3200,7 +3574,7 @@ mod tests {
     }
 
     #[test]
-    fn output_pairs_writes_data_always_and_fit_only_with_a_model() {
+    fn output_files_always_has_the_data_and_the_fit_only_with_a_model() {
         let (k, chi) = cu_kchi();
 
         // No model ("Only FT"): the three data files write, no .fit.
@@ -3209,16 +3583,11 @@ mod tests {
             ..FeffitUi::default()
         };
         ft.run(&k, &chi).expect("only-FT runs");
-        let names: Vec<String> = ft
-            .plot()
-            .unwrap()
-            .output_pairs("g", "# g\r\n")
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
+        let g = XasGroup::from_chi("g", k.clone(), chi.clone());
+        let files = ft.plot().unwrap().output_files(&g).unwrap();
         assert_eq!(
-            names,
-            ["gk.dat", "gr.dat", "gq.dat"],
+            files.map(|f| f.is_some()),
+            [true, true, true, false, false, false],
             "FT-only persists the three data files only"
         );
 
@@ -3226,16 +3595,9 @@ mod tests {
         let mut fit = feffit_ui_with_paths();
         fit.fit_mode = FitMode::NoFit;
         fit.run(&k, &chi).expect("no-fit eval runs");
-        let names: Vec<String> = fit
-            .plot()
-            .unwrap()
-            .output_pairs("g", "# g\r\n")
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(
-            names,
-            ["gk.dat", "gr.dat", "gq.dat", "gk.fit", "gr.fit", "gq.fit"],
+        let files = fit.plot().unwrap().output_files(&g).unwrap();
+        assert!(
+            files.iter().all(Option::is_some),
             "a fitted model adds the three .fit files"
         );
     }
@@ -3409,6 +3771,22 @@ mod tests {
     }
 
     #[test]
+    fn drawing_the_tab_leaves_a_read_window_outside_the_fields_ranges() {
+        let inp = parse_feffit_inp(&INP_SAMPLE.replace("kmax    = 12.00", "kmax    = 22.00"));
+        let mut fit = FeffitUi::default();
+        fit.apply_inp(&inp).expect("a feffit.inp");
+        assert_eq!(fit.ft.kmax, 22.0);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, f: &mut FeffitUi| {
+                f.controls(ui, &mut false, false, None, None);
+            },
+            fit,
+        );
+        h.run();
+        assert_eq!(h.state().ft.kmax, 22.0);
+    }
+
+    #[test]
     fn add_inp_path_keeps_the_inp_expressions() {
         // The `.inp` carries its own per-path variables (e1/delr1/sig1, amplitude
         // `s02 * N1`); add_inp_path must preserve those expressions verbatim
@@ -3418,7 +3796,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
         let spec = ui.paths[0].to_pathspec();
@@ -3443,7 +3821,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
         let spec = ui.paths[0].to_pathspec();
@@ -3511,7 +3889,8 @@ mod tests {
             .value;
         assert!(ui.adopt_fit_as_guess() > 0);
         assert_eq!(ui.paths[0].locals[LOC_SIG].value, best);
-        ui.params.push(ParamRow::var("added_after", 1.0));
+        ui.params
+            .push(Numbered::new(ParamRow::var("added_after", 1.0)));
         assert!(ui.undo_guess());
         assert_eq!(ui.paths[0].locals[LOC_SIG].value, start);
         assert!(
@@ -3551,11 +3930,11 @@ mod tests {
         let local = |kind: &str, value: Option<f64>, expr: Option<&str>| crate::mcp::PathLocalArg {
             enabled: Some(true),
             kind: Some(kind.into()),
-            value,
+            value: value.map(Into::into),
             expr: expr.map(String::from),
         };
         let mut a = crate::mcp::SetPathArgs {
-            index: 1,
+            index: 1.into(),
             init: None,
             enabled: Some(false),
             select: Some(true),
@@ -3570,7 +3949,10 @@ mod tests {
             s02: Some("0.8".into()),
         };
         let text = ui.apply_mcp_path(&a).unwrap();
-        assert!(text.starts_with("path 1 \"feff0002.dat\""), "{text}");
+        assert!(
+            text.starts_with("index 1: path 2 \"feff0002.dat\""),
+            "{text}"
+        );
         assert!(text.contains("enabled = false, selected = true"), "{text}");
         assert!(text.contains("N2: on  set 2"), "{text}");
         assert!(text.contains("sig2: on  expr \"sig1*1.5\""), "{text}");
@@ -3613,14 +3995,14 @@ mod tests {
                 .unwrap_err()
                 .contains("needs an expression")
         );
-        a.index = 7;
+        a.index = 7.into();
         assert!(ui.apply_mcp_path(&a).unwrap_err().contains("out of range"));
     }
 
     #[test]
     fn undo_after_a_path_removal_reverts_the_remaining_paths() {
-        // The undo restores by variable name, and a path's variables are named
-        // by its number, so removing another path leaves them revertible.
+        // A path's variables are named by its number, so removing another path
+        // leaves them revertible.
         let (k, chi) = cu_kchi();
         let mut ui = feffit_ui_with_paths();
         let start = ui.paths[1].locals[LOC_SIG].value;
@@ -3658,7 +4040,7 @@ mod tests {
         assert_eq!((ui.ft.rmin, ui.ft.rmax), (1.1, 3.3));
         // A drag past a field's range stops at it, as typing does.
         assert!(ui.set_range_window(1.0, 30.0));
-        assert_eq!((ui.ft.kmin, ui.ft.kmax), (1.0, *KMAX_RANGE.end()));
+        assert_eq!((ui.ft.kmin, ui.ft.kmax), (1.0, *KMAX.range.end()));
         assert!(!ui.set_range_window(7.0, 7.0), "a window without width");
     }
 
@@ -3667,7 +4049,11 @@ mod tests {
         // The "Add ▾" menu offers the shared global variables the default path
         // wiring references; σ² is per-path now, not a global.
         let offered: Vec<&str> = STANDARD_VARS.iter().map(|(n, _, _)| *n).collect();
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         let spec = row.to_pathspec();
         let wiring = format!("{:?} {:?} {:?}", spec.s02, spec.e0, spec.deltar);
         for needed in ["amp", "del_e0", "alpha"] {
@@ -3694,7 +4080,6 @@ mod tests {
         ui.run(&k, &chi).expect("fit should run");
 
         let saved = ui.saved_paths();
-        // Two enabled paths, numbered from their feff0001/feff0002 labels.
         assert_eq!(saved.len(), 2, "both enabled paths are saved");
         assert_eq!(saved[0].number, 1);
         assert_eq!(saved[1].number, 2);

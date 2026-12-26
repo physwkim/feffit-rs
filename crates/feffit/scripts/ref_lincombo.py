@@ -69,18 +69,18 @@ with open(out, "w") as f:
     for tag, arr in (("ydat", target), ("comp0", comp0),
                      ("comp1", comp1), ("comp2", comp2)):
         for i in range(len(en)):
-            f.write(f"{tag} {i} {arr[i]!r}\n")
+            f.write(f"{tag} {i} {float(arr[i])!r}\n")
 
     # scalar fit results
     for i, c in enumerate(("comp0", "comp1", "comp2")):
         f.write(f"w{i} {res.weights[c]!r}\n")
-        f.write(f"ls{i} {res.weights_lstsq[c]!r}\n")
-    f.write(f"chisqr {res.chisqr!r}\n")
-    f.write(f"redchi {res.redchi!r}\n")
-    f.write(f"rfactor {res.rfactor!r}\n")
+        f.write(f"ls{i} {float(res.weights_lstsq[c])!r}\n")
+    f.write(f"chisqr {float(res.chisqr)!r}\n")
+    f.write(f"redchi {float(res.redchi)!r}\n")
+    f.write(f"rfactor {float(res.rfactor)!r}\n")
 
     # yfit (sparse)
     for i in range(0, len(res.yfit), 10):
-        f.write(f"yfit {i} {res.yfit[i]!r}\n")
+        f.write(f"yfit {i} {float(res.yfit[i])!r}\n")
 
 print(f"wrote {out}")

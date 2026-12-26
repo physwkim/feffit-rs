@@ -163,8 +163,10 @@ fn lmdif_matches_scipy_leastsq() {
             assert_eq!(res.nfev, c.nfev, "[{}] nfev", c.name);
         }
 
-        assert_eq!(res.x.len(), c.x.len(), "[{}] x len", c.name);
-        for (i, (&got, &exp)) in res.x.iter().zip(&c.x).enumerate() {
+        let (best, gave_up) = res.best().expect("a finite residual");
+        assert_eq!(gave_up.is_some(), c.info == 5, "[{}] gave up", c.name);
+        assert_eq!(best.len(), c.x.len(), "[{}] x len", c.name);
+        for (i, (&got, &exp)) in best.iter().zip(&c.x).enumerate() {
             assert!(
                 rel_close(got, exp, 1e-6, 1e-9),
                 "[{}] x[{i}]: got {got:e}, exp {exp:e}",
@@ -190,13 +192,9 @@ fn lmdif_matches_scipy_leastsq() {
 
         // covariance: present-vs-None must agree, and present values match.
         match (&c.cov, res.covar()) {
-            (None, got) => assert!(
-                got.is_none() || c.info == 5,
-                "[{}] expected singular covariance (None)",
-                c.name
-            ),
+            (None, got) => assert!(got.is_none(), "[{}] expected no covariance (None)", c.name),
             (Some(exp), Some(got)) => {
-                let n = res.x.len();
+                let n = best.len();
                 for i in 0..n {
                     for j in 0..n {
                         let g = got[i][j];

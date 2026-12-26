@@ -121,6 +121,24 @@ fn rebin_matches_larch() {
     }
 }
 
+/// Points with no energy are taken out wherever they lie in the scan.
+#[test]
+fn sort_drops_points_that_are_not_finite() {
+    let n = 200;
+    let energy: Vec<f64> = (0..n)
+        .map(|i| match i % 7 {
+            3 => f64::NAN,
+            _ => 9000.0 + f64::from((i * 37) % n),
+        })
+        .collect();
+    let mu: Vec<f64> = energy.iter().map(|e| 0.5 * e).collect();
+    let mut want: Vec<f64> = energy.iter().copied().filter(|e| e.is_finite()).collect();
+    want.sort_by(f64::total_cmp);
+    let (e, m) = sort_xafs(&energy, &mu, false, true);
+    assert_eq!(e, want);
+    assert!(e.iter().zip(&m).all(|(e, m)| 0.5 * e == *m));
+}
+
 #[test]
 fn sort_matches_larch() {
     let (energy, mu) = load_xmu();

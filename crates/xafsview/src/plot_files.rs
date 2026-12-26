@@ -11,12 +11,16 @@
 //! Colours are assigned at draw time (in `plot_data::rebuild`), not stored here,
 //! so a [`LoadedTrace`] is just the labelled data.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use feffit::xasdata::{ColumnFile, MonitorPolicy};
+use feffit::xasdata::{ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, build_group};
+use feffit::xasproc::mathutils::dmude;
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
+use crate::import::{energy_column, file_left_out, read_columns, read_text_columns};
 use crate::open_data::raw_scans;
+use crate::status_log::LogEntry;
 use crate::widgets::file_name_of;
 
 /// The file-overlay types of the original's *File type* selector. (The remaining
@@ -95,11 +99,10 @@ impl FileType {
 /// A channel or intensity ratio read straight from a raw beamline scan, under
 /// [`FileType::Raw`].
 ///
-/// The columns are found by *label*, through
-/// [`ColumnFile::role_index`](feffit::xasdata::ColumnFile::role_index), so the
-/// same lookup that seeds the Autobk column chooser serves here — a scan whose
-/// channels the importer resolves is a scan this plots, with no second naming
-/// convention to keep in sync.
+/// The columns are found by *label*, the monitors by
+/// [`ColumnFile::guess_roles`](feffit::xasdata::ColumnFile::guess_roles), which
+/// seeds the Autobk column chooser too: a scan whose channels the importer
+/// resolves is a scan this plots.
 ///
 /// The per-element entries cover a 4-element detector (the ME-4 the beamline
 /// runs). A wider array's extra elements are not selectable here; its summed
@@ -138,14 +141,15 @@ pub enum Monitor {
 }
 
 impl Monitor {
-    /// The label keys this monitor's column may carry.
-    fn keys(self) -> &'static [&'static str] {
+    /// This monitor's column by the labels of `cf`.
+    fn column(self, cf: &ColumnFile) -> Option<usize> {
+        let roles = cf.guess_roles();
         match self {
-            Monitor::I0 => &["i0", "io"],
-            Monitor::It => &["it", "itrans", "i1", "trans"],
-            Monitor::If => &["if", "iflu", "ifluor"],
-            Monitor::Ir => &["iref", "ir", "i2"],
-            Monitor::Im => &["im", "i3"],
+            Monitor::I0 => roles.i0,
+            Monitor::It => roles.it,
+            Monitor::If => roles.iflu,
+            Monitor::Ir => roles.iref,
+            Monitor::Im => cf.role_index(&["im", "i3"]),
         }
     }
 
@@ -208,63 +212,60 @@ impl RawChannel {
         }
     }
 
+    /// The single channels this is made of: the two of a ratio, or itself.
+    fn channels(self) -> Vec<RawChannel> {
+        let monitor = RawChannel::Monitor;
+        match self {
+            RawChannel::Transmission => vec![monitor(Monitor::I0), monitor(Monitor::It)],
+            RawChannel::Reference => vec![monitor(Monitor::It), monitor(Monitor::Ir)],
+            RawChannel::Fluorescence => vec![monitor(Monitor::If), monitor(Monitor::I0)],
+            RawChannel::FluorescenceSdd => vec![RawChannel::SddSum, monitor(Monitor::I0)],
+            single => vec![single],
+        }
+    }
+
     /// This channel's column in `cf`, by label. `None` when the scan does not
     /// carry it — a transmission-only scan has no SDD columns.
-    fn column(self, cf: &ColumnFile) -> Option<&[f64]> {
-        let idx = match self {
-            RawChannel::Monitor(m) => cf.role_index(m.keys())?,
-            RawChannel::SddSum | RawChannel::FluorescenceSdd => cf.role_index(SDD_SUM_KEYS)?,
+    fn column(self, cf: &ColumnFile) -> Option<usize> {
+        match self {
+            RawChannel::Monitor(m) => m.column(cf),
+            RawChannel::SddSum => cf.role_index(SDD_SUM_KEYS),
             RawChannel::SddElement(n) => {
                 // `Ch #-01` is what the beamline writes; `mca1` is the XDI
                 // spelling of the same per-element column.
                 let keys = [format!("ch #-{n:02}"), format!("mca{n}")];
                 let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-                cf.role_index(&keys)?
+                cf.role_index(&keys)
             }
             // The ratios read two columns; `column` is for the single-column items.
-            RawChannel::Transmission | RawChannel::Fluorescence | RawChannel::Reference => {
-                return None;
-            }
-        };
-        cf.column(idx)
+            RawChannel::Transmission
+            | RawChannel::Fluorescence
+            | RawChannel::Reference
+            | RawChannel::FluorescenceSdd => None,
+        }
     }
 
     /// Build this channel's curve from `cf`, reading monitors under `monitors`.
     /// `Err` names the channel the scan is missing.
     fn values(self, cf: &ColumnFile, monitors: MonitorPolicy) -> Result<Vec<f64>, String> {
-        let need = |ch: RawChannel| -> Result<Vec<f64>, String> {
+        let need = |ch: &RawChannel| {
             ch.column(cf)
-                .map(|c| monitors.apply(c).into_owned())
+                .and_then(|i| cf.column(i))
                 .ok_or_else(|| format!("no {} column", ch.label()))
         };
-        match self {
-            RawChannel::Transmission => {
-                let i0 = need(RawChannel::Monitor(Monitor::I0))?;
-                let it = need(RawChannel::Monitor(Monitor::It))?;
-                Ok(feffit::xasdata::transmission_mu(&i0, &it))
-            }
-            RawChannel::Reference => {
-                let it = need(RawChannel::Monitor(Monitor::It))?;
-                let ir = need(RawChannel::Monitor(Monitor::Ir))?;
-                Ok(feffit::xasdata::transmission_mu(&it, &ir))
-            }
-            RawChannel::Fluorescence => {
-                let iff = need(RawChannel::Monitor(Monitor::If))?;
-                let i0 = need(RawChannel::Monitor(Monitor::I0))?;
-                Ok(feffit::xasdata::fluorescence_mu(&iff, &i0))
-            }
-            RawChannel::FluorescenceSdd => {
-                let sdd = need(RawChannel::SddSum)?;
-                let i0 = need(RawChannel::Monitor(Monitor::I0))?;
-                Ok(feffit::xasdata::fluorescence_mu(&sdd, &i0))
-            }
+        let channels = self.channels();
+        let [a, b] = channels.as_slice() else {
             // A bare channel is plotted as recorded — the point of the view is to
             // see what the detector actually wrote, so the clamp stays off it.
-            single => single
-                .column(cf)
-                .map(<[f64]>::to_vec)
-                .ok_or_else(|| format!("no {} column", single.label())),
-        }
+            return Ok(need(&self)?.to_vec());
+        };
+        let (a, b) = (monitors.apply(need(a)?), monitors.apply(need(b)?));
+        Ok(match self {
+            RawChannel::Transmission | RawChannel::Reference => {
+                feffit::xasdata::transmission_mu(&a, &b)
+            }
+            _ => feffit::xasdata::fluorescence_mu(&a, &b),
+        })
     }
 }
 
@@ -422,6 +423,20 @@ impl GraphItem {
         matches!(self, GraphItem::ChiK | GraphItem::DatK | GraphItem::FitK)
     }
 
+    /// The monitor policy applies to the intensity ratios; a bare channel is
+    /// plotted as recorded.
+    pub fn applies_monitor_policy(self) -> bool {
+        matches!(
+            self,
+            GraphItem::Raw(
+                RawChannel::Transmission
+                    | RawChannel::Fluorescence
+                    | RawChannel::Reference
+                    | RawChannel::FluorescenceSdd
+            )
+        )
+    }
+
     /// The 0-based column holding this item's plotted value in a file of
     /// `ncols` columns. An R/q-space file in the UWXAFS layout
     /// `axis, real, imag, ampl, phase` ([`crate::chi_io::complex5_string`])
@@ -450,6 +465,11 @@ impl GraphItem {
             _ => 0,
         }
     }
+
+    /// `mu` at `energy`, differentiated as often as this item asks.
+    pub(crate) fn differentiated(self, energy: &[f64], mu: Vec<f64>) -> Vec<f64> {
+        (0..self.deriv_order()).fold(mu, |y, _| dmude(&y, energy))
+    }
 }
 
 /// One file loaded for overlay: its `(x, y)` curve and the item it came from.
@@ -458,23 +478,41 @@ pub struct LoadedTrace {
     pub path: PathBuf,
     /// Legend label (the file name).
     pub label: String,
-    /// The graph item this was read as (carries the axis labels).
+    /// The graph item this was read as.
     pub item: GraphItem,
-    /// Axis labels restored from a `*.result` file, overriding `item`'s labels;
-    /// `None` for ordinary single-item files (which use `item`).
-    pub axis: Option<(String, String)>,
+    /// Axis labels: `item`'s, or those the header of a `*.result` file names.
+    pub x_label: String,
+    pub y_label: String,
     /// x grid (energy / k / R / q).
     pub x: Vec<f64>,
     /// y curve, with k-weighting / derivative already applied.
     pub y: Vec<f64>,
+    /// What of the file did not reach the curve, and a unit guessed for its
+    /// energies.
+    pub left_out: Option<String>,
+}
+
+impl LoadedTrace {
+    /// The log's line for `left_out`.
+    pub fn told(&self) -> Option<LogEntry> {
+        let left_out = self.left_out.as_ref()?;
+        Some(match self.item {
+            GraphItem::Result => {
+                file_left_out(&self.path, format!("curve {:?}: {left_out}", self.label))
+            }
+            _ => file_left_out(&self.path, left_out),
+        })
+    }
 }
 
 /// Read `path` as `item`, applying `kweight` to k-space items and reading raw
-/// scans' monitors under `monitors`. The x grid is column 0 and the value is
-/// [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
+/// scans' monitors under `monitors`. The x grid is column 0, sorted, and the
+/// value is [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
 /// five-column R/q-space files); `*.xmu` `f'`/`f''` differentiate the value
-/// against the energy grid. A [`GraphItem::Raw`] item instead resolves its
-/// columns by label — see [`RawChannel`].
+/// against the energy grid. A `*.xmu` item has one point at an energy, as the
+/// file's group has. A [`GraphItem::Raw`] item instead resolves its
+/// columns by label — see [`RawChannel`] — and keeps its rows in file order: a
+/// scan taken up and back down is two passes.
 pub fn load_trace(
     path: &Path,
     item: GraphItem,
@@ -482,85 +520,104 @@ pub fn load_trace(
     monitors: MonitorPolicy,
 ) -> Result<LoadedTrace, String> {
     let name = file_name(path);
-    let cf = ColumnFile::from_path(path).map_err(|e| format!("{name}: {e}"))?;
-    if let GraphItem::Raw(ch) = item {
-        // A raw scan's energy column is found by label like every other channel;
-        // column 0 is the fallback for a scan whose labels don't name it.
-        let ex = cf.guess_roles().energy.unwrap_or(0);
-        let x = cf
-            .column(ex)
-            .ok_or_else(|| format!("{name}: no data columns"))?
-            .to_vec();
-        let y = ch
-            .values(&cf, monitors)
-            .map_err(|e| format!("{name}: {e}"))?;
-        return Ok(LoadedTrace {
+    let used = |cf: &ColumnFile| match item {
+        GraphItem::Raw(ch) => {
+            let channels = ch.channels();
+            let channels = channels.iter().filter_map(|ch| ch.column(cf));
+            std::iter::once(energy_col(cf)).chain(channels).collect()
+        }
+        _ => vec![0, item.value_col(cf.ncols())],
+    };
+    let (cf, left_out) = read_columns(path, None, used).map_err(|e| format!("{name}: {e}"))?;
+    let cf = match item {
+        GraphItem::Raw(_) => Cow::Borrowed(&cf),
+        // The unit of the energies is guessed from their order in the file.
+        _ if FileType::Xmu.items().contains(&item) => Cow::Borrowed(&cf),
+        _ => cf.sorted_by(0),
+    };
+    match curve(&cf, item, kweight, monitors) {
+        Ok((x, y, told)) => Ok(LoadedTrace {
             path: path.to_path_buf(),
             label: name,
             item,
-            axis: None,
+            x_label: item.x_label().to_owned(),
+            y_label: item.y_label(),
             x,
             y,
-        });
+            left_out: left_out
+                .into_iter()
+                .chain(told)
+                .reduce(|a, b| format!("{a}; {b}")),
+        }),
+        Err(e) => Err(match left_out {
+            Some(left_out) => format!("{name}: {e}; {left_out}"),
+            None => format!("{name}: {e}"),
+        }),
     }
-    let x = cf
-        .column(0)
-        .ok_or_else(|| format!("{name}: no data columns"))?
-        .to_vec();
+}
+
+/// A raw scan's energy column, as Open data guesses it.
+fn energy_col(cf: &ColumnFile) -> usize {
+    energy_column(cf, |_| true).unwrap_or(0)
+}
+
+/// The x and y of a curve, and what to tell of its energies: a unit guessed,
+/// points measured again at one.
+type Curve = (Vec<f64>, Vec<f64>, Option<String>);
+
+/// What [`load_trace`] draws of `cf`.
+fn curve(
+    cf: &ColumnFile,
+    item: GraphItem,
+    kweight: i32,
+    monitors: MonitorPolicy,
+) -> Result<Curve, String> {
+    if let GraphItem::Raw(ch) = item {
+        let energy = EnergyColumn::guessed(energy_col(cf));
+        let (energy, told) = energy.read(cf).map_err(|e| e.to_string())?;
+        return Ok((energy, ch.values(cf, monitors)?, told));
+    }
+    let mut x = cf.column(0).ok_or("no data columns")?.to_vec();
     let vcol = item.value_col(cf.ncols());
-    let v = cf
+    let mut v = cf
         .column(vcol)
-        .ok_or_else(|| format!("{name}: needs at least {} columns", vcol + 1))?;
+        .ok_or_else(|| format!("needs at least {} columns", vcol + 1))?
+        .to_vec();
+    let mut told = None;
+    if FileType::Xmu.items().contains(&item) {
+        let columns = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: vcol,
+        };
+        let group = build_group(cf, &columns, None, monitors).map_err(|e| e.to_string())?;
+        (x, v, told) = (group.0.energy, group.0.mu, group.1);
+    }
     // Normalized μ(E) is not a column transform — it runs the pre-edge / edge-step
     // normalization (larch auto parameters) to reproduce the original's XANES.dat.
     if item == GraphItem::XmuNorm {
-        let pe = pre_edge(&x, v, &PreEdgeParams::default()).map_err(|e| format!("{name}: {e}"))?;
-        return Ok(LoadedTrace {
-            path: path.to_path_buf(),
-            label: name,
-            item,
-            axis: None,
-            x: pe.energy,
-            y: pe.norm,
-        });
+        let pe = pre_edge(&x, &v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
+        return Ok((pe.energy, pe.norm, told));
     }
-    let y = match item.deriv_order() {
-        1 => derivative(&x, v),
-        2 => derivative(&x, &derivative(&x, v)),
-        _ if item.applies_kweight() => x
-            .iter()
-            .zip(v)
-            .map(|(&k, &c)| c * k.powi(kweight))
-            .collect(),
-        _ => v.to_vec(),
+    let y = if item.applies_kweight() {
+        x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect()
+    } else {
+        item.differentiated(&x, v)
     };
-    Ok(LoadedTrace {
-        path: path.to_path_buf(),
-        label: name,
-        item,
-        axis: None,
-        x,
-        y,
-    })
+    Ok((x, y, told))
 }
 
 /// The runs of lines between blank lines (blank after trimming, so a CRLF file
-/// or a line of spaces separates too), each with `\n` line ends.
-fn blank_line_blocks(text: &str) -> Vec<String> {
+/// or a line of spaces separates too), each with `\n` line ends and the number
+/// of lines above it.
+fn blank_line_blocks(text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let mut above = 0;
     let mut blocks = Vec::new();
-    let mut block = String::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            if !block.is_empty() {
-                blocks.push(std::mem::take(&mut block));
-            }
-        } else {
-            block.push_str(line);
-            block.push('\n');
+    for run in lines.chunk_by(|a, b| a.is_empty() == b.is_empty()) {
+        if !run[0].is_empty() {
+            blocks.push((above, run.join("\n") + "\n"));
         }
-    }
-    if !block.is_empty() {
-        blocks.push(block);
+        above += run.len();
     }
     blocks
 }
@@ -571,55 +628,73 @@ fn blank_line_blocks(text: &str) -> Vec<String> {
 /// every curve), and each curve's `# curve N: <label>` comment restores its
 /// legend label. Curves are separated by a blank line and carry two numeric
 /// columns; a `# k-weight` etc. is *not* re-applied — the saved values are final.
-pub fn load_result(path: &Path) -> Result<Vec<LoadedTrace>, String> {
+/// Returns the curves and what could not be read, with the reason.
+pub fn load_result(path: &Path) -> (Vec<LoadedTrace>, Vec<String>) {
     let name = file_name(path);
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return (Vec::new(), vec![format!("{name}: {e}")]),
+    };
 
     // Axis labels are written once, in the file header.
     let header_value = |key: &str| {
-        text.lines().find_map(|l| {
-            l.trim_start()
-                .strip_prefix(key)
-                .map(|v| v.trim().to_owned())
-        })
+        text.lines()
+            .find_map(|l| l.trim_start().strip_prefix(key).map(str::trim))
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
     };
-    let axis = match (header_value("# x-axis:"), header_value("# y-axis:")) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    };
+    let item = GraphItem::Result;
+    let x_label = header_value("# x-axis:").unwrap_or_else(|| item.x_label().to_owned());
+    let y_label = header_value("# y-axis:").unwrap_or_else(|| item.y_label());
 
     let mut out: Vec<LoadedTrace> = Vec::new();
+    let mut unread = Vec::new();
     // The first block also carries the file header comments (ignored by the
     // column reader).
-    for block in blank_line_blocks(&text) {
-        let label = block
+    for (above, block) in blank_line_blocks(&text) {
+        let curve = block
             .lines()
-            .find_map(|l| l.trim_start().strip_prefix("# curve"))
+            .find_map(|l| l.trim_start().strip_prefix("# curve"));
+        if curve.is_none() && block.lines().all(|l| l.trim_start().starts_with('#')) {
+            continue;
+        }
+        let label = curve
             .and_then(|rest| rest.split_once(':').map(|(_, lab)| lab.trim().to_owned()))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{name} [{}]", out.len() + 1));
+            .unwrap_or_else(|| format!("{name} [{}]", out.len() + unread.len() + 1));
 
-        // A header-only block (no numeric rows) is skipped, not an error.
-        let Ok(cf) = ColumnFile::from_text(&block) else {
-            continue;
+        // With a blank line below it, its last row is not one still being written.
+        let read = |above: &str| read_text_columns(&format!("{above}{block}\n"), &[0, 1]);
+        let read = match read("") {
+            // Said with the lines numbered as in the file.
+            Ok((_, Some(_))) => read(&"\n".repeat(above)),
+            read => read,
         };
-        let (Some(x), Some(y)) = (cf.column(0), cf.column(1)) else {
-            continue;
-        };
-        out.push(LoadedTrace {
-            path: path.to_path_buf(),
-            label,
-            item: GraphItem::Result,
-            axis: axis.clone(),
-            x: x.to_vec(),
-            y: y.to_vec(),
+        let columns = read.map_err(|e| e.to_string()).and_then(|(cf, left_out)| {
+            match (cf.column(0), cf.column(1)) {
+                (Some(x), Some(y)) => Ok((x.to_vec(), y.to_vec(), left_out)),
+                _ => Err("it has one column, not two".to_owned()),
+            }
         });
+        match columns {
+            Ok((x, y, left_out)) => out.push(LoadedTrace {
+                path: path.to_path_buf(),
+                label,
+                item,
+                x_label: x_label.clone(),
+                y_label: y_label.clone(),
+                x,
+                y,
+                left_out,
+            }),
+            Err(e) => unread.push(format!("curve {label:?}: {e}")),
+        }
     }
 
-    if out.is_empty() {
-        return Err(format!("{name}: no curves found"));
+    if out.is_empty() && unread.is_empty() {
+        unread.push(format!("{name}: no curves found"));
     }
-    Ok(out)
+    (out, unread)
 }
 
 /// The bare file name of `path` (for legends and error messages).
@@ -627,26 +702,6 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// Central-difference derivative `dy/dx`, one-sided at the ends. Returns zeros
-/// for fewer than two points or where the x step collapses (duplicate x).
-pub(crate) fn derivative(x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len().min(y.len());
-    if n < 2 {
-        return vec![0.0; n];
-    }
-    (0..n)
-        .map(|i| {
-            let (a, b) = match i {
-                0 => (0, 1),
-                i if i == n - 1 => (n - 2, n - 1),
-                i => (i - 1, i + 1),
-            };
-            let dx = x[b] - x[a];
-            if dx == 0.0 { 0.0 } else { (y[b] - y[a]) / dx }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -664,7 +719,8 @@ mod tests {
         let text = "# x-axis: k\r\n# y-axis: chi\r\n# curve 1: a\r\n0 1\r\n1 2\r\n  \r\n\
                     # curve 2: b\r\n0 3\r\n1 4\r\n";
         std::fs::write(&p, text).expect("write result");
-        let loaded = load_result(&p).expect("load result");
+        let (loaded, unread) = load_result(&p);
+        assert!(unread.is_empty(), "{unread:?}");
         std::fs::remove_file(&p).ok();
         let curves: Vec<(&str, &[f64])> = loaded
             .iter()
@@ -854,8 +910,11 @@ mod tests {
         let re = [1.0, 0.0, -3.0];
         let im = [0.0, 2.0, 0.0];
         let mag = [1.0, 2.0, 3.0];
-        std::fs::write(&p, complex5_string("# t\r\n", "r", &r, &mag, &re, &im))
-            .expect("write r.dat");
+        std::fs::write(
+            &p,
+            complex5_string("# t\r\n", "r", &r, &mag, &re, &im).unwrap(),
+        )
+        .expect("write r.dat");
 
         let t = load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load r.dat");
         assert_eq!(t.x, r);
@@ -912,8 +971,11 @@ mod tests {
         assert!(header.lines().count() > 5, "multi-line header: {header}");
         assert!(header.contains('\t'), "verbatim tab line present");
 
-        std::fs::write(&p, complex5_string(&header, "r", &r, &mag, &re, &im))
-            .expect("write prov_r.dat");
+        std::fs::write(
+            &p,
+            complex5_string(&header, "r", &r, &mag, &re, &im).unwrap(),
+        )
+        .expect("write prov_r.dat");
 
         let t =
             load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load prov_r.dat");
@@ -927,7 +989,7 @@ mod tests {
         let p = tmp("k.chi");
         let k = [1.0, 2.0, 4.0];
         let chi = [1.0, 1.0, 1.0];
-        std::fs::write(&p, chik_string("# t\r\n", &k, &chi)).expect("write k.chi");
+        std::fs::write(&p, chik_string("# t\r\n", &k, &chi).unwrap()).expect("write k.chi");
 
         let t = load_trace(&p, GraphItem::ChiK, 2, MonitorPolicy::AsRecorded).expect("load k.chi");
         // k²·χ with χ ≡ 1 ⇒ y = k².
@@ -949,7 +1011,7 @@ mod tests {
         let p = tmp("k.bkg");
         let k = [1.0, 2.0, 4.0];
         let bkg = [0.5, 0.4, 0.3];
-        std::fs::write(&p, chik_string("# t\r\n", &k, &bkg)).expect("write k.bkg");
+        std::fs::write(&p, chik_string("# t\r\n", &k, &bkg).unwrap()).expect("write k.bkg");
         let t = load_trace(&p, GraphItem::BkgK, 3, MonitorPolicy::AsRecorded).expect("load k.bkg");
         assert_eq!(t.x, k);
         assert_eq!(t.y, bkg, "k.bkg plots μ₀−μ as written, ignoring G_kweight");
@@ -967,7 +1029,7 @@ mod tests {
             .iter()
             .map(|&x| 0.1 + 1.0 / (1.0 + (-(x - 6539.0) / 3.0).exp()))
             .collect();
-        std::fs::write(&p, chik_string("# t\r\n", &e, &mu)).expect("write xmu");
+        std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
         let t = load_trace(&p, GraphItem::XmuNorm, 0, MonitorPolicy::AsRecorded)
             .expect("load xmu norm");
@@ -985,7 +1047,7 @@ mod tests {
         // y = 3x ⇒ dy/dx ≡ 3 everywhere (incl. the one-sided ends).
         let e = [0.0, 1.0, 2.0, 3.0];
         let mu = [0.0, 3.0, 6.0, 9.0];
-        std::fs::write(&p, chik_string("# t\r\n", &e, &mu)).expect("write xmu");
+        std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
         let t =
             load_trace(&p, GraphItem::XmuD1, 0, MonitorPolicy::AsRecorded).expect("load xmu f'");
@@ -993,5 +1055,83 @@ mod tests {
             assert!((d - 3.0).abs() < 1e-9, "slope 3, got {d}");
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_curve_is_the_same_in_any_row_order() {
+        let p = tmp("order.dat");
+        let read = |rows: &[(f64, f64)], item| {
+            let (x, y): (Vec<f64>, Vec<f64>) = rows.iter().copied().unzip();
+            std::fs::write(&p, chik_string("# t\r\n", &x, &y).unwrap()).expect("write");
+            let t = load_trace(&p, item, 2, MonitorPolicy::AsRecorded).expect("load");
+            (t.x, t.y)
+        };
+        let edge: Vec<(f64, f64)> = (0..200)
+            .map(|i| 8900.0 + f64::from(i))
+            .map(|e| (e, 1.0 + ((e - 8979.0) / 2.0).tanh()))
+            .collect();
+        let chi: Vec<(f64, f64)> = (0..200)
+            .map(|i| 0.05 * f64::from(i))
+            .map(|k| (k, (5.0 * k).sin()))
+            .collect();
+        for (rising, item) in [
+            (&edge, GraphItem::XmuF),
+            (&edge, GraphItem::XmuNorm),
+            (&edge, GraphItem::XmuD1),
+            (&edge, GraphItem::XmuD2),
+            (&edge, GraphItem::BkgE),
+            (&chi, GraphItem::ChiK),
+            (&chi, GraphItem::DatK),
+        ] {
+            let falling: Vec<_> = rising.iter().rev().copied().collect();
+            let mut mixed = rising.clone();
+            mixed.swap(79, 90);
+            let want = read(rising, item);
+            assert!(want.0.is_sorted(), "{item:?}");
+            assert_eq!(read(&falling, item), want, "{item:?}, falling");
+            assert_eq!(read(&mixed, item), want, "{item:?}, mixed");
+        }
+        let twice = [(3.0, 5.0), (1.0, 7.0), (3.0, 4.0)];
+        let (x, y) = read(&twice, GraphItem::BkgE);
+        assert_eq!((x, y), (vec![1.0, 3.0, 3.0], vec![7.0, 5.0, 4.0]));
+        let (x, y) = read(&twice, GraphItem::XmuF);
+        assert_eq!((x, y), (vec![1.0, 3.0], vec![7.0, 5.0]));
+        std::fs::remove_file(&p).ok();
+    }
+
+    /// Up and back down: sorted, its two passes would be drawn as one zigzag.
+    #[test]
+    fn a_raw_scan_is_drawn_in_the_order_it_was_taken() {
+        let p = tmp("updown.000");
+        let text = "Time(s)\tRead-Energy(eV)\tCh1 (I0)\tCh2 (It)\n\
+                    0\t8900.0\t100\t50\n1\t8901.0\t110\t51\n2\t8902.0\t120\t52\n\
+                    3\t8901.0\t130\t53\n4\t8900.0\t140\t54\n";
+        std::fs::write(&p, text).expect("write scan");
+        let item = GraphItem::Raw(RawChannel::Monitor(Monitor::I0));
+        let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect("I0");
+        assert_eq!(t.x, [8900.0, 8901.0, 8902.0, 8901.0, 8900.0]);
+        assert_eq!(t.y, [100.0, 110.0, 120.0, 130.0, 140.0]);
+        std::fs::remove_file(&p).ok();
+    }
+
+    /// The energies and the monitors are the columns Open data guesses.
+    #[test]
+    fn a_raw_scan_is_read_by_the_columns_open_data_guesses() {
+        let p = tmp("byunit.000");
+        let cases = [
+            ("# I0 It eV", "5 3 E"),
+            ("# time x I0 It", "1 E 5 3"),
+            ("# energy ch1_i0 ch3_itrans2 SumFluo", "E 5 3 2"),
+            ("# energy mu_trans sddfluo itrans i0", "E 9 2 3 5"),
+        ];
+        for (labels, row) in cases {
+            let rows = (0..4).map(|i| row.replace('E', &(8900 + i).to_string()) + "\n");
+            let text = format!("{labels}\n{}", rows.collect::<String>());
+            std::fs::write(&p, text).expect("write scan");
+            let item = GraphItem::Raw(RawChannel::Monitor(Monitor::It));
+            let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect(labels);
+            assert_eq!((t.x[1], t.y[1]), (8901.0, 3.0), "{labels}");
+        }
+        std::fs::remove_file(&p).ok();
     }
 }

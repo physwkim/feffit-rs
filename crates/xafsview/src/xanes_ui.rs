@@ -12,12 +12,16 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::xasdata::{XasGroup, arctan_step, centroid, peak, valley, x_at_y};
+use feffit::digits::statistic;
+use feffit::xasdata::{arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
-use crate::group_remap::GroupRemap;
+use crate::group_tools::{Pick, Said, e0_lines, pick};
+use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
+use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 
 /// One cursor readout: a label, the energy it marks, and an optional value.
 struct Readout {
@@ -26,42 +30,79 @@ struct Readout {
     y: Option<f64>,
 }
 
+pub(crate) const SIGMA: Limit<f64> = Limit::new("sigma", 0.05..=500.0);
+
+/// An energy set by hand on a spectrum, whose later energy shifts it follows.
+#[derive(Clone, Copy)]
+struct Set {
+    at: f64,
+    /// The group's energy shift then.
+    shift: f64,
+}
+
+/// What of a spectrum's [`Places`] was set by hand.
+#[derive(Default)]
+struct Given {
+    lo: Option<Set>,
+    hi: Option<Set>,
+    center: Option<Set>,
+}
+
+/// The region [lo, hi] of the peak / valley / half-max searches and of the
+/// centroid, and the arctangent's centre.
+#[derive(Clone, Copy)]
+struct Places {
+    lo: f64,
+    hi: f64,
+    center: f64,
+}
+
+impl Places {
+    /// The centroid of the baseline-subtracted `peaks` over the region; `None`
+    /// when it holds no points.
+    fn centroid(&self, e: &[f64], peaks: &[f64]) -> Option<f64> {
+        let i_lo = e.iter().position(|&x| x >= self.lo)?;
+        let i_hi = e.iter().rposition(|&x| x <= self.hi)?;
+        if i_hi >= i_lo {
+            centroid(&e[i_lo..=i_hi], &peaks[i_lo..=i_hi])
+        } else {
+            None
+        }
+    }
+}
+
 /// The XANES-tools window.
 pub struct XanesWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    target: Option<usize>,
+    target: Pick,
     use_flat: bool,
-    /// Region [rlo, rhi] used by peak / valley / half-max searches.
-    rlo: f64,
-    rhi: f64,
+    given: Said<Pick, Given>,
     /// Target level for the "x @ y" cursor.
     yval: f64,
-    /// The spectrum (`target` index) the region / arctangent center were last
-    /// seeded for; a different pick reseeds them from the new spectrum.
-    seeded_for: Option<usize>,
-    /// Cursor results, most recent last (capped).
-    readouts: Vec<Readout>,
+    /// Cursor results of the target's normalized or flattened μ(E), most
+    /// recent last (capped).
+    readouts: Said<(Pick, bool), Held<Vec<Readout>>>,
     // Arctangent-step baseline subtraction.
     arc_on: bool,
     amp: f64,
-    center: f64,
     sigma: f64,
     slope: f64,
     intercept: f64,
-    /// Centroid of the baseline-subtracted peaks over [rlo, rhi], when computed.
-    arc_centroid: Option<f64>,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl XanesWindow {
-    /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        self.dirty = true;
+    /// The cursors read from the target as it is.
+    fn cursors(&self, groups: &Groups) -> &[Readout] {
+        self.readouts
+            .get(&(self.target, self.use_flat))
+            .and_then(|r| r.get(groups))
+            .map_or(&[], Vec::as_slice)
     }
+
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
@@ -75,29 +116,27 @@ impl XanesWindow {
         Self {
             open: false,
             plot,
-            target: None,
+            target: Pick::default(),
             use_flat: false,
-            rlo: 0.0,
-            rhi: 0.0,
+            given: Said::default(),
             yval: 0.5,
-            seeded_for: None,
-            readouts: Vec::new(),
+            readouts: Said::default(),
             arc_on: false,
             amp: 1.0,
-            center: 0.0,
             sigma: 2.0,
             slope: 0.0,
             intercept: 0.0,
-            arc_centroid: None,
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -116,7 +155,7 @@ impl XanesWindow {
                     ui,
                     "xanes",
                     self,
-                    |s, ui| s.readout_table(ui),
+                    |s, ui| s.readout_table(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -131,54 +170,73 @@ impl XanesWindow {
     }
 
     /// The selected group's (energy, array) as normalized or flattened μ(E).
-    fn target_xy(&self, groups: &[XasGroup]) -> Option<(Vec<f64>, Vec<f64>)> {
+    fn target_xy(&self, groups: &Groups) -> Option<(Vec<f64>, Vec<f64>)> {
         self.target
-            .and_then(|i| groups.get(i))
+            .get(groups)
             .and_then(|g| array_xy(g, self.use_flat))
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    /// The target's energy shift now.
+    fn shift(&self, groups: &Groups) -> f64 {
+        self.target.get(groups).map_or(0.0, |g| g.energy_shift)
+    }
+
+    /// Where none is set by hand, the region is the spectrum's span and the
+    /// arctangent's centre its E₀.
+    fn places(&self, groups: &Groups) -> Places {
+        let (lo, hi) = self
+            .target_xy(groups)
+            .and_then(|(e, _)| Some((*e.first()?, *e.last()?)))
+            .unwrap_or_default();
+        let e0 = self.target.get(groups).and_then(|g| g.e0);
+        let shift = self.shift(groups);
+        let given = self.given.get(&self.target);
+        let place = |set: fn(&Given) -> Option<Set>, else_at: f64| {
+            given
+                .and_then(set)
+                .map_or(else_at, |s| s.at + (shift - s.shift))
+        };
+        Places {
+            lo: place(|g| g.lo, lo),
+            hi: place(|g| g.hi, hi),
+            center: place(|g| g.center, e0.unwrap_or((lo + hi) * 0.5)),
+        }
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.heading("XANES");
         ui.label("Edge / peak cursors and arctangent subtraction.");
 
         ui.separator();
-        let target_label = self
+        self.dirty |= self
             .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone())
-            .unwrap_or_else(|| "— pick spectrum —".to_owned());
-        egui::ComboBox::from_label("Spectrum")
-            .selected_text(target_label)
-            .show_ui(ui, |ui| {
-                for (i, g) in groups.iter().enumerate() {
-                    if g.norm.is_some() {
-                        ui.selectable_value(&mut self.target, Some(i), &g.label);
-                    }
-                }
-            });
-        if ui
-            .horizontal(|ui| {
-                ui.label("Array:");
-                let a = ui
-                    .selectable_value(&mut self.use_flat, false, "norm")
-                    .clicked();
-                let b = ui
-                    .selectable_value(&mut self.use_flat, true, "flat")
-                    .clicked();
-                a || b
-            })
-            .inner
-        {
-            self.dirty = true;
-        }
-
-        self.reseed(groups);
+            .combo(ui, "Spectrum", groups, |g| g.norm.is_some());
+        let was_flat = self.use_flat;
+        ui.horizontal(|ui| {
+            ui.label("Array:");
+            ui.selectable_value(&mut self.use_flat, false, "norm");
+            ui.selectable_value(&mut self.use_flat, true, "flat");
+        });
+        self.dirty |= self.use_flat != was_flat;
+        let mut at = self.places(groups);
+        let shift = self.shift(groups);
 
         ui.separator();
         ui.strong("Region (eV)");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.rlo).speed(1.0).prefix("lo "));
-            ui.add(egui::DragValue::new(&mut self.rhi).speed(1.0).prefix("hi "));
+            let given = self.given.at(self.target);
+            for (v, set, prefix) in [
+                (&mut at.lo, &mut given.lo, "lo "),
+                (&mut at.hi, &mut given.hi, "hi "),
+            ] {
+                if ui
+                    .add(crate::widgets::number(v).speed(1.0).prefix(prefix))
+                    .changed()
+                {
+                    *set = Some(Set { at: *v, shift });
+                    self.dirty = true;
+                }
+            }
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Peak").clicked() {
@@ -198,7 +256,7 @@ impl XanesWindow {
         ui.separator();
         let name = ui.strong("x @ y");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.yval).speed(0.01))
+            ui.add(crate::widgets::number(&mut self.yval).speed(0.01))
                 .labelled_by(name.id);
             if ui.button("Find x at y").clicked() {
                 self.cursor_x_at_y(groups);
@@ -212,40 +270,43 @@ impl XanesWindow {
         {
             self.dirty = true;
         }
-        if self.arc_on {
+        when_some(ui, self.arc_on.then_some(()), |ui, ()| {
             let mut ch = false;
             egui::Grid::new("xanes_arc").num_columns(2).show(ui, |ui| {
                 let name = ui.label("amplitude");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.amp).speed(0.01))
+                    .add(crate::widgets::number(&mut self.amp).speed(0.01))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
                 let name = ui.label("center (eV)");
-                ch |= ui
-                    .add(egui::DragValue::new(&mut self.center).speed(0.5))
+                if ui
+                    .add(crate::widgets::number(&mut at.center).speed(0.5))
                     .labelled_by(name.id)
-                    .changed();
+                    .changed()
+                {
+                    self.given.at(self.target).center = Some(Set {
+                        at: at.center,
+                        shift,
+                    });
+                    ch = true;
+                }
                 ui.end_row();
                 let name = ui.label("sigma (eV)");
                 ch |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.sigma)
-                            .speed(0.1)
-                            .range(0.05..=500.0),
-                    )
+                    .add(crate::widgets::bounded(&mut self.sigma, SIGMA.range).speed(0.1))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
                 let name = ui.label("slope");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.slope).speed(1e-5))
+                    .add(crate::widgets::number(&mut self.slope).speed(1e-5))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
                 let name = ui.label("intercept");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.intercept).speed(0.01))
+                    .add(crate::widgets::number(&mut self.intercept).speed(0.01))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
@@ -253,250 +314,276 @@ impl XanesWindow {
             if ch {
                 self.dirty = true;
             }
-            if let Some(c) = self.arc_centroid {
+            if let Some(c) = self.arc_centroid(groups) {
                 ui.monospace(format!("peak centroid: {c:.3} eV"));
             }
-        }
+        });
 
         ui.separator();
         if ui.button("Clear cursors").clicked() {
-            self.readouts.clear();
+            self.readouts = Said::default();
             self.dirty = true;
         }
-        if self.target.is_none() {
+        if self.target.get(groups).is_none() {
             ui.weak("Pick a normalized spectrum.");
         }
     }
 
-    /// A newly picked spectrum: seed the region + arctangent center from its
-    /// span / e0, drop the previous spectrum's cursors, and replot. Keyed to
-    /// the picked index rather than a one-shot flag: a Pt-seeded region kept
-    /// across a switch to a Mn group made every cursor search silently find
-    /// nothing, and the plot kept the old curve until some other edit.
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        if self.seeded_for != self.target
-            && let Some((e, _)) = self.target_xy(groups)
-            && e.len() >= 2
-        {
-            self.rlo = e[0];
-            self.rhi = e[e.len() - 1];
-            let e0 = self
-                .target
-                .and_then(|i| groups.get(i))
-                .and_then(|g| g.e0)
-                .unwrap_or((e[0] + e[e.len() - 1]) * 0.5);
-            self.center = e0;
-            self.readouts.clear();
-            self.seeded_for = self.target;
-            self.dirty = true;
-        }
-    }
-
     /// MCP `xanes`: the controls in their on-screen order (spectrum → array →
-    /// reseed → region → arctangent → a cursor button), then the cursor table
-    /// and the arctangent centroid as text.
+    /// region → arctangent → a cursor button), then the cursor table and the
+    /// arctangent centroid as text.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::XanesArgs,
     ) -> Result<String, String> {
+        let XanesCall {
+            target,
+            use_flat,
+            sigma,
+            cursor,
+        } = self.check_mcp(groups, a)?;
         self.open = true;
-        if let Some(label) = &a.spectrum {
-            let idx = groups
-                .iter()
-                .position(|g| g.label == *label && g.norm.is_some())
-                .ok_or_else(|| format!("no normalized group {label:?}"))?;
-            self.target = Some(idx);
+        self.dirty = true;
+        self.target = Pick::of(groups, target);
+        if let Some(flat) = use_flat {
+            self.use_flat = flat;
         }
-        if let Some(arr) = &a.array {
-            self.use_flat = match arr.to_ascii_lowercase().as_str() {
-                "norm" => false,
-                "flat" => true,
-                other => return Err(format!("unknown array {other:?}; norm or flat")),
-            };
-            self.dirty = true;
-        }
-        self.reseed(groups);
-        if let Some(v) = a.rlo {
-            self.rlo = v;
-        }
-        if let Some(v) = a.rhi {
-            self.rhi = v;
+        let shift = self.shift(groups);
+        let given = self.given.at(self.target);
+        for (v, set) in [
+            (&a.rlo, &mut given.lo),
+            (&a.rhi, &mut given.hi),
+            (&a.center, &mut given.center),
+        ] {
+            if let Some(at) = free(v, "the fields of the region and centre take any energy") {
+                *set = Some(Set { at, shift });
+            }
         }
         if let Some(on) = a.arctan {
             self.arc_on = on;
-            self.dirty = true;
         }
         for (v, slot) in [
-            (a.amp, &mut self.amp),
-            (a.center, &mut self.center),
-            (a.slope, &mut self.slope),
-            (a.intercept, &mut self.intercept),
+            (&a.amp, &mut self.amp),
+            (&a.slope, &mut self.slope),
+            (&a.intercept, &mut self.intercept),
         ] {
-            if let Some(v) = v {
+            if let Some(v) = free(v, "the baseline's other fields take any number") {
                 *slot = v;
-                self.dirty = true;
             }
         }
-        if let Some(s) = a.sigma {
-            if !(0.05..=500.0).contains(&s) {
-                return Err(format!("sigma {s} outside 0.05..=500"));
-            }
+        if let Some(s) = sigma {
             self.sigma = s;
-            self.dirty = true;
         }
-        if let Some(cursor) = &a.cursor {
-            if self.target_xy(groups).is_none() {
-                return Err("Pick a normalized spectrum.".to_owned());
-            }
-            let before = self.readouts.len();
-            let name = cursor.to_ascii_lowercase();
-            match name.as_str() {
-                "peak" => self.cursor_peak(groups, true),
-                "valley" => self.cursor_peak(groups, false),
-                "half_step" => self.cursor_half_step(groups),
-                "half_max" => self.cursor_half_max(groups),
-                "x_at_y" => {
-                    self.yval = a.y.ok_or("x_at_y needs `y`")?;
-                    self.cursor_x_at_y(groups);
+        let at = self.places(groups);
+        let mut missed = None;
+        if let Some((name, cursor)) = cursor {
+            let none = match cursor {
+                XanesCursor::HalfStep => "the spectrum does not cross 0.5".to_owned(),
+                XanesCursor::XAtY(y) => format!("the spectrum does not cross {y}"),
+                _ => format!("nothing found in [{}, {}] eV", at.lo, at.hi),
+            };
+            let found = match cursor {
+                XanesCursor::Peak => self.cursor_peak(groups, true),
+                XanesCursor::Valley => self.cursor_peak(groups, false),
+                XanesCursor::HalfStep => self.cursor_half_step(groups),
+                XanesCursor::HalfMax => self.cursor_half_max(groups),
+                XanesCursor::XAtY(y) => {
+                    self.yval = y;
+                    self.cursor_x_at_y(groups)
                 }
-                "clear" => {
-                    self.readouts.clear();
-                    self.dirty = true;
+                XanesCursor::Clear => {
+                    self.readouts = Said::default();
+                    true
                 }
-                other => {
-                    return Err(format!(
-                        "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
-                    ));
-                }
-            }
-            if name != "clear" && self.readouts.len() == before {
-                return Err(format!(
-                    "{name}: nothing found in [{:.1}, {:.1}] eV",
-                    self.rlo, self.rhi
-                ));
-            }
+            };
+            missed = (!found).then(|| format!("{name}: {none}"));
         }
         let mut out = vec![format!(
-            "spectrum {} ({}), region [{:.1}, {:.1}] eV",
-            self.target
-                .and_then(|i| groups.get(i))
-                .map_or("none", |g| g.label.as_str()),
+            "spectrum {} ({}), region [{}, {}] eV",
+            self.target.get(groups).map_or("none", |g| g.label.as_str()),
             if self.use_flat { "flat" } else { "norm" },
-            self.rlo,
-            self.rhi
+            at.lo,
+            at.hi
         )];
-        if self.arc_on
-            && let Some((e, y)) = self.target_xy(groups)
-        {
-            let (_, peaks) = self.arc_overlay(&e, &y);
-            out.push(match self.region_centroid(&e, &peaks) {
+        out.extend(e0_lines(self.target.get(groups)));
+        if self.arc_on && self.target_xy(groups).is_some() {
+            out.push(match self.arc_centroid(groups) {
                 Some(c) => format!("arctangent on, peak centroid {c:.3} eV"),
                 None => "arctangent on, no centroid".to_owned(),
             });
         }
-        out.push(format!("cursors: {}", self.readouts.len()));
-        for r in &self.readouts {
+        let cursors = self.cursors(groups);
+        out.push(format!("cursors: {}", cursors.len()));
+        for r in cursors {
             out.push(match r.y {
-                Some(v) => format!("  {} {:.3} eV {v:.4}", r.label, r.x),
+                Some(v) => format!("  {} {:.3} eV {}", r.label, r.x, statistic(v, 4)),
                 None => format!("  {} {:.3} eV", r.label, r.x),
             });
         }
-        Ok(out.join("\n"))
+        let text = out.join("\n");
+        match missed {
+            Some(why) => Err(format!("{why}\n{text}")),
+            None => Ok(text),
+        }
     }
 
-    fn push_readout(&mut self, label: String, x: f64, y: Option<f64>) {
+    /// Every argument of an `xanes` call checked, and what its cursor needs,
+    /// the window left as it is.
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::XanesArgs) -> Result<XanesCall, String> {
+        let target = match &a.spectrum {
+            Some(g) => Some(pick(groups, g, |g| g.norm.is_some(), "normalized μ(E)")?),
+            None => self.target.at(groups),
+        };
+        let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("norm") => Some(false),
+            Some("flat") => Some(true),
+            Some(other) => return Err(format!("unknown array {other:?}; norm or flat")),
+        };
+        let sigma = SIGMA.check_opt(&a.sigma)?;
+        let cursor = match a.cursor.as_deref().map(str::to_ascii_lowercase) {
+            None => None,
+            Some(name) => {
+                let c = match name.as_str() {
+                    "peak" => XanesCursor::Peak,
+                    "valley" => XanesCursor::Valley,
+                    "half_step" => XanesCursor::HalfStep,
+                    "half_max" => XanesCursor::HalfMax,
+                    "x_at_y" => XanesCursor::XAtY(
+                        free(&a.y, "the y field takes any height").ok_or("x_at_y needs `y`")?,
+                    ),
+                    "clear" => XanesCursor::Clear,
+                    other => {
+                        return Err(format!(
+                            "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
+                        ));
+                    }
+                };
+                Some((name, c))
+            }
+        };
+        if cursor
+            .as_ref()
+            .is_some_and(|(_, c)| !matches!(c, XanesCursor::Clear))
+            && target
+                .and_then(|i| groups.get(i))
+                .and_then(|g| array_xy(g, use_flat.unwrap_or(self.use_flat)))
+                .is_none()
+        {
+            return Err("Pick a normalized spectrum.".to_owned());
+        }
+        Ok(XanesCall {
+            target,
+            use_flat,
+            sigma,
+            cursor,
+        })
+    }
+
+    fn push_readout(&mut self, groups: &Groups, label: String, x: f64, y: Option<f64>) {
         const CAP: usize = 12;
-        self.readouts.push(Readout { label, x, y });
-        if self.readouts.len() > CAP {
-            self.readouts.remove(0);
+        let r = Readout { label, x, y };
+        let held = self.readouts.at((self.target, self.use_flat));
+        match held.get_mut(groups) {
+            Some(rs) => {
+                rs.push(r);
+                if rs.len() > CAP {
+                    rs.remove(0);
+                }
+            }
+            None => *held = Held::new(vec![r], groups.stamps(self.target.at(groups))),
         }
         self.dirty = true;
     }
 
-    fn cursor_peak(&mut self, groups: &[XasGroup], want_max: bool) {
+    /// The cursor functions place a cursor and say whether one was found.
+    fn cursor_peak(&mut self, groups: &Groups, want_max: bool) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
+        let at = self.places(groups);
         let found = if want_max {
-            peak(&e, &y, self.rlo, self.rhi)
+            peak(&e, &y, at.lo, at.hi)
         } else {
-            valley(&e, &y, self.rlo, self.rhi)
+            valley(&e, &y, at.lo, at.hi)
         };
-        if let Some((px, py)) = found {
-            let label = if want_max { "peak" } else { "valley" };
-            self.push_readout(label.to_owned(), px, Some(py));
-        }
+        let Some((px, py)) = found else {
+            return false;
+        };
+        let label = if want_max { "peak" } else { "valley" };
+        self.push_readout(groups, label.to_owned(), px, Some(py));
+        true
     }
 
-    fn cursor_half_step(&mut self, groups: &[XasGroup]) {
+    fn cursor_half_step(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
         // half the edge step: on normalized/flattened μ the step is 1.0.
-        if let Some(px) = x_at_y(&e, &y, 0.5) {
-            self.push_readout("half-step".to_owned(), px, Some(0.5));
-        }
+        let Some(px) = x_at_y(&e, &y, 0.5) else {
+            return false;
+        };
+        self.push_readout(groups, "half-step".to_owned(), px, Some(0.5));
+        true
     }
 
-    fn cursor_half_max(&mut self, groups: &[XasGroup]) {
+    fn cursor_half_max(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
-        let Some((px, py)) = peak(&e, &y, self.rlo, self.rhi) else {
-            return;
+        let at = self.places(groups);
+        let Some((px, py)) = peak(&e, &y, at.lo, at.hi) else {
+            return false;
         };
         // Rising-edge crossing of half the peak height: scan from the region low
         // bound up to the peak index.
         let i_peak = e.iter().position(|&x| x >= px).unwrap_or(0);
-        let i_lo = e.iter().position(|&x| x >= self.rlo).unwrap_or(0);
-        if i_peak > i_lo
-            && let Some(hx) = x_at_y(&e[i_lo..=i_peak], &y[i_lo..=i_peak], py * 0.5)
-        {
-            self.push_readout("half-max".to_owned(), hx, Some(py * 0.5));
-        }
+        let i_lo = e.iter().position(|&x| x >= at.lo).unwrap_or(0);
+        let Some(hx) = (i_peak > i_lo)
+            .then(|| x_at_y(&e[i_lo..=i_peak], &y[i_lo..=i_peak], py * 0.5))
+            .flatten()
+        else {
+            return false;
+        };
+        self.push_readout(groups, "half-max".to_owned(), hx, Some(py * 0.5));
+        true
     }
 
-    fn cursor_x_at_y(&mut self, groups: &[XasGroup]) {
+    fn cursor_x_at_y(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
-        if let Some(px) = x_at_y(&e, &y, self.yval) {
-            self.push_readout(format!("x@{:.3}", self.yval), px, Some(self.yval));
-        }
+        let Some(px) = x_at_y(&e, &y, self.yval) else {
+            return false;
+        };
+        self.push_readout(groups, format!("x@{}", self.yval), px, Some(self.yval));
+        true
     }
 
     /// Baseline (arctangent step + line) and the peaks `y - baseline` over the
-    /// full spectrum, plus the peaks' centroid over [rlo, rhi].
-    fn arc_overlay(&self, e: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
-        let step = arctan_step(e, self.amp, self.center, self.sigma);
+    /// full spectrum.
+    fn arc_overlay(&self, center: f64, e: &[f64], y: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        let step = arctan_step(e, self.amp, center, self.sigma).ok()?;
         let baseline: Vec<f64> = e
             .iter()
             .zip(&step)
             .map(|(&x, &s)| s + self.slope * x + self.intercept)
             .collect();
         let peaks: Vec<f64> = y.iter().zip(&baseline).map(|(&v, &b)| v - b).collect();
-        (baseline, peaks)
+        Some((baseline, peaks))
     }
 
-    /// The centroid of the baseline-subtracted `peaks` over the region
-    /// [rlo, rhi]; `None` when the region holds no points.
-    fn region_centroid(&self, e: &[f64], peaks: &[f64]) -> Option<f64> {
-        let i_lo = e.iter().position(|&x| x >= self.rlo).unwrap_or(0);
-        let i_hi = e
-            .iter()
-            .rposition(|&x| x <= self.rhi)
-            .unwrap_or(e.len() - 1);
-        if i_hi >= i_lo {
-            centroid(&e[i_lo..=i_hi], &peaks[i_lo..=i_hi])
-        } else {
-            None
-        }
+    /// The peaks' centroid over the region, as the controls are now.
+    fn arc_centroid(&self, groups: &Groups) -> Option<f64> {
+        let (e, y) = self.target_xy(groups)?;
+        let at = self.places(groups);
+        let (_, peaks) = self.arc_overlay(at.center, &e, &y)?;
+        at.centroid(&e, &peaks)
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        self.arc_centroid = None;
         let Some((e, y)) = self.target_xy(groups) else {
             return;
         };
@@ -505,25 +592,28 @@ impl XanesWindow {
             .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
         self.plot.add_curve_with_legend(&e, &y, BLUE, "μ(E)");
 
-        if self.arc_on {
-            let (baseline, peaks) = self.arc_overlay(&e, &y);
+        let at = self.places(groups);
+        if self.arc_on
+            && let Some((baseline, peaks)) = self.arc_overlay(at.center, &e, &y)
+        {
             self.plot
                 .add_curve_with_legend(&e, &baseline, ORANGE, "baseline");
             self.plot.add_curve_with_legend(&e, &peaks, GREEN, "peaks");
-            self.arc_centroid = self.region_centroid(&e, &peaks);
-            if let Some(c) = self.arc_centroid {
+            if let Some(c) = at.centroid(&e, &peaks) {
                 self.plot.add_x_marker(c, PURPLE);
             }
         }
 
-        for r in &self.readouts {
-            self.plot.add_x_marker(r.x, PURPLE);
+        let cursors: Vec<f64> = self.cursors(groups).iter().map(|r| r.x).collect();
+        for x in cursors {
+            self.plot.add_x_marker(x, PURPLE);
         }
     }
 
-    fn readout_table(&mut self, ui: &mut egui::Ui) {
+    fn readout_table(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Cursors");
-        if self.readouts.is_empty() {
+        let cursors = self.cursors(groups);
+        if cursors.is_empty() {
             ui.weak("Use the region tools or x@y to mark edge/peak positions.");
             return;
         }
@@ -534,15 +624,33 @@ impl XanesWindow {
                 ui.strong("energy (eV)");
                 ui.strong("value");
                 ui.end_row();
-                for r in &self.readouts {
+                for r in cursors {
                     ui.label(&r.label);
                     ui.monospace(format!("{:.3}", r.x));
                     match r.y {
-                        Some(v) => ui.monospace(format!("{v:.4}")),
+                        Some(v) => ui.monospace(statistic(v, 4)),
                         None => ui.weak("—"),
                     };
                     ui.end_row();
                 }
             });
     }
+}
+
+/// An `xanes` call checked by [`XanesWindow::check_mcp`]: the spectrum, the
+/// array, and the cursor with its name.
+struct XanesCall {
+    target: Option<usize>,
+    use_flat: Option<bool>,
+    sigma: Option<f64>,
+    cursor: Option<(String, XanesCursor)>,
+}
+
+enum XanesCursor {
+    Peak,
+    Valley,
+    HalfStep,
+    HalfMax,
+    XAtY(f64),
+    Clear,
 }

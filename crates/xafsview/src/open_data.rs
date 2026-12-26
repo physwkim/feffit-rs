@@ -23,12 +23,14 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::file_browser::FileBrowser;
+use crate::status_log::StatusLog;
 use crate::widgets::file_name_of;
 
 /// The Open-data loader's browse + staging state. The reading-format chooser and
 /// the Autobk Start button live on the app (they need
 /// [`crate::import::ImportState`] and the build path); this owns only the
 /// browser and the raw-scan filter it is listed under.
+#[derive(Clone)]
 pub struct OpenDataBrowser {
     /// Whether the loader window is shown.
     pub open: bool,
@@ -66,8 +68,8 @@ impl OpenDataBrowser {
     /// The representative file for the reading-format panel: the first staged
     /// file. All staged files share one column mapping at build time, so the app
     /// previews and seeds columns from this one.
-    pub fn representative(&self) -> Option<&PathBuf> {
-        self.browser.staged().first().map(|(p, _)| p)
+    pub fn representative(&self) -> Option<&Path> {
+        self.browser.staged().first().map(|(p, _)| p.as_path())
     }
 
     /// Whether anything is staged (gates the Autobk Start button).
@@ -91,51 +93,55 @@ impl OpenDataBrowser {
     pub fn apply_mcp(
         &mut self,
         dir: Option<PathBuf>,
-        stage: &[String],
-        unstage: &[String],
+        stage: &[crate::mcp::McpPath],
+        unstage: &[crate::mcp::McpPath],
         clear: bool,
     ) -> Result<(), String> {
-        if let Some(d) = dir {
-            if !d.is_dir() {
-                return Err(format!("{} is not a folder", d.display()));
+        if let Some(d) = dir.as_ref().filter(|d| !d.is_dir()) {
+            return Err(format!("{} is not a folder", d.display()));
+        }
+        let browsed = dir.as_deref().or(self.browser.dir());
+        let unstaged: Vec<PathBuf> = unstage.iter().map(|f| Self::resolve(browsed, f)).collect();
+        let is_staged = |p: &&PathBuf| self.browser.staged().iter().any(|(s, ())| s == *p);
+        if let Some(p) = unstaged.iter().find(|p| !is_staged(p)) {
+            return Err(format!("{} is not staged", p.display()));
+        }
+        let mut staged = Vec::with_capacity(stage.len());
+        for f in stage {
+            let p = Self::resolve(browsed, f);
+            if !p.is_file() {
+                return Err(format!("{} is not a file", p.display()));
             }
+            if !raw_scans(&p) {
+                return Err(format!(
+                    "{} is not a raw scan file (this app's own outputs and non-table files are not listed)",
+                    p.display()
+                ));
+            }
+            staged.push(p);
+        }
+        if let Some(d) = dir {
             self.browser.set_dir(Some(d));
             self.browser.refresh(raw_scans);
         }
         if clear {
             self.browser.clear_staged(raw_scans);
         }
-        if !unstage.is_empty() {
-            let paths: Vec<PathBuf> = unstage.iter().map(|f| self.resolve(f)).collect();
-            self.browser.unstage(&paths, raw_scans);
+        if !unstaged.is_empty() {
+            self.browser.unstage(&unstaged, raw_scans);
         }
-        if !stage.is_empty() {
-            let mut paths = Vec::with_capacity(stage.len());
-            for f in stage {
-                let p = self.resolve(f);
-                if !p.is_file() {
-                    return Err(format!("{} is not a file", p.display()));
-                }
-                if !raw_scans(&p) {
-                    return Err(format!(
-                        "{} is not a raw scan file (this app's own outputs and non-table files are not listed)",
-                        p.display()
-                    ));
-                }
-                paths.push(p);
-            }
-            self.browser.stage(paths, (), raw_scans);
+        if !staged.is_empty() {
+            self.browser.stage(staged, (), raw_scans);
         }
         Ok(())
     }
 
     /// A file argument as a path: absolute as given, a bare name against the
     /// browsed folder.
-    fn resolve(&self, f: &str) -> PathBuf {
-        let p = crate::mcp::native_path(f);
-        match (p.is_absolute(), self.browser.dir()) {
-            (false, Some(dir)) => dir.join(p),
-            _ => p,
+    fn resolve(browsed: Option<&Path>, f: &Path) -> PathBuf {
+        match (f.is_absolute(), browsed) {
+            (false, Some(dir)) => dir.join(f),
+            _ => f.to_path_buf(),
         }
     }
 
@@ -184,14 +190,13 @@ impl OpenDataBrowser {
             self.browser.refresh(raw_scans);
         }
         ui.separator();
-        crate::file_browser::pane_headers(ui);
         let _ = self.browser.panes(ui, 180.0, (), raw_scans);
     }
 
     /// Render the browser's delete confirmation. Called from the app's window so
     /// the modal is not clipped by the loader's panel.
-    pub fn confirm_delete(&mut self, ctx: &egui::Context) {
-        let _ = self.browser.confirm_delete(ctx, raw_scans);
+    pub fn confirm_delete(&mut self, ctx: &egui::Context, log: &mut StatusLog) {
+        let _ = self.browser.confirm_delete(ctx, raw_scans, log);
     }
 }
 
@@ -307,7 +312,7 @@ mod tests {
         let mut od = OpenDataBrowser::default();
         od.apply_mcp(Some(d.clone()), &["scan.000".into()], &[], false)
             .unwrap();
-        assert_eq!(od.representative(), Some(&d.join("scan.000")));
+        assert_eq!(od.representative(), Some(d.join("scan.000").as_path()));
         let text = od.state_text();
         assert!(text.contains("sub-folders: sub"), "{text}");
         assert!(text.contains("available: (none)"), "{text}");

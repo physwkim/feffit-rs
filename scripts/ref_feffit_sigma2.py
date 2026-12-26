@@ -19,6 +19,7 @@ Run from the repo root with the project venv:
 import numpy as np
 from lmfit import Parameters
 from larch import Group
+from larch.fitting import guess, param, param_group
 from larch.xafs import feffpath, feffit_transform, feffit_dataset, feffit
 from larch.xafs.feffdat import ff2chi
 from larch.xafs.sigma2_models import sigma2_eins
@@ -59,10 +60,9 @@ def run_fit(k, chi):
                     sigma2="sigma2_eins(temp, theta)")
     ds = feffit_dataset(data=Group(k=k, chi=chi), paths=[path], transform=trans,
                         epsilon_k=NOISE)
-    params = Parameters()
-    params.add("temp", value=TEMP, vary=False)
-    for name, val in VAR_INIT.items():
-        params.add(name, value=val, vary=True)
+    params = param_group(
+        temp=param(TEMP), **{name: guess(val) for name, val in VAR_INIT.items()}
+    )
     return feffit(params, ds)
 
 
@@ -93,8 +93,8 @@ def write_ref(k, chi, result):
     for di, dsi in enumerate(result.datasets):
         for pi, (label, path) in enumerate(dsi.paths.items()):
             path.store_feffdat()
-            for pname in ("degen", "s02", "e0", "ei",
-                          "deltar", "sigma2", "third", "fourth"):
+            lines.append(f"#pathparam {di} {pi} degen {fmt(path.degen)} nan")
+            for pname in ("s02", "e0", "ei", "deltar", "sigma2", "third", "fourth"):
                 obj = path.params[path.pathpar_name(pname)]
                 std = obj.stderr if obj.stderr is not None else float("nan")
                 lines.append(f"#pathparam {di} {pi} {pname} {fmt(obj.value)} {fmt(std)}")

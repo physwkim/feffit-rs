@@ -9,11 +9,12 @@
 //! which larch's `pre_edge_baseline` uses for the edge-step component, so an
 //! interactive arctangent subtraction reproduces that baseline shape.
 
+use crate::number::{self, BadNumber};
 use crate::xasproc::mathutils::index_of;
 
 /// `(energy, value)` of the **maximum** of `y` over the inclusive energy window
-/// `[lo, hi]`, or `None` if the inputs are empty. Bounds may be given in either
-/// order. The window endpoints are resolved with [`index_of`] (larch
+/// `[lo, hi]`, or `None` if it holds no number or a bound is not a number.
+/// Bounds may be given in either order. The window endpoints are resolved with [`index_of`] (larch
 /// convention): `index_of(energy, lo)` and `index_of(energy, hi)`.
 pub fn peak(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
     extremum(energy, y, lo, hi, true)
@@ -25,9 +26,15 @@ pub fn valley(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)>
     extremum(energy, y, lo, hi, false)
 }
 
+/// The points of a curve that are numbers.
+fn points(energy: &[f64], y: &[f64]) -> impl Iterator<Item = (f64, f64)> {
+    let points = energy.iter().copied().zip(y.iter().copied());
+    points.filter(|(e, y)| e.is_finite() && y.is_finite())
+}
+
 fn extremum(energy: &[f64], y: &[f64], lo: f64, hi: f64, want_max: bool) -> Option<(f64, f64)> {
     let n = energy.len().min(y.len());
-    if n == 0 {
+    if n == 0 || lo.is_nan() || hi.is_nan() {
         return None;
     }
     let slice = &energy[..n];
@@ -35,43 +42,34 @@ fn extremum(energy: &[f64], y: &[f64], lo: f64, hi: f64, want_max: bool) -> Opti
     if a > b {
         std::mem::swap(&mut a, &mut b);
     }
-    let mut best = a;
-    for i in a..=b {
-        let better = if want_max {
-            y[i] > y[best]
-        } else {
-            y[i] < y[best]
-        };
-        if better {
-            best = i;
-        }
-    }
-    Some((energy[best], y[best]))
+    let better = |new: f64, old: f64| if want_max { new > old } else { new < old };
+    points(&energy[a..=b], &y[a..=b]).reduce(|best, p| if better(p.1, best.1) { p } else { best })
 }
 
 /// The first energy at which `y` crosses `target`, scanning low → high index,
-/// linearly interpolated between the two bracketing samples. Returns `None` if
-/// no segment of `y` reaches `target`.
+/// linearly interpolated between the two bracketing samples that are numbers.
+/// Returns `None` if no segment of `y` reaches `target`.
 ///
 /// This is XAFSView's "x@y" cursor. With `target` set to half the edge step (on
 /// normalized μ this is `0.5`) it gives the **half-step** energy; applied to a
 /// sub-slice of the rising edge with `target` at half a peak's height it gives
 /// the **half-max** energy. Needs at least one segment (`len >= 2`).
 pub fn x_at_y(energy: &[f64], y: &[f64], target: f64) -> Option<f64> {
-    let n = energy.len().min(y.len());
-    for i in 1..n {
-        let (y0, y1) = (y[i - 1], y[i]);
+    let mut points = points(energy, y);
+    let (mut e0, mut y0) = points.next()?;
+    for (e1, y1) in points {
         // [y0, y1] brackets target (rising or falling) when the shifted endpoints
         // have opposite signs (or one is exactly on target).
         if (y0 - target) * (y1 - target) <= 0.0 {
             let denom = y1 - y0;
             if denom.abs() < 1.0e-300 {
                 // flat segment sitting on target: report its low edge.
-                return Some(energy[i - 1]);
+                return Some(e0);
             }
             let frac = (target - y0) / denom;
-            return Some(energy[i - 1] + frac * (energy[i] - energy[i - 1]));
+            return Some(e0 + frac * (e1 - e0));
         }
+        (e0, y0) = (e1, y1);
     }
     None
 }
@@ -83,8 +81,16 @@ pub fn x_at_y(energy: &[f64], y: &[f64], target: f64) -> Option<f64> {
 /// directly from user-set `amplitude` / `center` / `sigma` for an interactive
 /// arctangent subtraction. `sigma > 0` gives a rising step (value 0 well below
 /// `center`, → `amplitude` well above, `amplitude/2` at `center`).
-pub fn arctan_step(energy: &[f64], amplitude: f64, center: f64, sigma: f64) -> Vec<f64> {
+pub fn arctan_step(
+    energy: &[f64],
+    amplitude: f64,
+    center: f64,
+    sigma: f64,
+) -> Result<Vec<f64>, BadNumber> {
     use std::f64::consts::PI;
+    number::size("amplitude", amplitude)?;
+    number::size("center", center)?;
+    number::size("sigma", sigma)?;
     // lmfit: arg = sign(sigma)*(x-center)/max(tiny*tiny, |sigma|), tiny = 1e-15.
     let denom = sigma.abs().max(1.0e-30);
     let sgn = if sigma > 0.0 {
@@ -94,15 +100,16 @@ pub fn arctan_step(energy: &[f64], amplitude: f64, center: f64, sigma: f64) -> V
     } else {
         0.0
     };
-    energy
+    Ok(energy
         .iter()
         .map(|&e| amplitude * (0.5 + (sgn * (e - center) / denom).atan() / PI))
-        .collect()
+        .collect())
 }
 
 /// Intensity-weighted centroid `Σ(energy·weights) / Σ(weights)`, matching larch's
 /// `pre_edge_baseline` centroid (`(edat*peaks).sum()/peaks.sum()`). Returns
-/// `None` if the arrays are empty/mismatched or the weights sum to zero.
+/// `None` if the arrays are empty, the weights sum to zero or a point is no
+/// number.
 pub fn centroid(energy: &[f64], weights: &[f64]) -> Option<f64> {
     let n = energy.len().min(weights.len());
     if n == 0 {
@@ -117,7 +124,7 @@ pub fn centroid(energy: &[f64], weights: &[f64]) -> Option<f64> {
     if den.abs() < 1.0e-300 {
         return None;
     }
-    Some(num / den)
+    Some(num / den).filter(|c| c.is_finite())
 }
 
 #[cfg(test)]
@@ -173,13 +180,13 @@ mod tests {
         let center = 10.0;
         let sigma = 1.0;
         let e = vec![center - sigma, center, center + sigma];
-        let s = arctan_step(&e, amp, center, sigma);
+        let s = arctan_step(&e, amp, center, sigma).unwrap();
         // at center-σ: 2*(0.5 + atan(-1)/π) = 0.5 ; at center: 1.0 ; at center+σ: 1.5
         assert!((s[0] - 0.5).abs() < 1e-12, "lo {}", s[0]);
         assert!((s[1] - 1.0).abs() < 1e-12, "mid {}", s[1]);
         assert!((s[2] - 1.5).abs() < 1e-12, "hi {}", s[2]);
         // far above approaches amplitude, far below approaches 0
-        let far = arctan_step(&[center + 1e6, center - 1e6], amp, center, sigma);
+        let far = arctan_step(&[center + 1e6, center - 1e6], amp, center, sigma).unwrap();
         assert!((far[0] - amp).abs() < amp * 1e-6 / PI + 1e-9);
         assert!(far[1].abs() < amp * 1e-6 / PI + 1e-9);
     }

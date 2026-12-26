@@ -54,6 +54,7 @@ pub fn expand_sites(space_group: u32, sites: &[Site]) -> Result<Vec<Site>, Error
 
     let mut out: Vec<Site> = Vec::new();
     for s in sites {
+        s.check()?;
         let f = s.frac;
         for set in &ops {
             for op in set {

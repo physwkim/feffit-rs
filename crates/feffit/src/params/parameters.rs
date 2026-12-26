@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use crate::lm::Bounds;
+use crate::number::{self, BadNumber};
 use crate::params::expr::{Expr, ExprError, parse};
 
 /// A single parameter.
@@ -22,10 +24,6 @@ pub struct Param {
     pub expr: Option<String>,
 }
 
-/// lmfit's snap-to-zero threshold for the internal coordinate (`tiny` in
-/// `setup_bounds`): an internal value with `|v| < TINY` is set to exactly 0.
-const TINY: f64 = 1.0e-15;
-
 impl Param {
     fn var(name: &str, value: f64) -> Param {
         Param {
@@ -38,55 +36,10 @@ impl Param {
         }
     }
 
-    /// External (user) value → internal (unbounded) coordinate the minimiser
-    /// optimises over (lmfit `Parameter.setup_bounds`). The value is first
-    /// clamped to `[min, max]` (lmfit clamps on assignment). The four branches
-    /// — both/upper-only/lower-only/no bound — match lmfit exactly.
-    fn to_internal(&self) -> f64 {
-        let (min, max) = (self.min, self.max);
-        let v = self.value.clamp(min, max);
-        let internal = if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            v
-        } else if max == f64::INFINITY {
-            ((v - min + 1.0).powi(2) - 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            ((max - v + 1.0).powi(2) - 1.0).sqrt()
-        } else {
-            (2.0 * (v - min) / (max - min) - 1.0).asin()
-        };
-        if internal.abs() < TINY { 0.0 } else { internal }
-    }
-
-    /// Internal coordinate → external (bounded) value (lmfit
-    /// `Parameter.from_internal`; named `to_external` here as the inverse of
-    /// [`Param::to_internal`], since a `from_*` method taking `&self` reads as
-    /// a constructor).
-    fn to_external(&self, val: f64) -> f64 {
-        let (min, max) = (self.min, self.max);
-        if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            val
-        } else if max == f64::INFINITY {
-            min - 1.0 + (val * val + 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            max + 1.0 - (val * val + 1.0).sqrt()
-        } else {
-            min + (val.sin() + 1.0) * (max - min) / 2.0
-        }
-    }
-
-    /// d(external)/d(internal) at internal value `val` — the MINUIT gradient
-    /// scaling lmfit applies to transform the covariance to external space
-    /// (lmfit `Parameter.scale_gradient`). `1.0` for an unbounded variable.
-    fn scale_gradient(&self, val: f64) -> f64 {
-        let (min, max) = (self.min, self.max);
-        if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            1.0
-        } else if max == f64::INFINITY {
-            val / (val * val + 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            -val / (val * val + 1.0).sqrt()
-        } else {
-            val.cos() * (max - min) / 2.0
+    fn bounds(&self) -> Bounds {
+        Bounds {
+            min: self.min,
+            max: self.max,
         }
     }
 }
@@ -100,6 +53,26 @@ pub enum ParamError {
     Cycle(Vec<String>),
     /// A variable's bounds leave no range to fit.
     Bounds { name: String, min: f64, max: f64 },
+    /// A parameter, or an injected constant, is no number to compute with.
+    Number { name: String, bad: BadNumber },
+}
+
+/// The largest value or finite bound, which [`Bounds::to_internal`] squares.
+const LARGEST: f64 = 1.0e150;
+
+impl ParamError {
+    /// `v`, the `what` of the parameter `name`, is at most [`LARGEST`].
+    fn check(name: &str, what: &'static str, v: f64) -> Result<(), ParamError> {
+        number::require(
+            v.abs() <= LARGEST,
+            what,
+            "a number between -1e150 and 1e150",
+        )
+        .map_err(|bad| ParamError::Number {
+            name: name.to_owned(),
+            bad,
+        })
+    }
 }
 
 impl std::fmt::Display for ParamError {
@@ -113,6 +86,7 @@ impl std::fmt::Display for ParamError {
                     "parameter '{name}' has no room between min {min} and max {max}"
                 )
             }
+            ParamError::Number { name, bad } => write!(f, "parameter '{name}': {bad}"),
         }
     }
 }
@@ -143,7 +117,8 @@ impl Parameters {
 
     /// Add (or replace) a free variable with bounds, as lmfit sets them up:
     /// reversed bounds are swapped, and bounds equal to within 1e-13 (lmfit's
-    /// "min == max") or NaN leave nothing to fit and are refused.
+    /// "min == max") or NaN leave nothing to fit and are refused, as is a
+    /// finite bound beyond ±1e150.
     pub fn add_var_bounded(
         &mut self,
         name: &str,
@@ -151,6 +126,11 @@ impl Parameters {
         min: f64,
         max: f64,
     ) -> Result<(), ParamError> {
+        for (what, bound) in [("min", min), ("max", max)] {
+            if bound.is_finite() {
+                ParamError::check(name, what, bound)?;
+            }
+        }
         let (min, max) = if min > max { (max, min) } else { (min, max) };
         let close = min == max
             || (min.is_finite() && max.is_finite() && max - min <= 1e-13 * (1.0 + max.abs()));
@@ -194,14 +174,11 @@ impl Parameters {
         self.map.remove(name)
     }
 
-    /// Take the value of every parameter `other` shares with `self`, and add
-    /// the ones `self` lacks.
+    /// Take the value of every parameter `other` shares with `self`.
     pub fn update_from(&mut self, other: &Parameters) {
-        for n in &other.order {
-            let p = &other.map[n];
-            match self.map.get_mut(n) {
-                Some(mine) => mine.value = p.value,
-                None => self.insert(p.clone()),
+        for (name, mine) in &mut self.map {
+            if let Some(p) = other.map.get(name) {
+                mine.value = p.value;
             }
         }
     }
@@ -288,7 +265,7 @@ impl Parameters {
     pub fn internal_x0(&self) -> Vec<f64> {
         self.var_names()
             .iter()
-            .map(|n| self.map[n].to_internal())
+            .map(|n| self.map[n].bounds().to_internal(self.map[n].value))
             .collect()
     }
 
@@ -300,7 +277,7 @@ impl Parameters {
         let names = self.var_names();
         for (n, &v) in names.iter().zip(internal) {
             if let Some(p) = self.map.get_mut(n) {
-                p.value = p.to_external(v);
+                p.value = p.bounds().to_external(v);
             }
         }
     }
@@ -314,13 +291,23 @@ impl Parameters {
         self.var_names()
             .iter()
             .zip(internal)
-            .map(|(n, &v)| self.map[n].scale_gradient(v))
+            .map(|(n, &v)| self.map[n].bounds().scale_gradient(v))
+            .collect()
+    }
+
+    /// The ranges of the free variables, in `var_names` order.
+    pub(crate) fn var_bounds(&self) -> Vec<Bounds> {
+        self.var_names()
+            .iter()
+            .map(|n| self.map[n].bounds())
             .collect()
     }
 
     /// Resolve all constraint expressions in dependency order, writing each
     /// expression parameter's `value`. Free/fixed parameters are clamped to
     /// their bounds (matching lmfit applying bounds to varying parameters).
+    /// Fails, naming the parameter, when a value that is not an expression's,
+    /// or an injected constant, is NaN or beyond ±1e150.
     pub fn update_constraints(&mut self) -> Result<(), ParamError> {
         // clamp free vars to bounds first (expr params ignore bounds, like lmfit)
         for n in self.order.clone() {
@@ -328,6 +315,12 @@ impl Parameters {
             if p.expr.is_none() && p.vary {
                 p.value = p.value.clamp(p.min, p.max);
             }
+            if p.expr.is_none() {
+                ParamError::check(&n, "its value", p.value)?;
+            }
+        }
+        for (n, &v) in &self.consts {
+            ParamError::check(n, "its value", v)?;
         }
 
         // parse expressions and build the dependency edges among parameters
@@ -405,7 +398,7 @@ impl Parameters {
         }
         for n in &self.topo_order(&asts)? {
             let (_v, g) = asts[n]
-                .eval_dual(&sym, &grads, nvar)
+                .eval_dual(&sym, &grads)
                 .map_err(|e| ParamError::Expr(n.clone(), e))?;
             grads.insert(n.clone(), g);
         }

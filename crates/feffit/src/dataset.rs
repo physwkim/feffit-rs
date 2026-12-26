@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use crate::feffdat::{FeffPath, Interp, KGrid, ff2chi, interp_linear};
 
 use crate::bkg::{self, splev};
+use crate::number::{self, BadNumber, require};
 use crate::outputs::{DataSetOutput, xafsft};
 use crate::transform::{FitSpace, Transform};
 
@@ -35,10 +36,10 @@ fn realimag(z: &[num_complex::Complex64]) -> Vec<f64> {
 /// model k-grid, interpolated data, and noise estimates.
 #[derive(Debug, Clone)]
 pub struct DataSet {
-    pub data_k: Vec<f64>,
-    pub data_chi: Vec<f64>,
+    data_k: Vec<f64>,
+    data_chi: Vec<f64>,
+    transform: Transform,
     pub paths: Vec<FeffPath>,
-    pub transform: Transform,
     /// Interpolation used to evaluate path chi(k); larch's feffit default is cubic.
     pub interp: Interp,
 
@@ -46,7 +47,7 @@ pub struct DataSet {
     model_k: Vec<f64>,
     chi_interp: Vec<f64>,
     n_idp: f64,
-    /// One uncertainty per k-weight in `transform.kweight` (larch's
+    /// One uncertainty per k-weight in `transform.kweight()` (larch's
     /// per-k-weight `epsilon_k`/`epsilon_r` lists; a single entry for the
     /// scalar-k-weight case).
     epsilon_k: Vec<f64>,
@@ -91,12 +92,30 @@ impl DataSet {
         }
     }
 
+    /// The k of the data.
+    pub fn data_k(&self) -> &[f64] {
+        &self.data_k
+    }
+
+    /// The χ(k) of the data.
+    pub fn data_chi(&self) -> &[f64] {
+        &self.data_chi
+    }
+
+    /// The transform the data are fitted with, its rmin and rbkg as
+    /// [`DataSet::prepare_fit`] sets them for a refined background.
+    pub fn transform(&self) -> &Transform {
+        &self.transform
+    }
+
     /// Enable background refinement for this dataset (larch `refine_bkg=True`).
     /// The knot vector and the transform/n_idp adjustments are applied in
     /// [`DataSet::prepare_fit`]; the `bkg00..bkgNN` coefficients are supplied by
-    /// the fit loop via [`DataSet::set_bkg_coefs`].
+    /// the fit loop via [`DataSet::set_bkg_coefs`]. A data set prepared before
+    /// is to be prepared again.
     pub fn enable_refine_bkg(&mut self) {
         self.refine_bkg = true;
+        self.prepared = false;
     }
 
     /// Whether background refinement is enabled.
@@ -117,20 +136,22 @@ impl DataSet {
 
     /// Set the current background spline coefficients (the `bkg00..bkgNN` fit
     /// variables) before a residual evaluation.
-    pub fn set_bkg_coefs(&mut self, coefs: &[f64]) {
+    pub fn set_bkg_coefs(&mut self, coefs: &[f64]) -> Result<(), BadNumber> {
+        number::whole("coefs", coefs)?;
         self.bkg_coefs.clear();
         self.bkg_coefs.extend_from_slice(coefs);
+        Ok(())
     }
 
     /// Number of independent points: `1 + 2*(rmax-rmin)*(kmax-kmin)/pi`.
     pub fn n_idp(&self) -> f64 {
         self.n_idp
     }
-    /// Uncertainty in chi(k), one entry per k-weight in `transform.kweight`.
+    /// Uncertainty in chi(k), one entry per k-weight in `transform.kweight()`.
     pub fn epsilon_k(&self) -> &[f64] {
         &self.epsilon_k
     }
-    /// Uncertainty in chi(R), one entry per k-weight in `transform.kweight`.
+    /// Uncertainty in chi(R), one entry per k-weight in `transform.kweight()`.
     pub fn epsilon_r(&self) -> &[f64] {
         &self.epsilon_r
     }
@@ -145,11 +166,23 @@ impl DataSet {
     /// range.
     pub fn fit_k_range(&self) -> std::ops::Range<usize> {
         let trans = &self.transform;
-        let nfft_half = trans.nfft as f64 / 2.0;
-        let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax / trans.kstep)).min(self.model_k.len());
-        let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin / trans.kstep)).min(iqmax);
+        let nfft_half = trans.nfft() as f64 / 2.0;
+        let iqmax =
+            itrunc(nfft_half.min(0.01 + trans.kmax() / trans.kstep())).min(self.model_k.len());
+        let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep())).min(iqmax);
         iqmin..iqmax
     }
+
+    /// Indices of the R-grid inside the fit's `[rmin, rmax]`, larch's
+    /// `[irmin:irmax]` of χ(R); empty when no grid point lies in the range.
+    pub fn fit_r_range(&self) -> std::ops::Range<usize> {
+        let trans = &self.transform;
+        let nfft_half = trans.nfft() as f64 / 2.0;
+        let irmax = itrunc(nfft_half.min(0.01 + trans.rmax() / trans.rstep()));
+        let irmin = itrunc(0.0f64.max(0.01 + trans.rmin() / trans.rstep())).min(irmax);
+        irmin..irmax
+    }
+
     /// The data chi interpolated onto the model k-grid (`_chi`).
     pub fn chi_interp(&self) -> &[f64] {
         &self.chi_interp
@@ -162,15 +195,22 @@ impl DataSet {
     /// region (`estimate_noise`, rmin=15, rmax=30). The autobk `delta_chi`
     /// augmentation that larch's `prepare_fit` adds when no epsilon is given is
     /// not ported (no autobk here).
-    pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) {
+    pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) -> Result<(), BadNumber> {
+        self.prepared = false;
+        number::curve(("data_k", &self.data_k), ("data_chi", &self.data_chi))?;
         let trans = &self.transform;
-        let kstep = trans.kstep;
+        require(
+            trans.rmax() > trans.rmin(),
+            "rmax",
+            "above rmin, for a fit R-range with points in it",
+        )?;
+        let kstep = trans.kstep();
         let kmax_data = self
             .data_k
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        let ikmax = itrunc(1.01 + kmax_data / kstep);
+        let ikmax = itrunc(1.01 + kmax_data / kstep).min(trans.nfft());
 
         self.model_k = trans.k_grid()[..ikmax].to_vec();
         // _chi = numpy.interp(model.k, data.k, data.chi)  (linear, endpoint-clamped)
@@ -180,13 +220,20 @@ impl DataSet {
             .map(|&kq| interp_linear(kq, &self.data_k, &self.data_chi))
             .collect();
 
-        self.n_idp = 1.0 + 2.0 * (trans.rmax - trans.rmin) * (trans.kmax - trans.kmin) / PI;
+        self.n_idp = 1.0 + 2.0 * (trans.rmax() - trans.rmin()) * (trans.kmax() - trans.kmin()) / PI;
 
         match epsilon_k {
-            Some(eps_k) => self.set_epsilon_k(eps_k),
+            Some(eps_k) => self.set_epsilon_k(eps_k)?,
             None => {
+                let (rmin, rmax) = (15.0, 30.0);
+                require(
+                    !self.noise_range(rmin, rmax).is_empty(),
+                    "kstep",
+                    "small enough for χ(R) to reach past 15 Å (0.1 or less), \
+                     where the noise is read, unless epsilon_k is given",
+                )?;
                 let chi = self.chi_interp.clone();
-                self.estimate_noise(&chi, 15.0, 30.0);
+                self.estimate_noise(&chi, rmin, rmax)?;
             }
         }
 
@@ -197,31 +244,33 @@ impl DataSet {
         if self.refine_bkg {
             self.transform.enable_refine_bkg();
             let (rmax, kmin, kmax, rbkg) = (
-                self.transform.rmax,
-                self.transform.kmin,
-                self.transform.kmax,
-                self.transform.rbkg,
+                self.transform.rmax(),
+                self.transform.kmin(),
+                self.transform.kmax(),
+                self.transform.rbkg(),
             );
             self.n_idp = 1.0 + 2.0 * rmax * (kmax - kmin) / PI;
-            let ns = bkg::nspline(rbkg, kmin, kmax);
-            self.bkg_knots = bkg::bkg_knots(kmin, kmax, ns);
+            let ns = bkg::nspline(rbkg, kmin, kmax)?;
+            self.bkg_knots = bkg::bkg_knots(kmin, kmax, ns)?;
             self.bkg_nspline = ns;
             self.bkg_coefs = vec![0.0; ns];
         }
 
         self.prepared = true;
+        Ok(())
     }
 
     /// Set epsilon_k / epsilon_r from an explicit scalar (port of
-    /// `set_epsilon_k`). The same `eps_k` is used for every k-weight; `eps_r`
+    /// `set_epsilon_k`). The same `epsilon_k` is used for every k-weight; `eps_r`
     /// differs per k-weight via the Parseval scale (which depends on `2*kw+1`),
     /// matching larch's list-valued branch (a single-element list for a scalar
     /// k-weight).
-    pub fn set_epsilon_k(&mut self, eps_k: f64) {
-        let kstep = self.transform.kstep;
-        let kmin = self.transform.kmin;
-        let kmax = self.transform.kmax;
-        let kweights = self.transform.kweight.clone();
+    pub fn set_epsilon_k(&mut self, epsilon_k: f64) -> Result<(), BadNumber> {
+        number::step("epsilon_k", epsilon_k)?;
+        let kstep = self.transform.kstep();
+        let kmin = self.transform.kmin();
+        let kmax = self.transform.kmax();
+        let kweights = self.transform.kweight().to_vec();
 
         let mut ek = Vec::with_capacity(kweights.len());
         let mut er = Vec::with_capacity(kweights.len());
@@ -229,38 +278,51 @@ impl DataSet {
             let w = 2 * kw + 1;
             let denom = kstep * (kmax.powi(w) - kmin.powi(w));
             let scale = 2.0 * (PI * w as f64 / denom).sqrt();
-            ek.push(eps_k);
-            er.push(eps_k / scale);
+            ek.push(epsilon_k);
+            er.push(epsilon_k / scale);
         }
         self.epsilon_k = ek;
         self.epsilon_r = er;
+        Ok(())
+    }
+
+    fn noise_range(&self, rmin: f64, rmax: f64) -> std::ops::Range<usize> {
+        let rstep = self.transform.rstep();
+        let nfft = self.transform.nfft();
+        itrunc(0.01 + rmin / rstep)..itrunc((nfft as f64 / 2.0).min(1.01 + rmax / rstep))
     }
 
     /// Estimate epsilon_k / epsilon_r from high-R noise (port of
     /// `estimate_noise`). One `eps_r` is estimated per k-weight (the high-R
     /// region of `fftf(chi, kw)`), and converted to `eps_k` by the Parseval
     /// scale, matching larch's `all_kweights` branch.
-    pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) {
-        let rstep = self.transform.rstep();
-        let nfft = self.transform.nfft;
-        let kstep = self.transform.kstep;
-        let kmin = self.transform.kmin;
-        let kmax = self.transform.kmax;
-        let kweights = self.transform.kweight.clone();
-
-        let irmin = itrunc(0.01 + rmin / rstep);
-        let irmax = itrunc((nfft as f64 / 2.0).min(1.01 + rmax / rstep));
+    pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) -> Result<(), BadNumber> {
+        number::finite("chi", chi, 0..chi.len(), number::squared("a finite number"))?;
+        number::extent("rmin", rmin)?;
+        number::extent("rmax", rmax)?;
+        let high_r = self.noise_range(rmin, rmax);
+        require(
+            high_r.start < self.transform.nfft() / 2,
+            "rmin",
+            "below the end of the R grid",
+        )?;
+        require(!high_r.is_empty(), "rmax", "above rmin")?;
+        let kstep = self.transform.kstep();
+        let kmin = self.transform.kmin();
+        let kmax = self.transform.kmax();
+        let kweights = self.transform.kweight().to_vec();
 
         // kwin_ave: mean window value scaled into the (kmax-kmin) range. The
         // window is k-weight-independent, so this is shared across k-weights.
+        self.transform.check_k_window(self.transform.nfft())?;
         let kwin_sum: f64 = self.transform.kwin().iter().sum();
         let kwin_ave = kwin_sum * kstep / (kmax - kmin);
 
         let mut ek = Vec::with_capacity(kweights.len());
         let mut er = Vec::with_capacity(kweights.len());
         for &kw in &kweights {
-            let chir = self.transform.fftf(chi, kw);
-            let highr = realimag(&chir[irmin..irmax]);
+            let chir = self.transform.forward(chi, kw);
+            let highr = realimag(&chir[high_r.clone()]);
             let ss: f64 = highr.iter().map(|v| v * v).sum();
             let eps_r = (ss / highr.len() as f64).sqrt() / kwin_ave;
 
@@ -273,6 +335,7 @@ impl DataSet {
         }
         self.epsilon_k = ek;
         self.epsilon_r = er;
+        Ok(())
     }
 
     /// Forward/back-FT the data and model (and optionally each path) χ(k) into
@@ -281,56 +344,90 @@ impl DataSet {
     /// parameters (`model_chi_sum`), which also populates each path's χ(k) so the
     /// per-path outputs come from the same evaluation. Call after a fit (or it
     /// lazily prepares with estimated noise, like `residual`).
-    pub fn save_outputs(&mut self, rmax_out: f64, path_outputs: bool) -> DataSetOutput {
+    pub fn save_outputs(
+        &mut self,
+        rmax_out: f64,
+        path_outputs: bool,
+    ) -> Result<DataSetOutput, BadNumber> {
         if !self.prepared {
-            self.prepare_fit(None);
+            self.prepare_fit(None)?;
         }
-        let data = xafsft(&self.transform, &self.data_chi, rmax_out);
-        let model_chi = self.model_chi_sum();
-        let model = xafsft(&self.transform, &model_chi, rmax_out);
+        let data = xafsft(&self.transform, &self.data_chi, rmax_out)?;
+        let model_chi = self.model_chi_sum()?;
+        let model = xafsft(&self.transform, &model_chi, rmax_out)?;
         let paths = if path_outputs {
             self.paths
                 .iter()
                 .map(|p| xafsft(&self.transform, &p.chi, rmax_out))
-                .collect()
+                .collect::<Result<_, _>>()?
         } else {
             Vec::new()
         };
-        DataSetOutput { data, model, paths }
+        Ok(DataSetOutput { data, model, paths })
     }
 
     /// Sum the path chi(k) on the model k-grid (`ff2chi` over the paths),
     /// the model that the residual subtracts from the data.
-    pub fn model_chi_sum(&mut self) -> Vec<f64> {
+    pub fn model_chi_sum(&mut self) -> Result<Vec<f64>, BadNumber> {
         let grid = KGrid::Explicit(self.model_k.clone());
-        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp);
-        model_chi
+        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp)?;
+        Ok(model_chi)
+    }
+
+    /// Whether the data are numbers a fit can sum the squares of.
+    pub(crate) fn check_data(&self) -> Result<(), BadNumber> {
+        let (k, chi) = (("data_k", &self.data_k[..]), &self.data_chi[..]);
+        number::curve(k, ("data_chi", chi))?;
+        let needs = number::squared("a finite number");
+        number::finite_at(k, ("data_chi", chi), 0..chi.len(), needs)
+    }
+
+    /// Whether there is an uncertainty for the residual to be weighted by: the
+    /// noise estimated from data that are 0 is 0.
+    pub(crate) fn check_epsilon(&self) -> Result<(), BadNumber> {
+        require(
+            self.epsilon_r.iter().all(|e| *e > 0.0),
+            "epsilon_k",
+            "given for data whose χ(k) is 0 all through the k window, \
+             which hold no noise to estimate it from",
+        )
+    }
+
+    /// Whether the k window lets some of the data through, for a fit that reads
+    /// it at one of its k-weights or more.
+    pub(crate) fn check_k_window(&self) -> Result<(), BadNumber> {
+        let trans = &self.transform;
+        let reads = |kw: &i32| trans.fitspace().reads_k_window(*kw);
+        if !trans.kweight().iter().any(reads) {
+            return Ok(());
+        }
+        trans.check_k_window(self.chi_interp.len())
     }
 
     /// Compute the fit residual (port of `_residual`).
     ///
     /// `data_only = true` skips subtracting the model (used to extract the
     /// transformed data for statistics).
-    pub fn residual(&mut self, data_only: bool) -> Vec<f64> {
+    pub fn residual(&mut self, data_only: bool) -> Result<Vec<f64>, BadNumber> {
         if !self.prepared {
             // larch lazily prepares with no explicit epsilon
             let chi = std::mem::take(&mut self.chi_interp);
-            self.prepare_fit(None);
+            self.prepare_fit(None)?;
             if !chi.is_empty() {
                 self.chi_interp = chi;
             }
         }
+        self.check_epsilon()?;
 
         // model chi = ff2chi(paths) on the model k-grid
-        let grid = KGrid::Explicit(self.model_k.clone());
-        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp);
+        let model_chi = self.model_chi_sum()?;
 
         // diff = data - bkg - model. The refined background (a cubic B-spline on
         // the model k-grid) is subtracted on both the data-only and full paths,
         // matching larch (`diff = _chi - _bkg; if not data_only: diff -= model`).
         let mut diff: Vec<f64> = self.chi_interp.clone();
         if self.refine_bkg {
-            let bkg = splev(&self.bkg_knots, &self.bkg_coefs, 3, &self.model_k);
+            let bkg = splev(&self.bkg_knots, &self.bkg_coefs, 3, &self.model_k)?;
             for (d, b) in diff.iter_mut().zip(&bkg) {
                 *d -= *b;
             }
@@ -342,17 +439,16 @@ impl DataSet {
         }
 
         let trans = &self.transform;
-        let rstep = trans.rstep();
-        let nfft_half = trans.nfft as f64 / 2.0;
+        let nfft_half = trans.nfft() as f64 / 2.0;
 
         // For >1 k-weight the residual is the per-k-weight blocks concatenated,
-        // in `transform.kweight` order, exactly larch's `all_kweights` branch.
+        // in `transform.kweight()` order, exactly larch's `all_kweights` branch.
         let mut out = Vec::new();
-        match trans.fitspace {
+        match trans.fitspace() {
             FitSpace::K => {
                 let range = self.fit_k_range();
                 let k = trans.k_grid();
-                for (i, &kw) in trans.kweight.iter().enumerate() {
+                for (i, &kw) in trans.kweight().iter().enumerate() {
                     let eps = self.epsilon_k[i];
                     for j in range.clone() {
                         out.push((diff[j] / eps) * k[j].powi(kw));
@@ -360,23 +456,22 @@ impl DataSet {
                 }
             }
             FitSpace::R => {
-                let irmin = itrunc(0.0f64.max(0.01 + trans.rmin / rstep));
-                let irmax = itrunc(nfft_half.min(0.01 + trans.rmax / rstep));
-                for (i, &kw) in trans.kweight.iter().enumerate() {
-                    let chir = trans.fftf(&diff, kw);
+                let range = self.fit_r_range();
+                for (i, &kw) in trans.kweight().iter().enumerate() {
+                    let chir = trans.forward(&diff, kw);
                     let eps = self.epsilon_r[i];
-                    for c in &chir[irmin..irmax] {
+                    for c in &chir[range.clone()] {
                         out.push(c.re / eps);
                         out.push(c.im / eps);
                     }
                 }
             }
             FitSpace::Q => {
-                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin / trans.kstep));
-                let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax / trans.kstep));
-                for (i, &kw) in trans.kweight.iter().enumerate() {
-                    let chir = trans.fftf(&diff, kw);
-                    let chiq = trans.fftr(&chir);
+                let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax() / trans.kstep()));
+                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep())).min(iqmax);
+                for (i, &kw) in trans.kweight().iter().enumerate() {
+                    let chir = trans.forward(&diff, kw);
+                    let chiq = trans.reverse(&chir);
                     let eps = self.epsilon_r[i];
                     // larch: realimag(chiq[iqmin:iqmax] / eps_r)[::2] -> the real parts
                     for c in &chiq[iqmin..iqmax] {
@@ -392,17 +487,17 @@ impl DataSet {
                 // (larch's `'w'` branch only supports a scalar `epsilon_k`; this
                 // per-k-weight indexing matches it for one k-weight and stays
                 // consistent with k/R/q for more.)
-                for (i, &kw) in trans.kweight.iter().enumerate() {
+                for (i, &kw) in trans.kweight().iter().enumerate() {
                     let eps = self.epsilon_k[i];
                     let scaled: Vec<f64> = diff.iter().map(|d| d / eps).collect();
-                    let (wav, ncols) = trans.cwt(&scaled, kw);
-                    for row in wav.chunks(ncols) {
+                    let (wav, ncols) = trans.wavelet(&scaled, kw);
+                    for row in wav.chunks(ncols.max(1)) {
                         out.extend(row.iter().map(|c| c.re));
                         out.extend(row.iter().map(|c| c.im));
                     }
                 }
             }
         }
-        out
+        Ok(out)
     }
 }

@@ -28,6 +28,8 @@
 
 use std::fmt;
 
+use crate::number::BadNumber;
+
 mod crystal;
 mod element;
 mod lattice;
@@ -39,6 +41,8 @@ pub use crystal::{Cluster, ClusterAtom, Crystal, Potential, Site};
 pub use element::{symbol_to_z, z_to_symbol};
 pub use lattice::Lattice;
 pub use parse::{FeffAtom, FeffInp};
+#[cfg(feature = "feff10")]
+pub(crate) use parse::{card, words};
 #[cfg(feature = "spacegroup")]
 pub use spacegroup::expand_sites;
 
@@ -80,7 +84,7 @@ impl Edge {
 pub enum Error {
     /// The absorber index is past the end of the site list.
     AbsorberIndex(usize),
-    /// The cluster radius was not strictly positive.
+    /// The cluster radius was not a finite number above 0.
     BadClusterSize(f64),
     /// An element symbol did not resolve to an atomic number.
     UnknownElement(String),
@@ -88,6 +92,11 @@ pub enum Error {
     Parse(String),
     /// A space-group number was not in the range 1‥230.
     SpaceGroup(u32),
+    /// The cell is too small, or too flat, for a cluster of this radius (Å).
+    CellTooSmall(f64),
+    /// A cell edge, a cell angle or a site's position is no number to build a
+    /// crystal with.
+    BadNumber(BadNumber),
 }
 
 impl fmt::Display for Error {
@@ -98,8 +107,21 @@ impl fmt::Display for Error {
             Error::UnknownElement(s) => write!(f, "unknown element symbol `{s}`"),
             Error::Parse(m) => write!(f, "feff.inp parse error: {m}"),
             Error::SpaceGroup(n) => write!(f, "space-group number {n} is out of range 1..=230"),
+            Error::CellTooSmall(r) => {
+                write!(
+                    f,
+                    "this cell is too small, or too flat, for a cluster size of {r} Å: raise its a, b or c"
+                )
+            }
+            Error::BadNumber(bad) => write!(f, "{bad}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<BadNumber> for Error {
+    fn from(bad: BadNumber) -> Self {
+        Error::BadNumber(bad)
+    }
+}

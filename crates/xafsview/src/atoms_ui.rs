@@ -13,7 +13,9 @@
 //! it to the full cell (`feffinp`'s `expand`, via the `spacegroup` feature)
 //! before building the cluster.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
@@ -22,7 +24,33 @@ use feffit::feffdat::FeffDatFile;
 use feffit::feffinp::{Crystal, Edge, FeffInp, Lattice, Site};
 use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
-use crate::plot::{GREEN, RED};
+use crate::group_tools::Said;
+use crate::limit::Limit;
+use crate::outputs::FailedRun;
+use crate::plot::{GREEN, ORANGE, RED};
+use crate::widgets::Numbered;
+
+/// The lattice lengths (Å) and angles (°) the cell fields take.
+const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
+const ANGLE: std::ops::RangeInclusive<f64> = 1.0..=179.0;
+pub(crate) const A: Limit<f64> = Limit::new("a", LENGTH);
+pub(crate) const B: Limit<f64> = Limit::new("b", LENGTH);
+pub(crate) const C: Limit<f64> = Limit::new("c", LENGTH);
+pub(crate) const ALPHA: Limit<f64> = Limit::new("alpha", ANGLE);
+pub(crate) const BETA: Limit<f64> = Limit::new("beta", ANGLE);
+pub(crate) const GAMMA: Limit<f64> = Limit::new("gamma", ANGLE);
+/// The fractional coordinates a site's fields take.
+const FRACTIONAL: std::ops::RangeInclusive<f64> = -1.0..=2.0;
+pub(crate) const X: Limit<f64> = Limit::new("x", FRACTIONAL);
+pub(crate) const Y: Limit<f64> = Limit::new("y", FRACTIONAL);
+pub(crate) const Z: Limit<f64> = Limit::new("z", FRACTIONAL);
+pub(crate) const SPACE_GROUP: Limit<u32> = Limit::new("space_group", 1..=230);
+pub(crate) const CLUSTER_SIZE: Limit<f64> = Limit::new("cluster_size", 1.0..=12.0);
+pub(crate) const POINT_SIZE: Limit<f32> = Limit::new("point_size", 2.0..=30.0);
+
+/// What a FEFF run's own folder in the Atoms folder is called, before its
+/// number.
+const RUN_NAME: &str = "feff";
 
 /// The four selectable edges, paired with their labels.
 const EDGES: [(Edge, &str); 4] = [
@@ -37,6 +65,7 @@ const EDGES: [(Edge, &str); 4] = [
 // ---------------------------------------------------------------------------
 
 /// One editable cell-site row (element + fractional coordinates).
+#[derive(PartialEq)]
 struct SiteRow {
     element: String,
     x: f64,
@@ -64,8 +93,9 @@ pub struct AtomsTab {
     space_group: u32,
     cluster_size: f64,
     absorber: usize,
-    sites: Vec<SiteRow>,
-    status: Option<Result<String, String>>,
+    sites: Vec<Numbered<SiteRow>>,
+    /// How the build of the cell with this [`input_key`](Self::input_key) went.
+    built: Said<String, Result<String, String>>,
     /// Cache behind the right-column preview: the [`input_key`](Self::input_key)
     /// snapshot `preview` was generated from. The cell is regenerated only when
     /// the key changes, not every frame.
@@ -91,13 +121,13 @@ impl Default for AtomsTab {
             space_group: 225,
             cluster_size: 6.0,
             absorber: 0,
-            sites: vec![SiteRow {
+            sites: vec![Numbered::new(SiteRow {
                 element: "Cu".into(),
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
-            }],
-            status: None,
+            })],
+            built: Said::default(),
             // Never matches a real key, so the first frame computes the preview.
             preview_key: String::new(),
             preview: Ok(String::new()),
@@ -154,48 +184,24 @@ impl AtomsTab {
             .show(ui, |ui| {
                 crate::widgets::uniform_num_fields(ui);
                 let name = ui.label("a");
-                ui.add(
-                    egui::DragValue::new(&mut self.a)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.a, A.range).speed(0.01))
+                    .labelled_by(name.id);
                 let name = ui.label("b");
-                ui.add(
-                    egui::DragValue::new(&mut self.b)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.b, B.range).speed(0.01))
+                    .labelled_by(name.id);
                 let name = ui.label("c");
-                ui.add(
-                    egui::DragValue::new(&mut self.c)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.c, C.range).speed(0.01))
+                    .labelled_by(name.id);
                 ui.end_row();
                 let name = ui.label("α");
-                ui.add(
-                    egui::DragValue::new(&mut self.alpha)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.alpha, ALPHA.range).speed(0.1))
+                    .labelled_by(name.id);
                 let name = ui.label("β");
-                ui.add(
-                    egui::DragValue::new(&mut self.beta)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.beta, BETA.range).speed(0.1))
+                    .labelled_by(name.id);
                 let name = ui.label("γ");
-                ui.add(
-                    egui::DragValue::new(&mut self.gamma)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.gamma, GAMMA.range).speed(0.1))
+                    .labelled_by(name.id);
                 ui.end_row();
             });
 
@@ -211,46 +217,42 @@ impl AtomsTab {
             ui.label("");
             ui.end_row();
             for (i, row) in self.sites.iter_mut().enumerate() {
-                ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
-                ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
-                    .labelled_by(element);
-                ui.add(
-                    egui::DragValue::new(&mut row.x)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(x);
-                ui.add(
-                    egui::DragValue::new(&mut row.y)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(y);
-                ui.add(
-                    egui::DragValue::new(&mut row.z)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(z);
-                if crate::widgets::delete_box(ui).clicked() {
+                row.cell(ui, "abs", |ui, _| {
+                    ui.radio_value(&mut self.absorber, i, "").labelled_by(abs)
+                });
+                row.cell(ui, "element", |ui, row| {
+                    ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
+                        .labelled_by(element)
+                });
+                row.cell(ui, "x", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.x, X.range).speed(0.001))
+                        .labelled_by(x)
+                });
+                row.cell(ui, "y", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.y, Y.range).speed(0.001))
+                        .labelled_by(y)
+                });
+                row.cell(ui, "z", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.z, Z.range).speed(0.001))
+                        .labelled_by(z)
+                });
+                let remove_box = row.cell(ui, "remove", |ui, _| crate::widgets::delete_box(ui));
+                if remove_box.clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
             }
         });
         if let Some(i) = remove {
-            self.sites.remove(i);
-            if self.absorber >= self.sites.len() {
-                self.absorber = 0;
-            }
+            self.remove_site(i);
         }
         if ui.button("➕ Add site").clicked() {
-            self.sites.push(SiteRow {
+            self.sites.push(Numbered::new(SiteRow {
                 element: "O".into(),
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
-            });
+            }));
         }
     }
 
@@ -263,9 +265,12 @@ impl AtomsTab {
         let mut action = None;
         ui.horizontal(|ui| {
             let name = ui.label("Space group (No.)");
-            ui.add(egui::DragValue::new(&mut self.space_group).range(1..=230))
-                .labelled_by(name.id)
-                .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
+            ui.add(crate::widgets::bounded(
+                &mut self.space_group,
+                SPACE_GROUP.range,
+            ))
+            .labelled_by(name.id)
+            .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
         });
         ui.horizontal(|ui| {
             ui.label("Edge");
@@ -274,12 +279,8 @@ impl AtomsTab {
             }
             ui.add_space(12.0);
             let name = ui.label("Cluster size (Å)");
-            ui.add(
-                egui::DragValue::new(&mut self.cluster_size)
-                    .speed(0.1)
-                    .range(1.0..=12.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.cluster_size, CLUSTER_SIZE.range).speed(0.1))
+                .labelled_by(name.id);
         });
 
         ui.add_space(8.0);
@@ -291,7 +292,8 @@ impl AtomsTab {
                 action = self.build(feff_inp);
             }
         });
-        match &self.status {
+        let key = self.input_key();
+        match self.built.get(&key) {
             Some(Ok(msg)) => {
                 ui.colored_label(GREEN, msg);
             }
@@ -305,7 +307,6 @@ impl AtomsTab {
         // the cell can be tuned without round-tripping through the Feff tab.
         ui.add_space(8.0);
         ui.strong("feff.inp preview");
-        let key = self.input_key();
         if key != self.preview_key {
             self.preview = self.generate().map(|(text, _status)| text);
             self.preview_key = key;
@@ -357,17 +358,13 @@ impl AtomsTab {
     /// write its `feff.inp` into `feff_inp`. Uses the same [`generate`](Self::generate)
     /// the preview renders, so Build writes exactly what the preview showed.
     fn build(&mut self, feff_inp: &mut String) -> Option<AtomsAction> {
-        match self.generate() {
-            Ok((text, status)) => {
-                *feff_inp = text;
-                self.status = Some(Ok(status));
-                Some(AtomsAction::BuiltFeffInp)
-            }
-            Err(e) => {
-                self.status = Some(Err(e));
-                None
-            }
-        }
+        let built = self.generate().map(|(text, status)| {
+            *feff_inp = text;
+            status
+        });
+        let action = built.is_ok().then_some(AtomsAction::BuiltFeffInp);
+        self.built = Said::new(self.input_key(), built);
+        action
     }
 
     /// MCP `build_feff_inp`: the given cell fields (the rest keep their
@@ -377,63 +374,107 @@ impl AtomsTab {
         a: &crate::mcp::AtomsArgs,
         feff_inp: &mut String,
     ) -> Result<String, String> {
+        let AtomsCall {
+            cell,
+            edge,
+            space_group,
+            cluster_size,
+            sites,
+            absorber,
+        } = self.check_mcp(a)?;
         if let Some(t) = &a.title {
             self.title = t.clone();
         }
-        for (v, slot) in [
-            (a.a, &mut self.a),
-            (a.b, &mut self.b),
-            (a.c, &mut self.c),
-            (a.alpha, &mut self.alpha),
-            (a.beta, &mut self.beta),
-            (a.gamma, &mut self.gamma),
-        ] {
-            if let Some(v) = v {
-                *slot = v;
-            }
+        [self.a, self.b, self.c, self.alpha, self.beta, self.gamma] = cell;
+        if let Some(e) = edge {
+            self.edge = e;
         }
-        if let Some(e) = &a.edge {
-            self.edge = Edge::from_str_ci(e)
-                .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))?;
+        self.space_group = space_group;
+        self.cluster_size = cluster_size;
+        if let Some(sites) = sites {
+            Numbered::replace(&mut self.sites, sites, |a, b| a == b);
         }
-        if let Some(sg) = a.space_group {
-            if !(1..=230).contains(&sg) {
-                return Err(format!("space_group {sg} outside 1..=230"));
-            }
-            self.space_group = sg;
-        }
-        if let Some(r) = a.cluster_size {
-            if !(1.0..=12.0).contains(&r) {
-                return Err(format!("cluster_size {r} outside 1..=12"));
-            }
-            self.cluster_size = r;
-        }
-        if let Some(sites) = &a.sites {
-            self.sites = sites
-                .iter()
-                .map(|s| SiteRow {
-                    element: s.element.clone(),
-                    x: s.x,
-                    y: s.y,
-                    z: s.z,
-                })
-                .collect();
-        }
-        if let Some(i) = a.absorber {
-            if i >= self.sites.len() {
-                return Err(format!(
-                    "absorber {i} outside the {} site(s)",
-                    self.sites.len()
-                ));
-            }
+        if let Some(i) = absorber {
             self.absorber = i;
         }
+        self.keep_absorber();
         self.build(feff_inp);
-        match &self.status {
-            Some(Ok(s)) => Ok(s.clone()),
-            Some(Err(e)) => Err(e.clone()),
+        match self.built.get(&self.input_key()) {
+            Some(built) => built.clone(),
             None => Err("build did not run".to_owned()),
         }
+    }
+
+    /// The site at `i` taken out: the absorber stays on its site, or is the
+    /// first one when it was the site taken out.
+    fn remove_site(&mut self, i: usize) {
+        self.sites.remove(i);
+        self.absorber = match self.absorber.cmp(&i) {
+            std::cmp::Ordering::Less => self.absorber,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => self.absorber - 1,
+        };
+    }
+
+    /// The absorber kept when it is still a site, else the first site.
+    fn keep_absorber(&mut self) {
+        if self.absorber >= self.sites.len() {
+            self.absorber = 0;
+        }
+    }
+
+    /// Every argument of a `build_feff_inp` call checked, the window left as
+    /// it is.
+    fn check_mcp(&self, a: &crate::mcp::AtomsArgs) -> Result<AtomsCall, String> {
+        let edge = a
+            .edge
+            .as_deref()
+            .map(|e| {
+                Edge::from_str_ci(e)
+                    .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
+            })
+            .transpose()?;
+        let cell = [
+            A.check_opt(&a.a)?.unwrap_or(self.a),
+            B.check_opt(&a.b)?.unwrap_or(self.b),
+            C.check_opt(&a.c)?.unwrap_or(self.c),
+            ALPHA.check_opt(&a.alpha)?.unwrap_or(self.alpha),
+            BETA.check_opt(&a.beta)?.unwrap_or(self.beta),
+            GAMMA.check_opt(&a.gamma)?.unwrap_or(self.gamma),
+        ];
+        let space_group = SPACE_GROUP
+            .check_opt(&a.space_group)?
+            .unwrap_or(self.space_group);
+        let cluster_size = CLUSTER_SIZE
+            .check_opt(&a.cluster_size)?
+            .unwrap_or(self.cluster_size);
+        let nsites = a.sites.as_ref().map_or(self.sites.len(), Vec::len);
+        if nsites == 0 {
+            return Err("Add at least one site.".to_owned());
+        }
+        let absorber = Limit::new("absorber", 0..=nsites - 1).check_opt(&a.absorber)?;
+        let site = |s: &crate::mcp::SiteArg| {
+            if feffit::feffinp::symbol_to_z(s.element.trim()).is_none() {
+                return Err(format!("unknown element symbol `{}`", s.element));
+            }
+            let at = |e| format!("site {}: {e}", s.element);
+            Ok(SiteRow {
+                element: s.element.clone(),
+                x: X.check(&s.x).map_err(at)?,
+                y: Y.check(&s.y).map_err(at)?,
+                z: Z.check(&s.z).map_err(at)?,
+            })
+        };
+        let sites = a.sites.as_ref().map(|v| v.iter().map(site).collect());
+        let sites = sites.transpose()?;
+        Ok(AtomsCall {
+            cell,
+            edge,
+            space_group,
+            cluster_size,
+            sites,
+            absorber,
+        })
     }
 
     /// Generate the feff.inp text plus the one-line build status from the
@@ -496,6 +537,17 @@ impl AtomsTab {
     }
 }
 
+/// A `build_feff_inp` call checked by [`AtomsTab::check_mcp`]: a, b, c, α, β
+/// and γ, then the other fields; one left `None` keeps the tab's.
+struct AtomsCall {
+    cell: [f64; 6],
+    edge: Option<Edge>,
+    space_group: u32,
+    cluster_size: f64,
+    sites: Option<Vec<SiteRow>>,
+    absorber: Option<usize>,
+}
+
 /// Wrap a fractional coordinate into `[0, 1)`.
 fn wrap01(x: f64) -> f64 {
     let v = x - x.floor();
@@ -520,8 +572,9 @@ enum BackendSel {
 }
 
 impl BackendSel {
-    /// Resolve this choice into a concrete [`Runner`]. FEFF8L prefers the
-    /// bundled binaries, falling back to `FEFF8L_DIR`/`PATH`.
+    /// Resolve this choice into a concrete [`Runner`]: FEFF8L from
+    /// [`bundled_feff8l_bindir`] (`FEFF8L_DIR`, then the bundled binaries),
+    /// else from `PATH`.
     fn runner(self) -> Runner {
         match self {
             BackendSel::Feff10 => Runner::Feff10,
@@ -587,9 +640,19 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
 }
 
 /// A finished run's summary (the bits we display).
-struct RunSummary {
+pub struct RunSummary {
     workdir: PathBuf,
     dat_names: Vec<String>,
+}
+
+impl RunSummary {
+    /// Full paths to the `feffNNNN.dat` files the run made.
+    fn path_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.dat_names
+            .iter()
+            .filter(|n| n.starts_with("feff") && n.ends_with(".dat"))
+            .map(|n| self.workdir.join(n))
+    }
 }
 
 /// Signals the app should act after the Feff tab renders (the original Feff
@@ -598,14 +661,16 @@ struct RunSummary {
 pub enum FeffAction {
     /// Open the Plot Sites 3D cluster viewer (original "View Structure").
     ViewStructure,
+    /// Tell what came of a feff.inp loaded or saved.
+    Report(Result<String, String>),
 }
 
 /// The **Feff** tab state: the backend choice and the in-flight/last run.
 pub struct FeffTab {
     backend: BackendSel,
     running: bool,
-    rx: Option<Receiver<Result<RunSummary, String>>>,
-    last: Option<Result<RunSummary, String>>,
+    rx: Option<Receiver<Result<RunSummary, FailedRun>>>,
+    last: Option<Result<Arc<RunSummary>, FailedRun>>,
 }
 
 impl Default for FeffTab {
@@ -621,7 +686,7 @@ impl Default for FeffTab {
 
 impl FeffTab {
     /// Render the Feff tab; edits `feff_inp` in place and can run FEFF. Returns a
-    /// [`FeffAction`] for the buttons the app must service (View Structure).
+    /// [`FeffAction`] for what the app must service.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -643,12 +708,16 @@ impl FeffTab {
         // buttons live in the bottom row below, as in the original form.
         ui.horizontal(|ui| {
             if ui.button("Load…").clicked()
-                && let Some(text) = load_feff_inp(work_dir)
+                && let Some(path) = feff_inp_dialog(work_dir).pick_file()
             {
-                *feff_inp = text;
+                action = Some(FeffAction::Report(load_feff_inp(&path, feff_inp)));
             }
-            if ui.button("Save…").clicked() {
-                save_feff_inp(feff_inp, work_dir);
+            if ui.button("Save…").clicked()
+                && let Some(path) = feff_inp_dialog(work_dir)
+                    .set_file_name("feff.inp")
+                    .save_file()
+            {
+                action = Some(FeffAction::Report(save_feff_inp(&path, feff_inp)));
             }
             ui.separator();
             ui.label("Select Feff Version");
@@ -666,7 +735,7 @@ impl FeffTab {
             "feff_tab",
             self,
             |s, ui| {
-                s.status_line(ui);
+                ui.scope(|ui| s.status_line(ui));
                 // Bottom action row (그림 1-2-5: Select Feff Version / View
                 // Structure / Execute), uniform width, with the run button as the
                 // amber primary action. The original labels it "Execute"; renamed
@@ -744,18 +813,26 @@ impl FeffTab {
         }
     }
 
-    /// Full paths to the `feffNNNN.dat` files produced by the last successful
-    /// run, for the Plot Sites "View Path" overlay. Empty if no run succeeded.
-    pub fn last_path_files(&self) -> Vec<PathBuf> {
-        match &self.last {
-            Some(Ok(s)) => s
-                .dat_names
-                .iter()
-                .filter(|n| n.starts_with("feff") && n.ends_with(".dat"))
-                .map(|n| s.workdir.join(n))
-                .collect(),
-            _ => Vec::new(),
-        }
+    /// The folder of the last run's files, if it succeeded and is not one from
+    /// before the Atoms folder was set to `atoms`.
+    pub fn last_folder(&self, atoms: Option<&Path>) -> Option<&Path> {
+        let run = self.last.as_ref()?.as_ref().ok()?;
+        let inside = atoms.is_none_or(|atoms| run.workdir.starts_with(atoms));
+        inside.then_some(&run.workdir)
+    }
+
+    /// Where path files made by FEFF may be, the likeliest first: the last run's
+    /// folder, then the runs in the Atoms folder, the one made last first.
+    pub fn folders(&self, atoms: Option<&Path>) -> Vec<PathBuf> {
+        let last = self.last_folder(atoms).map(Path::to_path_buf);
+        let made = atoms.map(|dir| crate::outputs::run_folders(dir, RUN_NAME));
+        let made = made.unwrap_or_default().into_iter().rev();
+        last.into_iter().chain(made).collect()
+    }
+
+    /// The last run, if it succeeded, for the Plot Sites "View Path" overlay.
+    pub fn last_run(&self) -> Option<&Arc<RunSummary>> {
+        self.last.as_ref()?.as_ref().ok()
     }
 
     /// MCP `run_feff`: the backend selector, then Run FEFF — refused like the
@@ -766,13 +843,12 @@ impl FeffTab {
         feff_inp: &str,
         work_dir: Option<&Path>,
     ) -> Result<(), String> {
-        if let Some(b) = backend {
-            self.backend = match b.to_ascii_lowercase().as_str() {
-                "feff10" => BackendSel::Feff10,
-                "feff8l" => BackendSel::Feff8l,
-                other => return Err(format!("unknown backend {other:?}; feff10 or feff8l")),
-            };
-        }
+        let backend = match backend.map(str::to_ascii_lowercase).as_deref() {
+            None => self.backend,
+            Some("feff10") => BackendSel::Feff10,
+            Some("feff8l") => BackendSel::Feff8l,
+            Some(other) => return Err(format!("unknown backend {other:?}; feff10 or feff8l")),
+        };
         self.poll();
         if self.running {
             return Err("FEFF is already running.".to_owned());
@@ -780,6 +856,7 @@ impl FeffTab {
         if feff_inp.trim().is_empty() {
             return Err("feff.inp is empty — build_feff_inp or Load one first.".to_owned());
         }
+        self.backend = backend;
         self.start_run(feff_inp, work_dir);
         Ok(())
     }
@@ -808,7 +885,7 @@ impl FeffTab {
         if let Some(rx) = &self.rx
             && let Ok(result) = rx.try_recv()
         {
-            self.last = Some(result);
+            self.last = Some(result.map(Arc::new));
             self.running = false;
             self.rx = None;
         }
@@ -816,64 +893,68 @@ impl FeffTab {
 
     /// Spawn the FEFF run on a worker thread so the UI stays responsive.
     fn start_run(&mut self, feff_inp: &str, work_dir: Option<&Path>) {
-        let workdir = work_dir
+        // Its folder is named until now by what the tab says of that run.
+        if let Some(Err(failed)) = self.last.take() {
+            failed.clear();
+        }
+        let dir = work_dir
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::temp_dir().join("xafsview_feff"));
-        if let Err(e) = std::fs::create_dir_all(&workdir) {
-            self.last = Some(Err(format!("create {}: {e}", workdir.display())));
-            return;
-        }
         let runner = self.backend.runner();
         let text = feff_inp.to_owned();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let out = match runner {
-                Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, &workdir),
+            let run = |workdir: &Path| match runner {
+                Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, workdir),
                 Runner::Feff8lBundled(dir) => {
-                    feffit::feffrun::Feff8l::with_bin_dir(dir).run(&text, &workdir)
+                    feffit::feffrun::Feff8l::with_bin_dir(dir).run(&text, workdir)
                 }
-                Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, &workdir),
+                Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, workdir),
             };
-            let result = out
-                .map(|out| RunSummary {
-                    workdir: out.workdir,
-                    dat_names: out
-                        .dat_files
-                        .iter()
-                        .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-                        .collect(),
-                })
-                .map_err(|e| e.to_string());
+            let ran = crate::outputs::run_into(&dir, RUN_NAME, |workdir| {
+                run(workdir).map_err(|e| e.to_string())
+            });
+            let result = ran.map(|(workdir, out)| RunSummary {
+                workdir,
+                dat_names: out
+                    .dat_files
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                    .collect(),
+            });
             let _ = tx.send(result);
         });
         self.rx = Some(rx);
         self.running = true;
-        self.last = None;
     }
 }
 
-/// Open a `feff.inp` via a native dialog and return its text.
-fn load_feff_inp(work_dir: Option<&Path>) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().add_filter("feff input", &["inp"]);
-    if let Some(d) = work_dir {
-        dlg = dlg.set_directory(d);
+fn feff_inp_dialog(work_dir: Option<&Path>) -> crate::desktop::FileDialog {
+    let dialog = crate::desktop::FileDialog::new().add_filter("feff input", &["inp"]);
+    match work_dir {
+        Some(dir) => dialog.set_directory(dir),
+        None => dialog,
     }
-    let path = dlg.pick_file()?;
+}
+
+/// Put the text of the file at `path` in `feff_inp`, which is kept if the file
+/// does not read.
+fn load_feff_inp(path: &Path, feff_inp: &mut String) -> Result<String, String> {
     // Lenient decode (shared with the data readers): a Korean-typed feff.inp
-    // TITLE is CP949/EUC-KR, which a strict UTF-8 read would silently reject.
-    feffit::textio::read_to_string_lenient(&path).ok()
+    // TITLE is CP949/EUC-KR, which a strict UTF-8 read would refuse.
+    match feffit::textio::read_to_string_lenient(path) {
+        Ok(text) => {
+            *feff_inp = text;
+            Ok(format!("Loaded {}.", path.display()))
+        }
+        Err(e) => Err(format!("Did not load {}: {e}", path.display())),
+    }
 }
 
-/// Save the current `feff.inp` text via a native dialog.
-fn save_feff_inp(text: &str, work_dir: Option<&Path>) {
-    let mut dlg = rfd::FileDialog::new()
-        .add_filter("feff input", &["inp"])
-        .set_file_name("feff.inp");
-    if let Some(d) = work_dir {
-        dlg = dlg.set_directory(d);
-    }
-    if let Some(path) = dlg.save_file() {
-        let _ = std::fs::write(path, text);
+fn save_feff_inp(path: &Path, text: &str) -> Result<String, String> {
+    match crate::outputs::write_named(path, text) {
+        Ok(()) => Ok(format!("Saved {}.", path.display())),
+        Err(e) => Err(format!("Did not save {}: {e}", path.display())),
     }
 }
 
@@ -918,10 +999,11 @@ pub struct PlotSitesWindow {
     all_shells: bool,
     /// Atom marker size.
     point_size: f32,
-    /// Parsed `feffNNNN.dat` path geometries from the last FEFF run (View Path).
-    paths: Vec<FeffDatFile>,
-    /// The path-file list `paths` was parsed from (re-parse on change).
-    paths_source: Vec<PathBuf>,
+    /// The geometry in each `feffNNNN.dat` of the last FEFF run (View Path), or
+    /// why it could not be read.
+    paths: Vec<Result<FeffDatFile, String>>,
+    /// The run `paths` was parsed from (re-parse on change).
+    paths_of: Option<Arc<RunSummary>>,
     /// Overlay the selected scattering path as a red dotted route.
     view_path: bool,
     /// Selected path index into `paths`.
@@ -947,7 +1029,7 @@ impl PlotSitesWindow {
             all_shells: true,
             point_size: 10.0,
             paths: Vec::new(),
-            paths_source: Vec::new(),
+            paths_of: None,
             view_path: false,
             path_idx: 0,
             dirty: false,
@@ -962,12 +1044,12 @@ impl PlotSitesWindow {
         ctx: &egui::Context,
         render_state: &RenderState,
         feff_inp: &str,
-        path_files: &[PathBuf],
+        run: Option<&Arc<RunSummary>>,
     ) {
         if !self.open {
             return;
         }
-        self.sync_sources(feff_inp, path_files);
+        self.sync_sources(feff_inp, run);
 
         let mut open = self.open;
         // Own panel layout: the 3D scene fills the window, so the controls go
@@ -999,16 +1081,16 @@ impl PlotSitesWindow {
     }
 
     /// Re-parse the cluster / the path files when the shared `feff.inp` or the
-    /// last FEFF run's file list changed, marking the scene for a rebuild.
-    fn sync_sources(&mut self, feff_inp: &str, path_files: &[PathBuf]) {
+    /// last FEFF run changed, marking the scene for a rebuild.
+    fn sync_sources(&mut self, feff_inp: &str, run: Option<&Arc<RunSummary>>) {
         if self.source != feff_inp {
             self.parse_cluster(feff_inp);
             self.source = feff_inp.to_owned();
             self.dirty = true;
         }
-        if self.paths_source.as_slice() != path_files {
-            self.parse_paths(path_files);
-            self.paths_source = path_files.to_vec();
+        if self.paths_of.as_ref().map(Arc::as_ptr) != run.map(Arc::as_ptr) {
+            self.parse_paths(run);
+            self.paths_of = run.cloned();
             self.dirty = true;
         }
     }
@@ -1020,16 +1102,52 @@ impl PlotSitesWindow {
     pub fn apply_mcp(
         &mut self,
         feff_inp: &str,
-        path_files: &[PathBuf],
+        run: Option<&Arc<RunSummary>>,
         a: &crate::mcp::PlotSitesArgs,
     ) -> Result<String, String> {
+        self.sync_sources(feff_inp, run);
+        let PlotSitesCall {
+            face,
+            point_size,
+            shell_count,
+            path_idx,
+        } = self.check_mcp(a)?;
         self.open = true;
-        self.sync_sources(feff_inp, path_files);
         if a.reset_view == Some(true) {
             self.scene.reset_camera();
         }
-        if let Some(v) = &a.viewpoint {
-            let face = match v.to_ascii_lowercase().as_str() {
+        if let Some(face) = face {
+            self.scene.set_viewpoint(face);
+        }
+        if let Some(p) = point_size {
+            self.point_size = p;
+            self.dirty = true;
+        }
+        if let Some(all) = a.all_shells {
+            self.all_shells = all;
+            self.dirty = true;
+        }
+        if let Some(n) = shell_count {
+            self.shell_count = n;
+            self.dirty = true;
+        }
+        if let Some(on) = a.view_path {
+            self.view_path = on;
+            self.dirty = true;
+        }
+        if let Some(i) = path_idx {
+            self.path_idx = i;
+            self.dirty = true;
+        }
+        Ok(self.state_text())
+    }
+
+    /// Every argument of a `plot_sites` call checked against the sources
+    /// synced, the window left as it is.
+    fn check_mcp(&self, a: &crate::mcp::PlotSitesArgs) -> Result<PlotSitesCall, String> {
+        let face = match a.viewpoint.as_deref() {
+            None => None,
+            Some(v) => Some(match v.to_ascii_lowercase().as_str() {
                 "side" => rsplot::CameraFace::Side,
                 "front" => rsplot::CameraFace::Front,
                 "back" => rsplot::CameraFace::Back,
@@ -1042,49 +1160,23 @@ impl PlotSitesWindow {
                         "unknown viewpoint {other:?}; one of side, front, back, top, bottom, right, left"
                     ));
                 }
-            };
-            self.scene.set_viewpoint(face);
+            }),
+        };
+        let nsh = self.shells.len();
+        if a.shell_count.is_some() && nsh == 0 {
+            return Err("no shells: the feff.inp has no cluster".to_owned());
         }
-        if let Some(p) = a.point_size {
-            if !(2.0..=30.0).contains(&p) {
-                return Err(format!("point_size {p} outside 2..=30"));
-            }
-            self.point_size = p;
-            self.dirty = true;
+        let npaths = self.paths.len();
+        if (a.view_path.is_some() || a.path_idx.is_some()) && npaths == 0 {
+            return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
         }
-        if let Some(all) = a.all_shells {
-            self.all_shells = all;
-            self.dirty = true;
-        }
-        if let Some(n) = a.shell_count {
-            let nsh = self.shells.len();
-            if nsh == 0 {
-                return Err("no shells: the feff.inp has no cluster".to_owned());
-            }
-            if !(1..=nsh).contains(&n) {
-                return Err(format!("shell_count {n} outside 1..={nsh}"));
-            }
-            self.shell_count = n;
-            self.dirty = true;
-        }
-        if a.view_path.is_some() || a.path_idx.is_some() {
-            if self.paths.is_empty() {
-                return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
-            }
-            if let Some(on) = a.view_path {
-                self.view_path = on;
-                self.dirty = true;
-            }
-            if let Some(i) = a.path_idx {
-                let last = self.paths.len() - 1;
-                if i > last {
-                    return Err(format!("path_idx {i} outside 0..={last}"));
-                }
-                self.path_idx = i;
-                self.dirty = true;
-            }
-        }
-        Ok(self.state_text())
+        Ok(PlotSitesCall {
+            face,
+            point_size: POINT_SIZE.check_opt(&a.point_size)?,
+            shell_count: Limit::new("shell_count", 1..=nsh).check_opt(&a.shell_count)?,
+            path_idx: Limit::new("path_idx", 0..=npaths.saturating_sub(1))
+                .check_opt(&a.path_idx)?,
+        })
     }
 
     /// The window as text: the cluster (or its parse error), the potential
@@ -1118,7 +1210,10 @@ impl PlotSitesWindow {
                 self.view_path,
                 self.path_idx
             ));
-            if let Some(p) = self.paths.get(self.path_idx) {
+            for line in self.unread_paths() {
+                s.push_str(&format!("\n  {line}"));
+            }
+            if let Some(p) = self.picked_path() {
                 s.push_str(&format!(
                     "\n  reff = {:.3} Å, nleg = {}, degen = {}, {}",
                     p.reff,
@@ -1135,6 +1230,20 @@ impl PlotSitesWindow {
             }
         }
         s
+    }
+
+    /// The path View Path draws, `None` when its file could not be read.
+    fn picked_path(&self) -> Option<&FeffDatFile> {
+        self.paths.get(self.path_idx)?.as_ref().ok()
+    }
+
+    /// A line for each path of the FEFF run that could not be read.
+    fn unread_paths(&self) -> impl Iterator<Item = String> {
+        let failed = self.paths.iter().enumerate();
+        failed.filter_map(|(i, p)| {
+            let why = p.as_ref().err()?;
+            Some(format!("path # {i} could not be read: {why}"))
+        })
     }
 
     /// The window's control rows: view reset / viewpoint, marker size, shell
@@ -1157,11 +1266,7 @@ impl PlotSitesWindow {
         ui.horizontal(|ui| {
             let name = ui.label("Point size");
             if ui
-                .add(
-                    egui::DragValue::new(&mut self.point_size)
-                        .range(2.0..=30.0)
-                        .speed(0.2),
-                )
+                .add(crate::widgets::bounded(&mut self.point_size, POINT_SIZE.range).speed(0.2))
                 .labelled_by(name.id)
                 .changed()
             {
@@ -1175,7 +1280,7 @@ impl PlotSitesWindow {
                 let name = ui.label("Shell #");
                 let nsh = self.shells.len();
                 if ui
-                    .add(egui::DragValue::new(&mut self.shell_count).range(1..=nsh))
+                    .add(crate::widgets::number(&mut self.shell_count).range(1..=nsh))
                     .labelled_by(name.id)
                     .changed()
                 {
@@ -1199,13 +1304,13 @@ impl PlotSitesWindow {
                     let name = ui.label("Path #");
                     let last = self.paths.len() - 1;
                     if ui
-                        .add(egui::DragValue::new(&mut self.path_idx).range(0..=last))
+                        .add(crate::widgets::number(&mut self.path_idx).range(0..=last))
                         .labelled_by(name.id)
                         .changed()
                     {
                         self.dirty = true;
                     }
-                    if let Some(p) = self.paths.get(self.path_idx) {
+                    if let Some(p) = self.picked_path() {
                         ui.weak(format!(
                             "reff={:.3} Å · nleg={} · degen={} · {}",
                             p.reff,
@@ -1216,6 +1321,9 @@ impl PlotSitesWindow {
                     }
                 }
             });
+            for line in self.unread_paths() {
+                ui.colored_label(ORANGE, line);
+            }
         }
     }
 
@@ -1229,7 +1337,7 @@ impl PlotSitesWindow {
             }
         });
         if self.view_path
-            && let Some(p) = self.paths.get(self.path_idx)
+            && let Some(p) = self.picked_path()
         {
             egui::CollapsingHeader::new("Scattering path geometry (paths.dat)")
                 .default_open(false)
@@ -1273,31 +1381,21 @@ impl PlotSitesWindow {
                 return;
             }
         };
-        if parsed.atoms.is_empty() {
-            self.error = Some("no ATOMS in feff.inp".to_owned());
-            return;
-        }
-
         // Absorber (ipot 0) anchors the shell radii; default to the origin.
         if let Some(a) = parsed.atoms.iter().find(|a| a.ipot == 0) {
             self.absorber = [a.xyz[0] as f32, a.xyz[1] as f32, a.xyz[2] as f32];
         }
-        self.max_ipot = parsed.atoms.iter().map(|a| a.ipot).max().unwrap_or(0);
 
-        // Legend: count per (ipot, tag), in ipot order.
-        for ipot in 0..=self.max_ipot {
-            let count = parsed.atoms.iter().filter(|a| a.ipot == ipot).count();
-            if count == 0 {
-                continue;
-            }
-            let tag = parsed
-                .atoms
-                .iter()
-                .find(|a| a.ipot == ipot)
-                .map(|a| a.tag.clone())
-                .unwrap_or_default();
-            self.legend.push((ipot, tag, count));
+        // Legend: each ipot's first tag and its count, in ipot order.
+        let mut kinds: BTreeMap<usize, (&str, usize)> = BTreeMap::new();
+        for a in &parsed.atoms {
+            kinds.entry(a.ipot).or_insert((&a.tag, 0)).1 += 1;
         }
+        self.max_ipot = kinds.last_key_value().map_or(0, |(&ipot, _)| ipot);
+        self.legend = kinds
+            .into_iter()
+            .map(|(ipot, (tag, count))| (ipot, tag.to_owned(), count))
+            .collect();
 
         // Cache atoms with their distance from the absorber, then derive the
         // sorted unique shell radii (merging near-equal radii; ≤ 10 shells, as
@@ -1324,15 +1422,13 @@ impl PlotSitesWindow {
         self.shell_count = self.shells.len().max(1);
     }
 
-    /// Parse the last run's `feffNNNN.dat` files into path geometries; skips any
-    /// that fail to read. Keeps `path_idx` in range.
-    fn parse_paths(&mut self, path_files: &[PathBuf]) {
-        self.paths.clear();
-        for pf in path_files {
-            if let Ok(f) = FeffDatFile::from_path(pf) {
-                self.paths.push(f);
-            }
-        }
+    /// Parse the last run's `feffNNNN.dat` files into path geometries. Keeps
+    /// `path_idx` in range.
+    fn parse_paths(&mut self, run: Option<&Arc<RunSummary>>) {
+        let files = run.into_iter().flat_map(|run| run.path_files());
+        self.paths = files
+            .map(|p| FeffDatFile::from_path(p).map_err(|e| e.to_string()))
+            .collect();
         if self.path_idx >= self.paths.len() {
             self.path_idx = 0;
         }
@@ -1412,7 +1508,7 @@ impl PlotSitesWindow {
         // View Path: trace the selected path as a red dotted route (interpolated
         // points along each leg), a closed loop absorber → scatterers → absorber.
         if self.view_path
-            && let Some(p) = self.paths.get(self.path_idx)
+            && let Some(p) = self.picked_path()
         {
             let c = self.absorber;
             let mut route: Vec<[f32; 3]> = Vec::with_capacity(p.geom.len() + 2);
@@ -1465,6 +1561,15 @@ impl PlotSitesWindow {
     }
 }
 
+/// A `plot_sites` call's viewpoint and numbers, checked by
+/// [`PlotSitesWindow::check_mcp`].
+struct PlotSitesCall {
+    face: Option<rsplot::CameraFace>,
+    point_size: Option<f32>,
+    shell_count: Option<usize>,
+    path_idx: Option<usize>,
+}
+
 /// Grow `lo`/`hi` to include point `p`.
 fn expand_bounds(p: [f32; 3], lo: &mut [f32; 3], hi: &mut [f32; 3]) {
     for d in 0..3 {
@@ -1502,6 +1607,101 @@ fn path_label(p: &FeffDatFile) -> String {
 mod tests {
     use super::*;
     use feffit::feffdat::GeomAtom;
+
+    /// Sites given without an absorber keep the tab's when it is still a
+    /// site, else take the first, as removing a site in the tab does.
+    #[test]
+    fn new_sites_keep_an_absorber_that_is_still_a_site() {
+        let site = |e: &str, x: f64| serde_json::json!({"element": e, "x": x, "y": 0.0, "z": 0.0});
+        let args =
+            |v: serde_json::Value| -> crate::mcp::AtomsArgs { serde_json::from_value(v).unwrap() };
+        let mut tab = AtomsTab::default();
+        let mut inp = String::new();
+        let three = serde_json::json!([site("Cu", 0.0), site("O", 0.5), site("Fe", 0.25)]);
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": three, "absorber": 2})),
+            &mut inp,
+        )
+        .unwrap();
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": [site("Cu", 0.0), site("O", 0.5)]})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!(tab.absorber, 0);
+        tab.apply_mcp(&args(serde_json::json!({"absorber": 1})), &mut inp)
+            .unwrap();
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": [site("Cu", 0.0), site("Fe", 0.5)]})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!(tab.absorber, 1);
+    }
+
+    /// A lattice the cell fields could not hold is refused, the cell kept;
+    /// one they hold but too small for the cluster fails to build.
+    #[test]
+    fn a_lattice_off_the_fields_is_refused() {
+        let args =
+            |v: serde_json::Value| -> crate::mcp::AtomsArgs { serde_json::from_value(v).unwrap() };
+        let mut tab = AtomsTab::default();
+        let mut inp = String::new();
+        let a = tab.a;
+        for v in [
+            serde_json::json!({"a": 0.01}),
+            serde_json::json!({"c": 0.0}),
+            serde_json::json!({"gamma": 0.0}),
+            serde_json::json!({"beta": 180.0}),
+        ] {
+            let e = tab.apply_mcp(&args(v.clone()), &mut inp).unwrap_err();
+            assert!(e.contains("outside"), "{v}: {e}");
+        }
+        assert_eq!(tab.a, a);
+        let e = tab
+            .apply_mcp(
+                &args(serde_json::json!({"a": 0.1, "b": 0.1, "c": 0.1})),
+                &mut inp,
+            )
+            .unwrap_err();
+        assert!(e.contains("cell is too small"), "{e}");
+        tab.apply_mcp(
+            &args(serde_json::json!({"a": 3.5, "b": 3.5, "c": 3.5, "gamma": 120.0})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!((tab.a, tab.gamma), (3.5, 120.0));
+    }
+
+    /// A run refused before it starts keeps the backend the tab had.
+    #[test]
+    fn a_refused_run_keeps_the_backend() {
+        let mut tab = FeffTab::default();
+        let e = tab.mcp_start(Some("feff8l"), "  ", None).unwrap_err();
+        assert!(e.starts_with("feff.inp is empty"), "{e}");
+        assert!(tab.backend == BackendSel::Feff10);
+    }
+
+    #[test]
+    fn a_feff_inp_that_is_not_read_or_saved_is_told() {
+        let dir = std::env::temp_dir().join(format!("xafsview_feffinp_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("feff.inp");
+        assert_eq!(
+            save_feff_inp(&path, "TITLE Cu\n"),
+            Ok(format!("Saved {}.", path.display()))
+        );
+        let mut text = String::new();
+        load_feff_inp(&path, &mut text).unwrap();
+        let absent = dir.join("absent/feff.inp");
+        let e = save_feff_inp(&absent, "TITLE Ag\n").unwrap_err();
+        let not = |what: &str| format!("Did not {what} {}: ", absent.display());
+        assert!(e.starts_with(&not("save")), "{e}");
+        let e = load_feff_inp(&absent, &mut text).unwrap_err();
+        assert!(e.starts_with(&not("load")), "{e}");
+        assert_eq!(text, "TITLE Cu\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn coordination_shells_merge_near_equal_and_cap() {

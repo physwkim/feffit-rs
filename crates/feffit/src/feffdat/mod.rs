@@ -22,6 +22,6 @@ pub use gamma::gamma;
 pub use gnxas::gnxas;
 pub use interp::{CubicSpline, Interp, interp_linear};
 pub use mass::atomic_mass;
-pub use parser::{FeffDatFile, GeomAtom, Potential};
+pub use parser::{FeffDatError, FeffDatFile, GeomAtom, Potential};
 pub use path::{FeffPath, KGrid, PathParams, ff2chi, path2chi};
 pub use sigma2::{EINS_FACTOR, sigma2_debye, sigma2_eins};

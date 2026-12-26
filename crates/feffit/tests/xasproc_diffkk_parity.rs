@@ -102,3 +102,25 @@ fn diffkk_matches_larch() {
     let wfp = check_arr("fp", &dkk.fp, &r.arrays["fp"], 1e-10);
     eprintln!("diffkk worst abs delta: fpp={wfpp:.2e} fp={wfp:.2e}");
 }
+
+/// A resonance added to the tabulated `f2` adds its own real part to `f1`,
+/// which for a damped oscillator is known: below 0 before it, above 0 after.
+#[test]
+fn a_resonance_adds_its_own_real_part() {
+    let (energy, _) = load_xmu();
+    let r = load_ref(energy.len());
+    let (at, width, height) = (8990.0, 10.0, 3.0);
+    let resonance = |e: f64| {
+        let (off, damp) = (e * e - at * at, width * e);
+        let by = height * width * at / (off * off + damp * damp);
+        (by * off, by * damp)
+    };
+    let mu: Vec<f64> = (energy.iter().zip(&r.f2))
+        .map(|(&e, f2)| f2 + resonance(e).1)
+        .collect();
+    let dkk = diffkk(&energy, &mu, &r.f1, &r.f2, &MbackParams::default()).expect("diffkk");
+    for (i, &e) in energy.iter().enumerate() {
+        let (got, want) = (dkk.fp[i] - r.f1[i], resonance(e).0);
+        assert!((got - want).abs() < 0.05, "at {e} eV: {got}, not {want}");
+    }
+}

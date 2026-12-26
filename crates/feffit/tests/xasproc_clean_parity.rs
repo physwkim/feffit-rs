@@ -56,7 +56,7 @@ fn deglitch_masks_drop_larch_resolved_indices() {
     // Point removal drops exactly index_nearest(probe).
     for (k, &p) in probes.iter().enumerate() {
         let i1 = nearest[k] as usize;
-        let mask = feffit::xasproc::deglitch_point_mask(grid, p);
+        let mask = feffit::xasproc::deglitch_point_mask(grid, p).unwrap();
         for (i, &keep) in mask.iter().enumerate() {
             assert_eq!(keep, i != i1, "point@{p}: index {i}");
         }
@@ -69,8 +69,8 @@ fn deglitch_masks_drop_larch_resolved_indices() {
         .position(|&p| p == 7100.0)
         .expect("7100 probe");
     let i1 = nearest[k] as usize;
-    let above = feffit::xasproc::deglitch_range_mask(grid, RangeSide::Above, 7100.0, 0.0);
-    let below = feffit::xasproc::deglitch_range_mask(grid, RangeSide::Below, 7100.0, 0.0);
+    let above = feffit::xasproc::deglitch_range_mask(grid, RangeSide::Above, 7100.0, 0.0).unwrap();
+    let below = feffit::xasproc::deglitch_range_mask(grid, RangeSide::Below, 7100.0, 0.0).unwrap();
     for i in 0..n {
         assert_eq!(above[i], i < i1, "above@7100 index {i}");
         assert_eq!(below[i], i >= i1, "below@7100 index {i}");
@@ -83,7 +83,8 @@ fn deglitch_masks_drop_larch_resolved_indices() {
     );
     let (ia, ib) = (nearest[ka] as usize, nearest[kb] as usize);
     let (lo, hi) = (ia.min(ib), ia.max(ib));
-    let between = feffit::xasproc::deglitch_range_mask(grid, RangeSide::Between, 7100.0, 7123.75);
+    let between =
+        feffit::xasproc::deglitch_range_mask(grid, RangeSide::Between, 7100.0, 7123.75).unwrap();
     for (i, &keep) in between.iter().enumerate() {
         assert_eq!(keep, !(lo..hi).contains(&i), "between index {i}");
     }

@@ -1,0 +1,323 @@
+//! The **Set E0** window: Athena's ways of setting E0 ([`set_e0`]), for the
+//! current, the checked or every group with μ(E), each computed again with
+//! its new E0.
+
+use eframe::egui;
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::AlignWith;
+use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
+use xraydb::XrayDb;
+
+use crate::edge;
+use crate::failures::{Failures, reason};
+use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu, show_e0_notes, tails};
+use crate::limit::Limit;
+use crate::session::Groups;
+
+pub(crate) const FRACTION: Limit<f64> = Limit::new("fraction", 0.01..=1.0);
+
+/// Athena's E0 menu, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Default,
+    Tabulated,
+    Fraction,
+    ZeroCrossing,
+    WhiteLine,
+}
+
+impl Method {
+    pub const ALL: [Method; 5] = [
+        Method::Default,
+        Method::Tabulated,
+        Method::Fraction,
+        Method::ZeroCrossing,
+        Method::WhiteLine,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Method::Default => "Larch's default",
+            Method::Tabulated => "the tabulated value",
+            Method::Fraction => "a fraction of the edge step",
+            Method::ZeroCrossing => "the zero crossing of the second derivative",
+            Method::WhiteLine => "the peak of the white line",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Method::Default => "default",
+            Method::Tabulated => "tabulated",
+            Method::Fraction => "fraction",
+            Method::ZeroCrossing => "zero_crossing",
+            Method::WhiteLine => "white_line",
+        }
+    }
+
+    fn hover(self) -> &'static str {
+        match self {
+            Method::Default => "larch's find_e0: the largest derivative, smoothed",
+            Method::Tabulated => edge::RULE,
+            Method::Fraction => {
+                "Where μ(E) less the pre-edge line reaches this fraction of the \
+                 edge step, normalized again until E0 moves less than 1 meV"
+            }
+            Method::ZeroCrossing => "Where d²μ/dE² changes sign nearest the group's E0",
+            Method::WhiteLine => "The maximum of the flattened μ(E) above E0",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Settings {
+    scope: Scope,
+    method: Method,
+    /// Athena's `bkg_e0_fraction`.
+    fraction: f64,
+}
+
+pub struct SetE0Window {
+    pub open: bool,
+    db: XrayDb,
+    settings: Settings,
+    said: Said<Settings, Report>,
+}
+
+impl Default for SetE0Window {
+    fn default() -> Self {
+        Self {
+            open: false,
+            db: XrayDb::new(),
+            settings: Settings {
+                scope: Scope::Current,
+                method: Method::Default,
+                fraction: 0.5,
+            },
+            said: Said::default(),
+        }
+    }
+}
+
+impl SetE0Window {
+    fn method_of(&self, g: &XasGroup) -> Result<E0Method, String> {
+        Ok(match self.settings.method {
+            Method::Default => E0Method::Default,
+            Method::Tabulated => E0Method::Tabulated(edge::of_group(&self.db, g)?.energy),
+            Method::Fraction => E0Method::Fraction(self.settings.fraction),
+            Method::ZeroCrossing => E0Method::ZeroCrossing,
+            Method::WhiteLine => E0Method::WhiteLine,
+        })
+    }
+
+    /// Set the E0 of `targets` by the chosen method, each computed again with
+    /// its settings (else `fallback`'s); a group whose E0 cannot be set keeps
+    /// its own. Returns the changes and what happened.
+    pub fn set(
+        &mut self,
+        groups: &Groups,
+        targets: &[usize],
+        fallback: &ReduceParams,
+    ) -> (Vec<GroupChange>, String) {
+        let mut out = Vec::new();
+        let mut done = Vec::new();
+        let mut notes = Vec::new();
+        let mut failures = Failures::default();
+        for &i in targets {
+            let mut g = groups[i].clone();
+            let set = self
+                .method_of(&g)
+                .and_then(|m| set_e0(&mut g, m, fallback).map_err(|e| reason(&g.label, &e)));
+            match set {
+                Ok(by) => {
+                    done.push(format!("{} {:.2} eV", g.label, by.e0));
+                    notes.extend(by.note().map(|note| format!("{}: {note}", g.label)));
+                    out.push(GroupChange::Replace(i, g));
+                }
+                Err(e) => failures.add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
+            }
+        }
+        let mut msg = format!(
+            "E0 of {} group(s) set to {}",
+            done.len(),
+            self.settings.method.label()
+        );
+        if !done.is_empty() {
+            msg.push_str(&format!(": {}", done.join(", ")));
+        }
+        msg.push_str(&tails(notes));
+        let report = Report {
+            done: Some(msg),
+            undone: "not set",
+            failures,
+        };
+        let msg = report.text(groups);
+        self.said = Said::new(self.settings, report);
+        (out, msg)
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        groups: &Groups,
+        current: Option<usize>,
+        checked: &[usize],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        if !self.open {
+            return Vec::new();
+        }
+        let mut open = self.open;
+        let picked = self
+            .settings
+            .scope
+            .targets(groups, current, checked, has_mu);
+        let mut clicked = false;
+        let said = self.said.get(&self.settings);
+        crate::window::detached_with_action(
+            ctx,
+            "set_e0",
+            "Set E0",
+            &mut open,
+            [440.0, 560.0],
+            |ui| {
+                ui.label("Set E0 of:");
+                for s in Scope::ALL {
+                    ui.radio_value(&mut self.settings.scope, s, s.label());
+                }
+                ui.separator();
+                ui.label("to:");
+                for m in Method::ALL {
+                    ui.radio_value(&mut self.settings.method, m, m.label())
+                        .on_hover_text(m.hover());
+                }
+                ui.horizontal(|ui| {
+                    let l = ui.label("fraction");
+                    ui.add_enabled(
+                        self.settings.method == Method::Fraction,
+                        crate::widgets::bounded(&mut self.settings.fraction, FRACTION.range)
+                            .speed(0.01),
+                    )
+                    .labelled_by(l.id);
+                });
+                ui.separator();
+                show_e0_notes(ui, "listed", groups, picked.iter().copied(), AlignWith::Mu);
+                for &i in &picked {
+                    let g = &groups[i];
+                    let now = g.e0.map_or("—".to_owned(), |e0| format!("{e0:.2} eV"));
+                    let mut row = format!("{} — E0 {now}", g.label);
+                    if self.settings.method == Method::Tabulated {
+                        match edge::of_group(&self.db, g) {
+                            Ok(edge) => {
+                                row.push_str(&format!(" → {edge} {:.2} eV", edge.energy));
+                                if let Err(e) = check_e0(g, edge.energy) {
+                                    row.push_str(&format!(" ({})", reason(&g.label, &e)));
+                                }
+                            }
+                            Err(e) => row.push_str(&format!(" ({e})")),
+                        }
+                    }
+                    ui.label(row);
+                }
+                if picked.is_empty() {
+                    ui.weak("No group with μ(E) here.");
+                }
+            },
+            |ui| {
+                clicked |= ui
+                    .add_enabled(!picked.is_empty(), egui::Button::new("Set"))
+                    .on_hover_text("Each group is computed again with its new E0")
+                    .clicked();
+                if let Some(report) = said {
+                    report.show(ui, groups);
+                }
+            },
+        );
+        self.open = open;
+        if clicked && !picked.is_empty() {
+            return self.set(groups, &picked, fallback).0;
+        }
+        Vec::new()
+    }
+
+    /// The Autobk tab's E0 menu: set the current group's E0 by `method`.
+    pub fn set_current(
+        &mut self,
+        groups: &Groups,
+        current: Option<usize>,
+        method: Method,
+        fallback: &ReduceParams,
+    ) -> (Vec<GroupChange>, String) {
+        self.settings.method = method;
+        let picked = Scope::Current.targets(groups, current, &[], has_mu);
+        self.set(groups, &picked, fallback)
+    }
+
+    /// MCP `set_e0`: set the E0 of the groups named, else those of `scope`,
+    /// by `method`.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &Groups,
+        current: Option<usize>,
+        checked: &[usize],
+        fallback: &ReduceParams,
+        a: &crate::mcp::SetE0Args,
+    ) -> Result<(String, Vec<GroupChange>), String> {
+        let (method, fraction, scope, picked) = self.check_mcp(groups, current, checked, a)?;
+        self.open = true;
+        self.settings = Settings {
+            scope,
+            method,
+            fraction,
+        };
+        let (changes, mut msg) = self.set(groups, &picked, fallback);
+        if a.groups.is_none() {
+            msg += &scope.without_mu(groups, current, checked);
+        }
+        if changes.is_empty() {
+            return Err(msg);
+        }
+        Ok((msg, changes))
+    }
+
+    /// Every argument of a `set_e0` call checked, the window left as it is:
+    /// the method, its fraction, the scope and the groups.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        current: Option<usize>,
+        checked: &[usize],
+        a: &crate::mcp::SetE0Args,
+    ) -> Result<(Method, f64, Scope, Vec<usize>), String> {
+        let method = Method::ALL
+            .into_iter()
+            .find(|m| m.name() == a.method)
+            .ok_or_else(|| {
+                format!(
+                    "unknown method {:?}; default, tabulated, fraction, zero_crossing or white_line",
+                    a.method
+                )
+            })?;
+        let fraction = FRACTION
+            .check_opt(&a.fraction)?
+            .unwrap_or(self.settings.fraction);
+        if a.groups.is_some() && a.scope.is_some() {
+            return Err("give groups or scope, not both".to_owned());
+        }
+        let (scope, picked) = match &a.groups {
+            Some(labels) => (
+                self.settings.scope,
+                crate::group_tools::pick_each(groups, labels, has_mu, "μ(E)")?,
+            ),
+            None => {
+                let scope = Scope::named(a.scope.as_deref())?;
+                (scope, scope.targets(groups, current, checked, has_mu))
+            }
+        };
+        if picked.is_empty() {
+            return Err("no group with μ(E) to set the E0 of".to_owned());
+        }
+        Ok((method, fraction, scope, picked))
+    }
+}

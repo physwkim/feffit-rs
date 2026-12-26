@@ -12,10 +12,10 @@
 //! `solve_banded`; for these well-conditioned interpolation systems the two
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
+use crate::linear::{Outside, interp};
+use crate::number::{self, end, require};
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{etok, index_of, ktoe, remove_dups, remove_nans2};
-
-const TINY_ENERGY: f64 = 0.00050;
+use crate::xasproc::mathutils::{MAX_GRID, etok, ktoe, nudge_repeats, remove_nans2};
 
 /// Per-bin reduction used by [`rebin_xafs`] when a segment has ≥ 3 points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,24 +84,21 @@ pub struct Rebinned {
 }
 
 /// `larch.xafs.rebin_xafs.sort_xafs`: sort `(energy, mu)` by increasing energy,
-/// optionally de-duplicating repeats and removing non-finite points.
+/// optionally de-duplicating repeats and removing non-finite points. Of arrays
+/// of unequal length the points both have are used.
 pub fn sort_xafs(
     energy: &[f64],
     mu: &[f64],
     fix_repeats: bool,
     remove_nans: bool,
 ) -> (Vec<f64>, Vec<f64>) {
-    let mut order: Vec<usize> = (0..energy.len()).collect();
-    order.sort_by(|&i, &j| {
-        energy[i]
-            .partial_cmp(&energy[j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut order: Vec<usize> = (0..energy.len().min(mu.len())).collect();
+    order.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
     let mut new_e: Vec<f64> = order.iter().map(|&i| energy[i]).collect();
     let mut new_mu: Vec<f64> = order.iter().map(|&i| mu[i]).collect();
 
     if fix_repeats {
-        new_e = remove_dups(&new_e, TINY_ENERGY);
+        new_e = nudge_repeats(&new_e);
     }
     if remove_nans
         && (new_e.iter().any(|v| !v.is_finite()) || new_mu.iter().any(|v| !v.is_finite()))
@@ -111,30 +108,6 @@ pub fn sort_xafs(
         new_mu = m;
     }
     (new_e, new_mu)
-}
-
-/// scipy `interp1d(kind='linear', bounds_error=False, fill_value=nan)` at a
-/// single point: linear interpolation inside `[x[0], x[-1]]`, `NaN` outside.
-/// `x` is assumed strictly increasing.
-fn interp1d_point(x: &[f64], y: &[f64], xv: f64) -> f64 {
-    let n = x.len();
-    if n < 2 {
-        return if n == 1 && xv == x[0] { y[0] } else { f64::NAN };
-    }
-    if xv < x[0] || xv > x[n - 1] {
-        return f64::NAN;
-    }
-    // searchsorted-left: first index with x[idx] >= xv, clipped to [1, n-1]
-    let mut idx = x.partition_point(|&v| v < xv);
-    if idx == 0 {
-        idx = 1;
-    }
-    if idx > n - 1 {
-        idx = n - 1;
-    }
-    let lo = idx - 1;
-    let slope = (y[idx] - y[lo]) / (x[idx] - x[lo]);
-    slope * (xv - x[lo]) + y[lo]
 }
 
 fn mean(s: &[f64]) -> f64 {
@@ -232,7 +205,9 @@ fn std_pop(s: &[f64]) -> f64 {
 
 /// `larch.xafs.rebin_xafs.rebin_xafs`: rebin `mu(E)` onto a standard 3-region
 /// (pre-edge / XANES / EXAFS) grid relative to `e0`. Fails, as larch does, on an
-/// empty spectrum; a single point rebins to an empty grid, as in larch.
+/// empty spectrum, and in [`RebinMethod::Spline`] on energies that do not
+/// increase within a bin; a single point rebins to an empty grid, as in larch. A
+/// `mu` that is no number leaves its own bin one.
 pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinned, ReduceError> {
     if energy.len() != mu.len() {
         return Err(ReduceError::LengthMismatch {
@@ -248,10 +223,23 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             got: 0,
         });
     }
+    number::whole("energy", energy)?;
     let e0 = p.e0;
+    number::size("e0", e0)?;
+    let ends = [
+        ("pre1", p.pre1),
+        ("pre2", Some(p.pre2)),
+        ("exafs1", Some(p.exafs1)),
+        ("exafs2", p.exafs2),
+    ];
+    for (name, v) in ends {
+        v.map_or(Ok(()), |v| end(name, v))?;
+    }
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min) - e0;
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - e0;
+    let before_end = p.pre1.is_none_or(|pre1| pre1 < emax || n == 1);
+    require(before_end, "pre1", "an energy before the end of the data")?;
 
     let pre_step = p.pre_step;
     let exafs_kstep = p.exafs_kstep;
@@ -265,6 +253,9 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     let xanes_step = p
         .xanes_step
         .unwrap_or_else(|| 0.05 * (1.0_f64).max((e0 / 1250.0).trunc()));
+    number::step("pre_step", pre_step)?;
+    number::step("xanes_step", xanes_step)?;
+    number::step("exafs_kstep", exafs_kstep)?;
 
     // clip into data range
     pre1 = pre1.max(emin);
@@ -286,11 +277,11 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     // build the new (absolute) energy grid from the 3 segments
     let mut en: Vec<f64> = Vec::new();
     let segments = [
-        (pre1, pre2, pre_step, false),
-        (pre2, exafs1, xanes_step, false),
-        (exafs1, exafs2, exafs_kstep, true),
+        ("pre_step", pre1, pre2, pre_step, false),
+        ("xanes_step", pre2, exafs1, xanes_step, false),
+        ("exafs_kstep", exafs1, exafs2, exafs_kstep, true),
     ];
-    for &(mut start, mut stop, step, isk) in &segments {
+    for (name, mut start, mut stop, step, isk) in segments {
         if start == stop {
             continue;
         }
@@ -298,10 +289,15 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             start = etok(start);
             stop = etok(stop);
         }
-        let npts = 1 + (0.1 + (stop - start).abs() / step) as usize;
+        let npts = 1usize.saturating_add((0.1 + (stop - start).abs() / step) as usize);
         if npts < 2 {
             continue;
         }
+        require(
+            npts <= MAX_GRID,
+            name,
+            "a step that lays at most 2097152 points",
+        )?;
         let lin_step = (stop - start) / (npts as f64 - 1.0);
         // np.linspace(start, stop, npts)[:-1] -> i = 0..npts-1
         for i in 0..npts - 1 {
@@ -314,7 +310,12 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     }
 
     // segment boundaries in the input energy array
-    let bounds: Vec<usize> = en.iter().map(|&e| index_of(energy, e)).collect();
+    let mut lowest = energy.to_vec();
+    for i in (1..n).rev() {
+        lowest[i - 1] = lowest[i - 1].min(lowest[i]);
+    }
+    let at_or_below = |e: f64| lowest.partition_point(|&l| l <= e).saturating_sub(1);
+    let bounds: Vec<usize> = en.iter().map(|&e| at_or_below(e)).collect();
     let nen = en.len();
     let mut mu_out = Vec::with_capacity(nen);
     let mut err_out = Vec::with_capacity(nen);
@@ -328,7 +329,7 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             (bounds[i] + bounds[i + 1]).div_ceil(2)
         };
         if i == 0 && j0 == 0 {
-            j0 = index_of(energy, en[0] - 5.0);
+            j0 = at_or_below(en[0] - 5.0);
         }
 
         let val = if j1.saturating_sub(j0) < 3 {
@@ -336,11 +337,11 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             if jx.saturating_sub(j0) < 3 {
                 jx = (jx + 1).min(n);
             }
-            let mut v = interp1d_point(&energy[j0..jx], &mu[j0..jx], en[i]);
+            let mut v = interp(en[i], &energy[j0..jx], &mu[j0..jx], Outside::Fill(f64::NAN));
             if v.is_nan() {
                 j0 = j0.saturating_sub(1);
                 jx = (jx + 1).min(n);
-                v = interp1d_point(&energy[j0..jx], &mu[j0..jx], en[i]);
+                v = interp(en[i], &energy[j0..jx], &mu[j0..jx], Outside::Fill(f64::NAN));
             }
             v
         } else {
@@ -356,7 +357,13 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
                     );
                     num / mean(&energy[j0..j1])
                 }
-                RebinMethod::Spline => cubic_spline_at(&energy[j0..j1], &mu[j0..j1], en[i]),
+                RebinMethod::Spline => {
+                    let held = &energy[j0..j1];
+                    if !held.is_sorted_by(|a, b| a < b) {
+                        return Err(ReduceError::NotIncreasing);
+                    }
+                    cubic_spline_at(held, &mu[j0..j1], en[i])
+                }
             }
         };
         mu_out.push(val);

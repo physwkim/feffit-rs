@@ -95,7 +95,8 @@ fn run_xftf_case(file: &str) {
         r.f("rmax_out"),
         r.f("nfft") as usize,
         Some(r.f("kstep")),
-    );
+    )
+    .unwrap();
     check_close(&format!("{file} kwin"), &out.kwin, r.blk("kwin"), 1e-12);
     check_close(&format!("{file} r"), &out.r, r.blk("r"), 1e-9);
     check_close(
@@ -143,7 +144,8 @@ fn xftr_kaiser_matches_larch() {
         r.win(),
         r.f("qmax_out"),
         r.f("nfft") as usize,
-    );
+    )
+    .unwrap();
     check_close("xftr rwin", &out.rwin, r.blk("rwin"), 1e-12);
     check_close("xftr q", &out.q, r.blk("q"), 1e-9);
     check_close("xftr chiq_re", &out.chiq_re, r.blk("chiq_re"), 1e-9);

@@ -64,6 +64,13 @@ pub fn enorm(x: &[f64]) -> f64 {
     }
 }
 
+/// The step of `x` over which MINPACK takes a difference.
+fn step(epsfcn: f64, x: f64) -> f64 {
+    let eps = epsfcn.max(EPSMCH).sqrt();
+    let h = eps * x.abs();
+    if h == 0.0 { eps } else { h }
+}
+
 /// MINPACK `fdjac2`: forward-difference Jacobian. `fjac[j]` (column `j`) receives
 /// `(fcn(x + h e_j) - fvec) / h`. Returns the number of `fcn` calls made (`n`).
 fn fdjac2<F, E>(
@@ -78,13 +85,9 @@ fn fdjac2<F, E>(
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
-    let eps = epsfcn.max(EPSMCH).sqrt();
     for j in 0..n {
         let temp = x[j];
-        let mut h = eps * temp.abs();
-        if h == 0.0 {
-            h = eps;
-        }
+        let h = step(epsfcn, temp);
         x[j] = temp + h;
         let wa = fcn(x);
         x[j] = temp;
@@ -411,6 +414,7 @@ pub struct LmConfig {
     pub gtol: f64,
     /// Maximum `fcn` evaluations; if `<= 0`, defaults to `200*(n+1)`.
     pub maxfev: i32,
+    /// The relative error of `fcn`'s values, 1 at most.
     pub epsfcn: f64,
     pub factor: f64,
 }
@@ -432,15 +436,14 @@ impl Default for LmConfig {
 /// Result of an [`lmdif`] fit.
 #[derive(Debug, Clone)]
 pub struct LmResult {
-    /// final parameter estimate.
-    pub x: Vec<f64>,
-    /// residuals at `x`.
+    pub(super) x: Vec<f64>,
+    /// residuals at the [`best`](Self::best) values.
     pub fvec: Vec<f64>,
     /// `enorm(fvec)`.
     pub fnorm: f64,
     /// number of `fcn` evaluations.
     pub nfev: i32,
-    /// MINPACK `info` termination code (1–4 are success).
+    /// MINPACK `info` termination code, which [`best`](Self::best) reads.
     pub info: i32,
     /// permutation: `ipvt[j]` is the original column in pivot position `j`.
     pub ipvt: Vec<usize>,
@@ -449,12 +452,52 @@ pub struct LmResult {
 }
 
 impl LmResult {
+    pub(crate) fn converged(&self) -> bool {
+        (1..=4).contains(&self.info)
+    }
+
+    /// The values the search ended at and, when it gave up at its limit of
+    /// evaluations (`info` 5), after how many: they are the best it had by then.
+    ///
+    /// Without that number it settled. `info` 1–3 are `ftol` and `xtol` met, 4 is
+    /// a residual that no value changes any more or an exact fit, and 6–8 are as
+    /// near as a double tells, for an `ftol`, `xtol` or `gtol` finer than that.
+    ///
+    /// `None` when it found nothing and is still where it could not go on:
+    /// `info` 0 is no value to find, fewer residuals than values, or a setting or
+    /// start that no search can use, a NaN one among them. A residual or slope
+    /// that is NaN or infinite is none either, though MINPACK gives most of them
+    /// `info` 4, their gradient being compared as 0.
+    pub fn best(&self) -> Option<(&[f64], Option<i32>)> {
+        let finite = |(j, r): (usize, &Vec<f64>)| r[..=j].iter().all(|v| v.is_finite());
+        let found =
+            self.info != 0 && self.fnorm.is_finite() && self.fjac.iter().enumerate().all(finite);
+        found.then(|| (&self.x[..], (self.info == 5).then_some(self.nfev)))
+    }
+
+    /// The same end with the variables `of` alone, whose Jacobian is `fjac`.
+    pub(crate) fn of(&self, of: &[usize], mut fjac: Vec<Vec<f64>>) -> LmResult {
+        let (m, n) = (self.fvec.len(), of.len());
+        let mut ipvt = vec![0; n];
+        let (mut rdiag, mut acnorm, mut wa) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        qrfac(m, n, &mut fjac, &mut ipvt, &mut rdiag, &mut acnorm, &mut wa);
+        for (j, d) in rdiag.into_iter().enumerate() {
+            fjac[j][j] = d;
+        }
+        LmResult {
+            x: of.iter().map(|&j| self.x[j]).collect(),
+            ipvt,
+            fjac,
+            ..self.clone()
+        }
+    }
+
     /// The (unscaled) covariance `(JᵀJ)⁻¹`, computed from the final R and the
     /// pivot exactly as `scipy.optimize.leastsq` does. `None` if R is singular
-    /// or if `lmdif` rejected its input (`info == 0`): no factorization ran,
-    /// so `fjac` holds nothing to invert.
+    /// (see [`flat`](Self::flat)), or its inverse beyond a number's range, or,
+    /// as scipy gives none, unless the fit succeeded (`info` 1–4).
     pub fn covar(&self) -> Option<Vec<Vec<f64>>> {
-        if self.info == 0 {
+        if !self.converged() {
             return None;
         }
         let n = self.x.len();
@@ -498,7 +541,15 @@ impl LmResult {
                 cov[self.ipvt[i]][self.ipvt[j]] = m[i][j];
             }
         }
-        Some(cov)
+        (cov.iter().flatten().all(|v| v.is_finite())).then_some(cov)
+    }
+
+    /// The variables a singular R leaves without a step: the residual does not
+    /// change with them, or only as it does with others.
+    pub fn flat(&self) -> Vec<usize> {
+        let n = self.x.len();
+        let first = (0..n).position(|j| self.fjac[j][j] == 0.0);
+        self.ipvt[first.unwrap_or(n - 1)..].to_vec()
     }
 }
 
@@ -559,11 +610,13 @@ where
     'main: {
         // input checks (mode is always 1 here)
         if !(n > 0
+            && x0.iter().all(|v| v.is_finite())
             && m >= n
             && cfg.ftol >= 0.0
             && cfg.xtol >= 0.0
             && cfg.gtol >= 0.0
             && maxfev > 0
+            && cfg.epsfcn <= 1.0
             && cfg.factor > 0.0)
         {
             break 'main;
@@ -769,17 +822,60 @@ where
     })
 }
 
+/// The controls larch passes to lmfit's `leastsq`; [`Default`] is lmfit's own.
+#[derive(Debug, Clone)]
+pub struct LmfitConfig {
+    pub ftol: f64,
+    pub xtol: f64,
+    pub gtol: f64,
+    pub epsfcn: f64,
+}
+
+impl Default for LmfitConfig {
+    fn default() -> Self {
+        LmfitConfig {
+            ftol: 1.5e-8,
+            xtol: 1.5e-8,
+            gtol: 0.0,
+            epsfcn: 1.0e-10,
+        }
+    }
+}
+
+impl LmfitConfig {
+    /// The step of `u` over which a search takes a difference.
+    pub(crate) fn step(&self, u: f64) -> f64 {
+        step(self.epsfcn, u)
+    }
+
+    /// The most evaluations of a search of `n` variables.
+    pub(crate) fn maxfev(&self, n: usize) -> i32 {
+        2000 * (n as i32 + 1)
+    }
+}
+
 /// lmfit's `leastsq` under its default `nan_policy='raise'`: the fit stops with
 /// `nonfinite()` at the first residual whose sum is not finite, seed included.
+/// It is capped at lmfit's `2000*(n+1)` evaluations; past that lmfit aborts
+/// mid-iteration with its last trial point and no covariance, where MINPACK
+/// here finishes the iteration and keeps its best point (`info` 5).
 pub fn lmfit_leastsq<F, E>(
     mut resid: F,
     x0: &[f64],
-    cfg: &LmConfig,
+    cfg: &LmfitConfig,
     nonfinite: impl Fn() -> E,
 ) -> Result<LmResult, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
+    let cfg = LmConfig {
+        ftol: cfg.ftol,
+        xtol: cfg.xtol,
+        gtol: cfg.gtol,
+        maxfev: cfg.maxfev(x0.len()),
+        epsfcn: cfg.epsfcn,
+        factor: 100.0,
+    };
     try_lmdif(
         |x| {
             let r = resid(x)?;
@@ -790,7 +886,7 @@ where
             }
         },
         x0,
-        cfg,
+        &cfg,
     )
 }
 
@@ -823,8 +919,16 @@ mod tests {
 
     #[test]
     fn a_finite_fit_is_unchanged_by_the_nan_rule() {
-        let plain = lmdif(line, &[0.0, 0.0], &LmConfig::default());
-        let raised = lmfit_leastsq(|p| Ok(line(p)), &[0.0, 0.0], &LmConfig::default(), || ())
+        let lmfit = LmConfig {
+            ftol: 1.5e-8,
+            xtol: 1.5e-8,
+            gtol: 0.0,
+            maxfev: 6000,
+            epsfcn: 1.0e-10,
+            factor: 100.0,
+        };
+        let plain = lmdif(line, &[0.0, 0.0], &lmfit);
+        let raised = lmfit_leastsq(|p| Ok(line(p)), &[0.0, 0.0], &LmfitConfig::default(), || ())
             .expect("finite");
         assert_eq!(
             (raised.x, raised.nfev, raised.info),
@@ -844,11 +948,31 @@ mod tests {
                     Ok(vec![p[0].sqrt() + 1.0])
                 },
                 &[seed],
-                &LmConfig::default(),
+                &LmfitConfig::default(),
                 || calls.get(),
             );
             assert_eq!(got.unwrap_err(), first_nan, "seed {seed}");
             assert_eq!(calls.get(), first_nan, "seed {seed}");
         }
+    }
+
+    /// The target moves with every evaluation, so no tolerance is ever met:
+    /// lmfit aborts this fit at 6000 evaluations, and scipy's MINPACK capped
+    /// there stops at 6000 too.
+    #[test]
+    fn a_fit_that_never_converges_stops_at_lmfits_cap() {
+        let mut calls = 0;
+        let got = lmfit_leastsq(
+            |p: &[f64]| {
+                calls += 1;
+                Ok(vec![p[0] - 1e-6 * f64::from(calls), p[1] - 2.0])
+            },
+            &[1.0, 1.0],
+            &LmfitConfig::default(),
+            || (),
+        )
+        .expect("finite");
+        assert_eq!(got.info, 5);
+        assert!((6000..6004).contains(&got.nfev), "nfev {}", got.nfev);
     }
 }

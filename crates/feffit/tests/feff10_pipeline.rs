@@ -3,18 +3,11 @@
 //! host executable must.
 //!
 //! `harness = false` (see `Cargo.toml`): FEFF10 runs each stage in a fresh
-//! process, and where it cannot fork — Windows, fork-unsafe macOS hosts — it
-//! re-executes the current executable with the worker environment set. That
-//! only works if `main` recognises the worker role before doing anything else,
-//! so this binary's `main` is ours and `feffit::feffrun::init_worker()` is its
-//! first statement; libtest-mimic then supplies the usual test protocol.
-//!
-//! Two cases, one per isolation mode the hook has to serve:
-//! - `Auto` through [`feffit::feffrun::Backend::Feff10`] — the shipped path
-//!   (fork on Linux/macOS, worker on Windows);
-//! - `Worker` forced through the `feff10` pipeline — exercises the re-exec of
-//!   this binary on every platform, so a broken hook shows up on the Linux
-//!   gate and not only on a Windows machine.
+//! process, re-executing the current executable with the worker environment
+//! set. That only works if `main` recognises the worker role before doing
+//! anything else, so this binary's `main` is ours and
+//! `feffit::feffrun::init_worker()` is its first statement; libtest-mimic then
+//! supplies the usual test protocol.
 
 use libtest_mimic::{Arguments, Trial};
 
@@ -31,8 +24,13 @@ fn main() {
             feff10_pipeline_generates_and_parses_cu_paths();
             Ok(())
         }),
-        Trial::test("feff10_worker_isolation_generates_cu_paths", || {
-            feff10_worker_isolation_generates_cu_paths();
+        Trial::test("feff10_second_run_lists_what_it_wrote", || {
+            feff10_second_run_lists_what_it_wrote();
+            Ok(())
+        }),
+        #[cfg(unix)]
+        Trial::test("feff10_gives_up_in_a_host_that_waits_at_exit", || {
+            feff10_gives_up_in_a_host_that_waits_at_exit();
             Ok(())
         }),
     ];
@@ -47,9 +45,9 @@ fn workdir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// The Cu pipeline through [`feffit::feffrun::Backend::Feff10`] with the
-/// default (`Auto`) isolation, then `feff0001.dat` parsed with the ported
-/// feffdat reader and its first-shell path checked.
+/// The Cu pipeline through [`feffit::feffrun::Backend::Feff10`], then
+/// `feff0001.dat` parsed with the ported feffdat reader and its first-shell
+/// path checked.
 fn feff10_pipeline_generates_and_parses_cu_paths() {
     let workdir = workdir("feff10");
 
@@ -104,44 +102,63 @@ fn feff10_pipeline_generates_and_parses_cu_paths() {
     std::fs::remove_dir_all(&workdir).ok();
 }
 
-/// The same Cu pipeline with `Worker` isolation forced: every stage is a
-/// re-execution of this test binary, which `init_worker()` at the top of
-/// `main` turns into that single stage. Goes to the `feff10` pipeline directly
-/// because [`feffit::feffrun::Feff10`] has no isolation knob (it does not need
-/// one: `Auto` already picks the worker wherever a fork is not an option).
-fn feff10_worker_isolation_generates_cu_paths() {
-    use feff10::{FeffConfigBuilder, FeffInput, FeffPipeline, config::StageIsolation};
+/// A second run in the same folder with an RPATH that leaves only the first
+/// shell: the paths of the first run stay there and are not told as its own.
+fn feff10_second_run_lists_what_it_wrote() {
+    let workdir = workdir("feff10-again");
+    let backend = feffit::feffrun::Backend::Feff10;
+    let run = |inp: &str| backend.run(inp, &workdir).expect("FEFF10 pipeline failed");
 
-    let workdir = workdir("feff10-worker");
-    let input = FeffInput::parse(CU_FEFF_INP).expect("parse the Cu feff.inp");
-    let config = FeffConfigBuilder::new()
-        .work_dir(&workdir)
-        .input(input)
-        .stage_isolation(StageIsolation::Worker)
-        .build()
-        .expect("FEFF10 config");
-    FeffPipeline::new(config)
-        .run()
-        .expect("FEFF10 pipeline with worker isolation failed");
+    let first = run(CU_FEFF_INP).dat_files;
+    let content = |file: &std::path::PathBuf| std::fs::read(file).expect("read a path file");
+    let last = first.last().expect("a path");
+    let before = content(last);
 
-    // The Cu input's PRINT card asks for feffNNNN.dat (ff2chi field 3), so the
-    // raw pipeline writes them just like the runner does.
-    let n_dat = std::fs::read_dir(&workdir)
-        .expect("read workdir")
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("feff") && name.ends_with(".dat") && name.len() == 12
-        })
-        .count();
-    assert!(n_dat >= 10, "expected many feffNNNN.dat, got {n_dat}");
-    assert!(
-        workdir.join("feff0001.dat").is_file(),
-        "feff0001.dat was not generated"
-    );
+    let near = CU_FEFF_INP.replace("RPATH     5.2", "RPATH     2.7");
+    assert_ne!(near, CU_FEFF_INP);
+    assert_eq!(run(&near).dat_files, first[..1]);
+    assert_eq!(content(last), before);
 
-    eprintln!("RAN feff10 pipeline (worker isolation): {n_dat} feffNNNN.dat");
+    std::fs::remove_dir_all(&workdir).ok();
+}
+
+/// FEFF gives up on a lone atom, in a host that has a thread to end when it
+/// exits, as a graphics driver's: the run is refused and does not wait for a
+/// thread that the stage's process does not have.
+#[cfg(unix)]
+fn feff10_gives_up_in_a_host_that_waits_at_exit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static END: AtomicBool = AtomicBool::new(false);
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    fn wait_for(flag: &AtomicBool) {
+        while !flag.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    extern "C" fn end_the_thread() {
+        END.store(true, Ordering::SeqCst);
+        wait_for(&ENDED);
+    }
+    unsafe extern "C" {
+        fn atexit(handler: extern "C" fn()) -> std::ffi::c_int;
+    }
+    std::thread::spawn(|| {
+        wait_for(&END);
+        ENDED.store(true, Ordering::SeqCst);
+    });
+    // SAFETY: the handler touches nothing but the two flags.
+    assert_eq!(unsafe { atexit(end_the_thread) }, 0);
+
+    let workdir = workdir("feff10-lone-atom");
+    let lone = "EDGE K\nSCF 3.0\nPOTENTIALS\n0 29 Cu\nATOMS\n0.0 0.0 0.0 0\nEND\n";
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = workdir.clone();
+    std::thread::spawn(move || tx.send(feffit::feffrun::Feff10::new().run(lone, &dir)));
+    let run = rx.recv_timeout(Duration::from_secs(60));
+    let refused = run.expect("the run does not end").expect_err("a lone atom");
+    assert!(refused.to_string().contains("stage 'atomic'"), "{refused}");
 
     std::fs::remove_dir_all(&workdir).ok();
 }

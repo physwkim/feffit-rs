@@ -12,7 +12,10 @@ use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, Roi};
+use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol, YAxis};
+
+use crate::same::same_value;
+use crate::widgets::{keyed_rows, when_some};
 
 /// Fraction of the data range left blank on each side of the data extent, so
 /// samples at the extremes are lifted just off the axis frame without wasting
@@ -20,17 +23,38 @@ use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, Roi};
 /// blank space for the spiky XANES/EXAFS curves seen here).
 const DATA_MARGIN: f64 = 0.02;
 
+/// The x and y margins while a plot holds joined markers with error bars
+/// ([`Plot::add_points_with_errors`]), whose symbols and caps at the extremes
+/// [`DATA_MARGIN`] would cut at the frame; clearing the plot restores it. The
+/// top margin grows past this to clear the legend ([`point_top_margin`]).
+const POINT_MARGINS: (f64, f64) = (0.05, 0.08);
+
+fn margins((x, y): (f64, f64)) -> DataMargins {
+    DataMargins {
+        x_min: x,
+        x_max: x,
+        y_min: y,
+        y_max: y,
+    }
+}
+
+/// The top margin that keeps a point plot's data below a legend reaching
+/// `depth` px into a `height` px data area: rsplot widens the range by
+/// `top / (1 + bottom + top)` of the area at the top. A legend deeper than half
+/// the area gets half, so the data keep the lower half.
+fn point_top_margin(depth: f32, height: f32) -> f64 {
+    let bottom = POINT_MARGINS.1;
+    let f = f64::from(depth / height).clamp(0.0, 0.5);
+    (f * (1.0 + bottom) / (1.0 - f)).max(bottom)
+}
+
 /// Build a [`Plot1D`] with the house data margins applied. All GUI plots are
 /// constructed through this so none can forget the margin — rsplot defaults
 /// `DataMargins` to zero (data flush against the frame).
 pub fn new_plot1d(render_state: &RenderState, id: PlotId) -> Plot1D {
     let mut plot = Plot1D::new(render_state, id);
-    plot.plot_mut().set_data_margins(DataMargins {
-        x_min: DATA_MARGIN,
-        x_max: DATA_MARGIN,
-        y_min: DATA_MARGIN,
-        y_max: DATA_MARGIN,
-    });
+    plot.plot_mut()
+        .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
     // Disable wheel/scroll zoom on every GUI plot: it fought the macOS trackpad
     // momentum guard repeatedly, so zoom is done through box-drag, the toolbar
     // Home/Zoom buttons, and the context menu instead. (rsplot `scroll_zoom`.)
@@ -131,10 +155,25 @@ pub struct AxisWindow {
     pub max: f64,
 }
 
+/// What a curve was drawn of, for an owner that acts on a click on it. A label
+/// does not say: groups may share one, and a repeated one is drawn numbered
+/// ([`unique_label`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CurveOf {
+    /// The group of this stamp.
+    Group(crate::session::Stamp),
+    /// Plot Data's loaded file or added group with this label, which that
+    /// window keeps distinct.
+    Trace(String),
+    /// Plot Data's average of its traces.
+    Average,
+}
+
 /// One legend-bearing curve's samples, kept so a graph click can hit-test the
 /// plotted data (rsplot exposes no queryable copy of a curve's points). Recorded
 /// in lockstep with [`Plot::legend`] and cleared with it.
 struct PickCurve {
+    of: Option<CurveOf>,
     /// The curve's legend label (shown in the click readout).
     label: String,
     /// The curve's colour (drawn as the readout's swatch).
@@ -143,9 +182,32 @@ struct PickCurve {
     points: Vec<(f64, f64)>,
 }
 
+/// What a legend row is known by, through every change of the group it shows.
+#[derive(Debug, Hash)]
+enum RowOf<'a> {
+    Group(u64),
+    Trace(&'a str),
+    Average,
+    /// A curve drawn without saying of what; no other curve of the plot has its
+    /// label.
+    Label(&'a str),
+}
+
+impl PickCurve {
+    fn row(&self) -> RowOf<'_> {
+        match &self.of {
+            Some(CurveOf::Group(stamp)) => RowOf::Group(stamp.id()),
+            Some(CurveOf::Trace(label)) => RowOf::Trace(label),
+            Some(CurveOf::Average) => RowOf::Average,
+            None => RowOf::Label(&self.label),
+        }
+    }
+}
+
 /// The nearest data point to the user's last left-click on a plot's data area,
 /// drawn as a pinned bottom readout by [`show`].
 struct Pick {
+    of: Option<CurveOf>,
     /// The clicked curve's legend label.
     label: String,
     /// The clicked curve's colour (the readout swatch).
@@ -199,11 +261,11 @@ pub struct Plot {
     /// [`show`] defers the [`window_dragged`](Self::window_dragged) commit until the button is
     /// released, so the reduction recomputes once per drag, not once per frame.
     window_dragging: bool,
-    /// The legend entry the user clicked this frame (its label), set in [`show`]
-    /// and consumed by [`take_legend_click`]. Lets a caller (Plot Data) drive a
-    /// "highlight the clicked curve" selection; plots that never take it are
-    /// unaffected.
-    legend_clicked: Option<String>,
+    /// What the curve of the legend entry clicked this frame was drawn of, set
+    /// in [`show`] and consumed by [`take_legend_click`]. Lets a caller (Plot
+    /// Data) drive a "highlight the clicked curve" selection; plots that never
+    /// take it are unaffected.
+    legend_clicked: Option<CurveOf>,
     /// Every legend-bearing curve's samples, recorded alongside
     /// [`legend`](Self::legend) so a graph *click* can hit-test the plotted data
     /// (rsplot keeps no queryable copy of a curve's samples). Cleared with the
@@ -251,6 +313,13 @@ pub struct Plot {
     /// `None` until first shown, so a saved light preference re-themes the
     /// plot on its first frame.
     theme_synced: Option<bool>,
+    /// The top data margin while the plot holds points
+    /// ([`add_points_with_errors`](Self::add_points_with_errors)); `None`
+    /// otherwise.
+    point_top: Option<f64>,
+    /// How far below the data area's top the legend overlay reached when last
+    /// drawn, its inset and a symbol's room included.
+    legend_depth: Option<f32>,
     /// `Some(light)` once the owner chose the canvas itself
     /// ([`set_light`](Self::set_light), Plot Data's "Change BG color"); such a
     /// plot no longer follows the egui theme.
@@ -275,6 +344,7 @@ const PICK_THRESHOLD_PX: f32 = 40.0;
 /// against the retained curves by legend label on commit (duplicate labels pair
 /// in declaration order).
 struct CurveDecl {
+    of: Option<CurveOf>,
     label: String,
     color: egui::Color32,
     emphasized: bool,
@@ -319,6 +389,8 @@ impl Plot {
             marker_handles: Vec::new(),
             empty_hint: None,
             theme_synced: None,
+            point_top: None,
+            legend_depth: None,
             theme_override: None,
             last_transform: None,
         }
@@ -341,10 +413,9 @@ impl Plot {
 
     /// Draw x-position markers as a managed set: remove the markers from the
     /// previous call, then add one at each of `xs`. Rebuild-style callers (Plot
-    /// Data's caught peaks) re-derive the full set every pass, and neither
-    /// `clear_curves` (markers are not curve-like) nor the declare diff (curves
-    /// only) removes the old ones — without this, each rebuild stacks a new
-    /// copy of every marker over the last.
+    /// Data's caught peaks) re-derive the full set every pass, and the declare
+    /// diff (curves only) does not remove the old ones — without this, each
+    /// rebuild stacks a new copy of every marker over the last.
     pub fn set_x_markers(&mut self, xs: &[f64], color: egui::Color32) {
         for h in self.marker_handles.drain(..) {
             self.inner.remove_marker(h);
@@ -367,7 +438,21 @@ impl Plot {
         color: egui::Color32,
         legend: impl Into<String>,
     ) {
-        self.add_entry(x, y, color, legend.into(), false);
+        self.add_entry(None, x, y, color, legend.into(), false);
+    }
+
+    /// [`add_curve_with_legend`](Self::add_curve_with_legend) for a curve the
+    /// owner acts on when it is clicked: [`last_pick`](Self::last_pick) and
+    /// [`take_legend_click`] give `of` back.
+    pub fn add_curve_of(
+        &mut self,
+        of: CurveOf,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        self.add_entry(Some(of), x, y, color, legend.into(), false);
     }
 
     /// rsplot replaces a curve whose legend is reused, so a repeated label is
@@ -379,9 +464,17 @@ impl Plot {
     /// Record a curve's samples for click hit-testing. Kept in lockstep with the
     /// [`legend`](Self::legend) push so [`show`]'s click handler can find the
     /// nearest point without rsplot exposing the drawn data.
-    fn record_pick_curve(&mut self, label: &str, color: egui::Color32, x: &[f64], y: &[f64]) {
+    fn record_pick_curve(
+        &mut self,
+        of: Option<CurveOf>,
+        label: &str,
+        color: egui::Color32,
+        x: &[f64],
+        y: &[f64],
+    ) {
         let points: Vec<(f64, f64)> = x.iter().copied().zip(y.iter().copied()).collect();
         self.pick_curves.push(PickCurve {
+            of,
             label: label.to_owned(),
             color,
             points,
@@ -401,15 +494,100 @@ impl Plot {
         color: egui::Color32,
         legend: impl Into<String>,
     ) {
-        self.add_entry(x, y, color, legend.into(), true);
+        self.add_entry(None, x, y, color, legend.into(), true);
     }
 
-    /// The shared body of the two add methods: record a declared curve inside a
+    /// [`add_emphasized_curve`](Self::add_emphasized_curve) for a curve the
+    /// owner acts on when it is clicked, as [`add_curve_of`](Self::add_curve_of).
+    pub fn add_emphasized_curve_of(
+        &mut self,
+        of: CurveOf,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        self.add_entry(Some(of), x, y, color, legend.into(), true);
+    }
+
+    /// A curve of joined points, with symmetric y error bars where `yerr`
+    /// gives them: a value over a series of groups. Not for a declared
+    /// rebuild.
+    pub fn add_points_with_errors(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        yerr: Option<&[f64]>,
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        let label = self.unused_label(legend.into());
+        self.legend.push((label.clone(), color, false));
+        self.record_pick_curve(None, &label, color, x, y);
+        let top = match (self.legend_depth, self.last_transform) {
+            (Some(depth), Some(t)) if t.area.height() > 0.0 => {
+                point_top_margin(depth, t.area.height())
+            }
+            _ => POINT_MARGINS.1,
+        };
+        self.set_point_margins(top);
+        let mut spec = CurveSpec::new(x, y, color);
+        spec.symbol = Some(Symbol::Circle);
+        spec.y_error = yerr.map(|e| ErrorBars::PerPoint(e.to_vec()));
+        let handle = self.inner.add_curve_spec(spec);
+        self.inner.set_item_legend(handle, &label);
+        self.handles.push(handle);
+    }
+
+    /// The data area of the last [`show`] frame.
+    #[cfg(test)]
+    pub(crate) fn data_area(&self) -> Option<egui::Rect> {
+        self.last_transform.map(|t| t.area)
+    }
+
+    fn set_point_margins(&mut self, top: f64) {
+        let (x, y) = POINT_MARGINS;
+        self.inner.plot_mut().set_data_margins(DataMargins {
+            y_max: top,
+            ..margins((x, y))
+        });
+        self.point_top = Some(top);
+    }
+
+    /// Whether the view is still the data range widened by the point margins
+    /// with `top`, i.e. not zoomed or panned since rsplot last fit it.
+    fn at_point_home(&self, top: f64) -> bool {
+        let range = self.inner.data_range();
+        let (Some((x0, x1)), Some((y0, y1)), Some((ly, hy))) =
+            (range.x, range.y, self.inner.y_limits(YAxis::Left))
+        else {
+            return false;
+        };
+        let (lx, hx) = self.inner.x_limits();
+        let (mx, my) = POINT_MARGINS;
+        let (xr, yr) = (x1 - x0, y1 - y0);
+        let near = |a: f64, b: f64, span: f64| (a - b).abs() <= 1e-9 * span.abs();
+        near(lx, x0 - mx * xr, xr)
+            && near(hx, x1 + mx * xr, xr)
+            && near(ly, y0 - my * yr, yr)
+            && near(hy, y1 + top * yr, yr)
+    }
+
+    /// The shared body of the add methods: record a declared curve inside a
     /// declare session, or add + bookkeep immediately outside one.
-    fn add_entry(&mut self, x: &[f64], y: &[f64], color: egui::Color32, label: String, emph: bool) {
+    fn add_entry(
+        &mut self,
+        of: Option<CurveOf>,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        label: String,
+        emph: bool,
+    ) {
         if let Some(declared) = &mut self.declared {
             let label = unique_label(label, |l| declared.iter().any(|d| d.label == l));
             declared.push(CurveDecl {
+                of,
                 label,
                 color,
                 emphasized: emph,
@@ -420,7 +598,7 @@ impl Plot {
         }
         let label = self.unused_label(label);
         self.legend.push((label.clone(), color, emph));
-        self.record_pick_curve(&label, color, x, y);
+        self.record_pick_curve(of, &label, color, x, y);
         let handle = Self::push_curve(&mut self.inner, x, y, color, &label, emph);
         self.handles.push(handle);
     }
@@ -508,7 +686,7 @@ impl Plot {
                         && old_points
                             .iter()
                             .zip(d.x.iter().zip(&d.y))
-                            .all(|(p, (&x, &y))| p.0 == x && p.1 == y);
+                            .all(|(p, (&x, &y))| same_value(p.0, x) && same_value(p.1, y));
                     let handle = old_handles[j];
                     if !(same_style && same_data) {
                         let mut spec = CurveSpec::new(&d.x, &d.y, d.color);
@@ -523,12 +701,13 @@ impl Plot {
                         // copying them again.
                         let points = std::mem::take(&mut old_picks[j].points);
                         self.pick_curves.push(PickCurve {
+                            of: d.of,
                             label: d.label.clone(),
                             color: d.color,
                             points,
                         });
                     } else {
-                        self.record_pick_curve(&d.label, d.color, &d.x, &d.y);
+                        self.record_pick_curve(d.of, &d.label, d.color, &d.x, &d.y);
                     }
                     handle
                 }
@@ -541,7 +720,7 @@ impl Plot {
                         &d.label,
                         d.emphasized,
                     );
-                    self.record_pick_curve(&d.label, d.color, &d.x, &d.y);
+                    self.record_pick_curve(d.of, &d.label, d.color, &d.x, &d.y);
                     changed = true;
                     handle
                 }
@@ -558,13 +737,13 @@ impl Plot {
         changed
     }
 
-    /// The last clicked data point (the pinned readout) as `(curve label, x)`,
-    /// if a click has landed on a curve. `x` is in the data space of the
-    /// current graph — the caller knows whether that axis is energy, k, or R —
-    /// and the label is the clicked curve's legend entry, so a caller that
-    /// overlays several groups can tell whose curve was picked.
-    pub fn last_pick(&self) -> Option<(&str, f64)> {
-        self.last_pick.as_ref().map(|p| (p.label.as_str(), p.x))
+    /// The last clicked data point (the pinned readout) as `(curve, x)`, if a
+    /// click has landed on a curve added with
+    /// [`add_curve_of`](Self::add_curve_of). `x` is in the data space of the
+    /// current graph — the caller knows whether that axis is energy, k, or R.
+    pub fn last_pick(&self) -> Option<(&CurveOf, f64)> {
+        let p = self.last_pick.as_ref()?;
+        Some((p.of.as_ref()?, p.x))
     }
 
     /// Y bounds `(min, max)` over every curve's samples whose x lies within
@@ -601,19 +780,15 @@ impl Plot {
         self.declared = None;
         self.last_pick = None;
         // `Plot1D::clear` removed the marker items; drop the stale handles.
-        // (`clear_curves` below spares markers, so it keeps the tracking.)
         self.marker_handles.clear();
+        self.set_house_margins();
     }
 
-    /// Clear curve items and the recorded legend together. Shadows
-    /// [`Plot1D::clear_curves`](rsplot::PlotWidget::clear_curves).
-    pub fn clear_curves(&mut self) {
-        self.inner.clear_curves();
-        self.legend.clear();
-        self.pick_curves.clear();
-        self.handles.clear();
-        self.declared = None;
-        self.last_pick = None;
+    fn set_house_margins(&mut self) {
+        self.inner
+            .plot_mut()
+            .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
+        self.point_top = None;
     }
 }
 
@@ -659,6 +834,17 @@ pub fn set_window(plot: &mut Plot, window: AxisWindow) {
     }
 }
 
+/// The line beside a graph of derivatives whose curves have `gaps`, one text
+/// per group.
+pub fn gaps_line(gaps: &[String]) -> Option<String> {
+    let (first, more) = gaps.split_first()?;
+    Some(match more.len() {
+        0 => first.clone(),
+        1 => format!("{first}; 1 more group drawn has such gaps"),
+        n => format!("{first}; {n} more groups drawn have such gaps"),
+    })
+}
+
 /// `label`, or `label [n]` with the smallest `n ≥ 2` that `taken` does not
 /// hold.
 pub fn unique_label(label: String, taken: impl Fn(&str) -> bool) -> String {
@@ -699,10 +885,11 @@ pub fn take_window_drag(plot: &mut Plot) -> Option<AxisWindow> {
     plot.window_dragged.take()
 }
 
-/// Take the legend entry (its label) the user clicked since the last call, if
-/// any. Plot Data uses it to toggle which curve is highlighted; callers that
-/// never take it leave the click inert.
-pub fn take_legend_click(plot: &mut Plot) -> Option<String> {
+/// Take what the curve of the legend entry clicked since the last call was
+/// drawn of; `None` when no entry was, or its curve does not say
+/// ([`Plot::add_curve_of`]). Plot Data uses it to toggle which curve is
+/// highlighted; callers that never take it leave the click inert.
+pub fn take_legend_click(plot: &mut Plot) -> Option<CurveOf> {
     plot.legend_clicked.take()
 }
 
@@ -744,7 +931,7 @@ pub enum Gesture {
 pub fn gesture(plot: &mut Plot, g: Gesture) -> Result<String, String> {
     let t = plot
         .last_transform
-        .ok_or("the plot has not been drawn yet; open its window first")?;
+        .ok_or("the graph has not been drawn yet — call graph again")?;
     let finite = |v: f64, name: &str| {
         v.is_finite()
             .then_some(v)
@@ -831,33 +1018,48 @@ pub fn gesture(plot: &mut Plot, g: Gesture) -> Result<String, String> {
             plot.window_dragging = false;
         }
         Gesture::LegendClick { label } => {
-            if !plot.legend.iter().any(|(l, _, _)| *l == label) {
+            let Some(row) = plot.legend.iter().position(|(l, _, _)| *l == label) else {
                 let names: Vec<&str> = plot.legend.iter().map(|(l, _, _)| l.as_str()).collect();
                 return Err(format!(
                     "no legend entry {label:?}; entries: {}",
                     names.join(", ")
                 ));
-            }
-            plot.legend_clicked = Some(label);
+            };
+            plot.legend_clicked = plot.pick_curves[row].of.clone();
         }
         Gesture::View => {}
     }
     Ok(view_report(plot))
 }
 
+fn limits(plot: &Plot) -> ((f64, f64), (f64, f64)) {
+    let y = plot.inner.y_limits(YAxis::Left);
+    (plot.inner.x_limits(), y.unwrap_or((f64::NAN, f64::NAN)))
+}
+
+/// `v` on an axis with the limits `(min, max)`, to enough digits to tell it
+/// from another value in view.
+fn on_axis(v: f64, (min, max): (f64, f64)) -> String {
+    feffit::digits::found(v, max - min, format!("{v:.6}"))
+}
+
+/// The axis limits, as every reply about the view gives them.
+pub(crate) fn limits_text(plot: &Plot) -> String {
+    let (x, y) = limits(plot);
+    let [x, y] = [x, y].map(|(min, max)| [min, max].map(|v| on_axis(v, (min, max))).join(", "));
+    format!("x = [{x}], y = [{y}]")
+}
+
 /// The view as one line: the axis limits, the pinned pick, the FT-window band
 /// and the curve count.
 fn view_report(plot: &Plot) -> String {
     use std::fmt::Write;
-    let (xmin, xmax) = plot.inner.x_limits();
-    let (ymin, ymax) = plot
-        .inner
-        .y_limits(rsplot::YAxis::Left)
-        .unwrap_or((f64::NAN, f64::NAN));
-    let mut s = format!("x = [{xmin:.6}, {xmax:.6}], y = [{ymin:.6}, {ymax:.6}]");
+    let mut s = limits_text(plot);
     match &plot.last_pick {
         Some(p) => {
-            let _ = write!(s, "; pick: {} at ({:.6}, {:.6})", p.label, p.x, p.y);
+            let (xs, ys) = limits(plot);
+            let (x, y) = (on_axis(p.x, xs), on_axis(p.y, ys));
+            let _ = write!(s, "; pick: {} at ({x}, {y})", p.label);
         }
         None => s.push_str("; pick: none"),
     }
@@ -1047,7 +1249,7 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         .legend_folded
         .unwrap_or(plot.legend.len() > LEGEND_AUTO_FOLD);
     let foldable = plot.legend.len() > LEGEND_AUTO_FOLD;
-    let mut legend_click: Option<String> = None;
+    let mut legend_click = None;
     let mut fold_click = false;
     egui::Area::new(legend_id)
         .order(egui::Order::Foreground)
@@ -1056,6 +1258,9 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         .current_pos(target)
         .pivot(egui::Align2::RIGHT_TOP)
         .show(&ctx, |ui| {
+            // Text that can be selected takes the drag from the `Area` and the
+            // click from the header.
+            ui.style_mut().interaction.selectable_labels = false;
             // A plain transparent box that only pads the legend off the axis
             // frame — no fill or border of its own.
             egui::Frame::new()
@@ -1072,9 +1277,10 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
                             .clamp(90.0, 280.0)
                             .min((area.width() - 4.0 * PAD).max(0.0));
                         ui.set_max_width(cap);
-                        if foldable {
-                            fold_click = draw_legend_header(ui, plot.legend.len(), folded, data_bg);
-                        }
+                        let header = foldable.then_some(plot.legend.len());
+                        fold_click = when_some(ui, header, |ui, count| {
+                            draw_legend_header(ui, count, folded, data_bg)
+                        }) == Some(true);
                         if folded && foldable {
                             return;
                         }
@@ -1114,7 +1320,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
                                 ..Default::default()
                             })
                             .show(ui, |ui| {
-                                legend_click = draw_legend(ui, &plot.legend, data_bg);
+                                legend_click =
+                                    draw_legend(ui, &plot.legend, &plot.pick_curves, data_bg);
                             });
                         // Measure: N rows separated by N−1 gaps fill the content.
                         let n = plot.legend.len() as f32;
@@ -1136,8 +1343,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     }
 
     // A legend row was clicked this frame — record it for `take_legend_click`.
-    if legend_click.is_some() {
-        plot.legend_clicked = legend_click;
+    if let Some(row) = legend_click {
+        plot.legend_clicked = plot.pick_curves[row].of.clone();
     }
 
     // Re-derive the fraction from where the legend actually ended up this frame
@@ -1155,6 +1362,26 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
             ((pivot_pos.x - area.left()) / area.width()).clamp(0.0, 1.0),
             ((pivot_pos.y - area.top()) / area.height()).clamp(0.0, 1.0),
         ));
+    }
+
+    // A point plot keeps its data under the legend. The legend's size is known
+    // only once drawn, so a new or resized legend refits the next frame, unless
+    // the user has moved the view off the data.
+    if let Some(size) = egui::AreaState::load(&ctx, legend_id).and_then(|s| s.size) {
+        plot.legend_depth = Some(size.y + 2.0 * PAD);
+    }
+    if let (Some(applied), Some(depth)) = (plot.point_top, plot.legend_depth)
+        && area.height() > 0.0
+    {
+        let top = point_top_margin(depth, area.height());
+        if (top - applied).abs() > 1e-3 {
+            let home = plot.at_point_home(applied);
+            plot.set_point_margins(top);
+            if home {
+                plot.inner.reset_zoom_to_data();
+                ctx.request_repaint();
+            }
+        }
     }
 }
 
@@ -1396,8 +1623,9 @@ fn largest(n: usize, ok: impl Fn(usize) -> bool) -> usize {
 fn draw_legend(
     ui: &mut egui::Ui,
     entries: &[(String, egui::Color32, bool)],
+    curves: &[PickCurve],
     data_bg: egui::Color32,
-) -> Option<String> {
+) -> Option<usize> {
     // Pick a label colour that contrasts with the data-area background (dark
     // text on a light canvas, light text on a dark one) rather than inheriting
     // the egui theme's text colour, which need not match the canvas.
@@ -1423,60 +1651,68 @@ fn draw_legend(
     let labels: Vec<&str> = entries.iter().map(|(l, _, _)| l.as_str()).collect();
     let affixes = common_affixes(&labels);
     let mut clicked = None;
-    for (label, color, emph) in entries {
-        let mut frame = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(4, 1))
-            .corner_radius(egui::CornerRadius::same(3));
-        if *emph {
-            frame = frame.fill(sel_bg).stroke(egui::Stroke::new(1.0, text));
-        }
-        let row = frame
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui
-                        .allocate_exact_size(egui::vec2(SWATCH_W, SWATCH_H), egui::Sense::hover());
-                    let y = rect.center().y;
-                    // Thicken the emphasized entry's swatch to mirror the
-                    // emphasized curve (3.0 line width) it stands for.
-                    let swatch_w = if *emph { 3.0 } else { 2.0 };
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(rect.left() + 2.0, y),
-                            egui::pos2(rect.right() - 2.0, y),
-                        ],
-                        egui::Stroke::new(swatch_w, *color),
-                    );
-                    ui.add_space(4.0);
-                    // Elide to the available width instead of overflowing: a
-                    // label inside `horizontal` neither wraps nor clips by
-                    // default, so a long curve name would push the row past
-                    // the legend's width cap. The emphasized row renders bold
-                    // (wider), hence its slack.
-                    let avail = ui.available_width() - if *emph { 8.0 } else { 0.0 };
-                    let painter = ui.painter();
-                    let fits = |s: &str| {
-                        painter
-                            .layout_no_wrap(s.to_owned(), body.clone(), egui::Color32::WHITE)
-                            .rect
-                            .width()
-                            <= avail
-                    };
-                    let shown = elide_label(label, affixes, fits);
-                    let rich = egui::RichText::new(shown).color(text);
-                    ui.label(if *emph { rich.strong() } else { rich });
-                });
-            })
-            .response
-            // Add click sense to the whole row without capturing drags, so the
-            // legend `Area` still moves when dragged from a row.
-            .interact(egui::Sense::click());
-        if row.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if row.clicked() {
-            clicked = Some(label.clone());
-        }
-    }
+    let rows = entries.iter().zip(curves).enumerate();
+    keyed_rows(
+        ui,
+        rows,
+        |(_, (_, c))| c.row(),
+        |ui, (i, ((label, color, emph), _))| {
+            let mut frame = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(4, 1))
+                .corner_radius(egui::CornerRadius::same(3));
+            if *emph {
+                frame = frame.fill(sel_bg).stroke(egui::Stroke::new(1.0, text));
+            }
+            let row = frame
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(SWATCH_W, SWATCH_H),
+                            egui::Sense::hover(),
+                        );
+                        let y = rect.center().y;
+                        // Thicken the emphasized entry's swatch to mirror the
+                        // emphasized curve (3.0 line width) it stands for.
+                        let swatch_w = if *emph { 3.0 } else { 2.0 };
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left() + 2.0, y),
+                                egui::pos2(rect.right() - 2.0, y),
+                            ],
+                            egui::Stroke::new(swatch_w, *color),
+                        );
+                        ui.add_space(4.0);
+                        // Elide to the available width instead of overflowing: a
+                        // label inside `horizontal` neither wraps nor clips by
+                        // default, so a long curve name would push the row past
+                        // the legend's width cap. The emphasized row renders bold
+                        // (wider), hence its slack.
+                        let avail = ui.available_width() - if *emph { 8.0 } else { 0.0 };
+                        let painter = ui.painter();
+                        let fits = |s: &str| {
+                            painter
+                                .layout_no_wrap(s.to_owned(), body.clone(), egui::Color32::WHITE)
+                                .rect
+                                .width()
+                                <= avail
+                        };
+                        let shown = elide_label(label, affixes, fits);
+                        let rich = egui::RichText::new(shown).color(text);
+                        ui.label(if *emph { rich.strong() } else { rich });
+                    });
+                })
+                .response
+                // Add click sense to the whole row without capturing drags, so the
+                // legend `Area` still moves when dragged from a row.
+                .interact(egui::Sense::click());
+            if row.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if row.clicked() {
+                clicked = Some(i);
+            }
+        },
+    );
     clicked
 }
 
@@ -1567,6 +1803,7 @@ fn nearest_pick(
             best = Some((
                 p.dist_px,
                 Pick {
+                    of: c.of.clone(),
                     label: c.label.clone(),
                     color: c.color,
                     x: p.x,
@@ -1716,6 +1953,7 @@ mod tests {
 
     fn curve(label: &str, points: &[(f64, f64)]) -> PickCurve {
         PickCurve {
+            of: None,
             label: label.to_owned(),
             color: Color32::WHITE,
             points: points.to_vec(),

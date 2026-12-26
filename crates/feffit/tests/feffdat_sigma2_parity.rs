@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use feffit::feffdat::{FeffDatFile, sigma2_debye, sigma2_eins};
+use feffit::feffdat::{FeffDatFile, GeomAtom, sigma2_debye, sigma2_eins};
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data")
@@ -19,17 +19,49 @@ fn rel(got: f64, want: f64) -> f64 {
 }
 
 #[test]
+fn a_debye_model_leaves_out_a_leg_of_no_length_and_names_an_unknown_mass() {
+    let path = FeffDatFile::from_path(data_dir().join("feff0001.dat")).unwrap();
+    let debye = |geom: &[GeomAtom]| sigma2_debye(300.0, 250.0, path.rnorman, geom);
+    let whole = debye(&path.geom).unwrap();
+    assert_eq!(debye(&[]), Ok(0.0));
+    assert_eq!(debye(&path.geom[..1]), Ok(0.0));
+    let mut twice = path.geom.clone();
+    twice.push(path.geom[1].clone());
+    assert_eq!(debye(&twice), Ok(whole));
+
+    let mut unknown = path.geom.clone();
+    unknown[1].mass = 0.0;
+    assert_eq!(debye(&unknown).unwrap_err().name, "mass");
+}
+
+#[test]
 fn sigma2_models_match_larch() {
     let text = std::fs::read_to_string(data_dir().join("ref_sigma2.txt")).unwrap();
 
     let mut path: Option<FeffDatFile> = None;
-    let mut n_eins = 0;
-    let mut n_debye = 0;
+    let mut n_eins = [0; 5];
+    let mut n_debye = [0; 5];
     let mut n_rmass = 0;
 
     for line in text.lines() {
         if let Some(fname) = line.strip_prefix("#path ") {
             path = Some(FeffDatFile::from_path(data_dir().join(fname.trim())).unwrap());
+        } else if line.starts_with("#legs ") {
+            path.as_mut().unwrap().geom.clear();
+        } else if let Some(rest) = line.strip_prefix("#atom ") {
+            let [label, iz, ipot, mass, x, y, z] = rest.split_whitespace().collect::<Vec<_>>()[..]
+            else {
+                panic!("not an atom: {line}");
+            };
+            path.as_mut().unwrap().geom.push(GeomAtom {
+                label: label.into(),
+                iz: iz.parse().unwrap(),
+                ipot: ipot.parse().unwrap(),
+                mass: mass.parse().unwrap(),
+                x: x.parse().unwrap(),
+                y: y.parse().unwrap(),
+                z: z.parse().unwrap(),
+            });
         } else if let Some(rest) = line.strip_prefix("#rmass ") {
             let want: f64 = rest.trim().parse().unwrap();
             let got = path.as_ref().unwrap().rmass();
@@ -44,7 +76,7 @@ fn sigma2_models_match_larch() {
             let t: f64 = it.next().unwrap().parse().unwrap();
             let theta: f64 = it.next().unwrap().parse().unwrap();
             let want: f64 = it.next().unwrap().parse().unwrap();
-            let got = sigma2_eins(t, theta, &path.as_ref().unwrap().geom);
+            let got = sigma2_eins(t, theta, &path.as_ref().unwrap().geom).unwrap();
             println!(
                 "eins t={t} theta={theta} got={got:.12e} want={want:.12e} rel={:.2e}",
                 rel(got, want)
@@ -53,14 +85,14 @@ fn sigma2_models_match_larch() {
                 rel(got, want) < 1e-12,
                 "sigma2_eins(t={t},theta={theta}): {got} vs {want}"
             );
-            n_eins += 1;
+            n_eins[path.as_ref().unwrap().geom.len()] += 1;
         } else if let Some(rest) = line.strip_prefix("#debye ") {
             let mut it = rest.split_whitespace();
             let t: f64 = it.next().unwrap().parse().unwrap();
             let theta: f64 = it.next().unwrap().parse().unwrap();
             let want: f64 = it.next().unwrap().parse().unwrap();
             let p = path.as_ref().unwrap();
-            let got = sigma2_debye(t, theta, p.rnorman, &p.geom);
+            let got = sigma2_debye(t, theta, p.rnorman, &p.geom).unwrap();
             println!(
                 "debye t={t} theta={theta} got={got:.12e} want={want:.12e} rel={:.2e}",
                 rel(got, want)
@@ -69,12 +101,15 @@ fn sigma2_models_match_larch() {
                 rel(got, want) < 1e-12,
                 "sigma2_debye(t={t},theta={theta}): {got} vs {want}"
             );
-            n_debye += 1;
+            n_debye[p.geom.len()] += 1;
         }
     }
 
     assert!(
-        n_rmass >= 2 && n_eins >= 6 && n_debye >= 6,
-        "expected the full reference grid"
+        n_rmass >= 8
+            && [n_eins, n_debye]
+                .iter()
+                .all(|n| n[2..].iter().all(|&n| n >= 6)),
+        "expected the full reference grid for paths of two, three and four legs"
     );
 }

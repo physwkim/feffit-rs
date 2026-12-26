@@ -10,16 +10,21 @@
 //! Only the `pha/amp/rep/lam/k` arrays and `reff/degen` feed the EXAFS
 //! equation; the rest is metadata reproduced for reporting parity.
 
+use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::feffdat::constants::ktoe;
+use crate::feffdat::interp::CubicSpline;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Potential {
     pub ipot: i64,
+    /// 0 when the file gives no number.
     pub iz: i64,
+    /// NaN when the file gives no number.
     pub rmt: f64,
+    /// NaN when the file gives no number.
     pub rnm: f64,
 }
 
@@ -39,7 +44,9 @@ pub struct GeomAtom {
 /// Parsed contents of one `feffNNNN.dat` file.
 ///
 /// Mirrors the attributes of `larch.xafs.feffdat.FeffDatFile` that the EXAFS
-/// calculation and reporting depend on.
+/// calculation and reporting depend on. χ(k) needs none of the header's values:
+/// `gam_ch`, `vmu`, `vfermi`, `vint` and `rs_int` are NaN when the file gives no
+/// number for them, as Fortran's `******` is none.
 #[derive(Debug, Clone, Default)]
 pub struct FeffDatFile {
     pub filename: Option<String>,
@@ -78,6 +85,55 @@ pub struct FeffDatFile {
     pub amp: Vec<f64>,
 }
 
+/// The part of a file its path's splines are made from.
+pub(crate) const TABLE: &str = "table of amplitudes and phases over a rising k";
+
+const ATOMS: &str = "positions of its atoms";
+
+/// Why a `feffNNNN.dat` file gives no path.
+#[derive(Debug)]
+pub enum FeffDatError {
+    /// The file could not be read.
+    Io { file: PathBuf, source: io::Error },
+    /// The file, or a text of none, lacks a part of a path.
+    Missing {
+        file: Option<String>,
+        part: &'static str,
+    },
+    /// A line of the table of amplitudes and phases, counted from 1, is no
+    /// row of it.
+    Row { file: Option<String>, line: usize },
+}
+
+impl fmt::Display for FeffDatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let FeffDatError::Missing { file, .. } | FeffDatError::Row { file, .. } = self
+            && let Some(file) = file
+        {
+            write!(f, "{file}: ")?;
+        }
+        match self {
+            FeffDatError::Io { file, source } => write!(f, "{}: {source}", file.display()),
+            FeffDatError::Missing { part, .. } => {
+                write!(f, "not a whole FEFF path, it has no {part}")
+            }
+            FeffDatError::Row { line, .. } => write!(
+                f,
+                "line {line}: a row of the amplitudes and phases needs seven numbers"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FeffDatError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            FeffDatError::Io { source, .. } => Some(source),
+            FeffDatError::Missing { .. } | FeffDatError::Row { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Header,
@@ -87,14 +143,40 @@ enum Mode {
 
 impl FeffDatFile {
     /// Read and parse a `feffNNNN.dat` file from disk.
-    pub fn from_path(path: impl AsRef<Path>) -> io::Result<Self> {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
         let p = path.as_ref();
         // Lenient decode: the TITLE line can carry CP949/EUC-KR text from a
         // Korean-typed feff.inp, which a strict UTF-8 read would reject.
-        let text = crate::textio::read_to_string_lenient(p)?;
-        let mut f = Self::parse(&text);
-        f.filename = Some(p.to_string_lossy().into_owned());
+        let text = crate::textio::read_to_string_lenient(p).map_err(|source| FeffDatError::Io {
+            file: p.to_owned(),
+            source,
+        })?;
+        let f = Self::read(&text, Some(p.to_string_lossy().into_owned()))?;
+        f.check()?;
         Ok(f)
+    }
+
+    /// Whether the file has every part a path is computed from.
+    pub(crate) fn check(&self) -> Result<(), FeffDatError> {
+        let columns = [&self.pha, &self.amp, &self.rep, &self.lam];
+        let placed = |a: &GeomAtom| [a.x, a.y, a.z].iter().all(|v| v.is_finite());
+        let part = if self.nleg == 0 || !self.degen.is_finite() || !self.reff.is_finite() {
+            "line of its legs, degeneracy and half length"
+        } else if self.geom.len() < 2 || !self.geom.iter().all(placed) {
+            ATOMS
+        } else if !columns.iter().all(|c| CubicSpline::fits(&self.k, c)) {
+            TABLE
+        } else {
+            return Ok(());
+        };
+        Err(self.lacks(part))
+    }
+
+    pub(crate) fn lacks(&self, part: &'static str) -> FeffDatError {
+        FeffDatError::Missing {
+            file: self.filename.clone(),
+            part,
+        }
     }
 
     /// Largest wavenumber present in the tabulated grid.
@@ -110,8 +192,23 @@ impl FeffDatFile {
     }
 
     /// Parse the textual contents of a `feffNNNN.dat` file.
-    pub fn parse(text: &str) -> Self {
-        let mut f = FeffDatFile::default();
+    pub fn parse(text: &str) -> Result<Self, FeffDatError> {
+        let f = Self::read(text, None)?;
+        f.check()?;
+        Ok(f)
+    }
+
+    /// The file as it is written.
+    fn read(text: &str, filename: Option<String>) -> Result<Self, FeffDatError> {
+        let mut f = FeffDatFile {
+            filename,
+            gam_ch: f64::NAN,
+            vmu: f64::NAN,
+            vfermi: f64::NAN,
+            vint: f64::NAN,
+            rs_int: f64::NAN,
+            ..FeffDatFile::default()
+        };
         let mut mode = Mode::Header;
         let mut pcounter: usize = 0;
         let mut data: Vec<[f64; 7]> = Vec::new();
@@ -142,13 +239,18 @@ impl FeffDatFile {
                 Mode::Header => parse_header_line(&mut f, line),
                 Mode::Path => {
                     pcounter += 1;
-                    parse_path_line(&mut f, line, pcounter);
+                    parse_path_line(&mut f, line, pcounter).map_err(|part| f.lacks(part))?;
                 }
-                Mode::Arrays => {
-                    if let Some(row) = parse_array_row(line) {
-                        data.push(row);
+                Mode::Arrays if line.is_empty() => {}
+                Mode::Arrays => match parse_array_row(line) {
+                    Some(row) => data.push(row),
+                    None => {
+                        return Err(FeffDatError::Row {
+                            file: f.filename,
+                            line: idx + 1,
+                        });
                     }
-                }
+                },
             }
         }
 
@@ -164,7 +266,7 @@ impl FeffDatFile {
         f.rep = col(6);
         f.pha = (0..n).map(|i| f.real_phc[i] + f.pha_feff[i]).collect();
         f.amp = (0..n).map(|i| f.mag_feff[i] * f.red_fact[i]).collect();
-        f
+        Ok(f)
     }
 }
 
@@ -188,6 +290,10 @@ fn starts_word(line: &str, word: &str) -> bool {
     }
 }
 
+fn number(word: Option<&&str>) -> f64 {
+    word.and_then(|w| w.parse().ok()).unwrap_or(f64::NAN)
+}
+
 fn parse_header_line(f: &mut FeffDatFile, line: &str) {
     let is_abs = starts_word(line, "Abs");
     let is_pot = pot_with_index(line).is_some();
@@ -202,8 +308,8 @@ fn parse_header_line(f: &mut FeffDatFile, line: &str) {
             ipot = words.remove(0).parse().unwrap_or(0);
         }
         let iz = words.get(1).and_then(|w| w.parse().ok()).unwrap_or(0);
-        let rmt = words.get(3).and_then(|w| w.parse().ok()).unwrap_or(0.0);
-        let rnm = words.get(5).and_then(|w| w.parse().ok()).unwrap_or(0.0);
+        let rmt = number(words.get(3));
+        let rnm = number(words.get(5));
         if is_abs && let Some(s) = words.get(6) {
             f.shell = (*s).to_string();
         }
@@ -213,7 +319,7 @@ fn parse_header_line(f: &mut FeffDatFile, line: &str) {
         let cleaned = line.replace('=', " ");
         let toks: Vec<&str> = cleaned.split_whitespace().collect();
         if toks.len() >= 2 {
-            f.gam_ch = toks[1].parse().unwrap_or(0.0);
+            f.gam_ch = number(toks.get(1));
             f.exch = toks[2..].join(" ");
         }
     } else if starts_word(line, "Mu") && line.contains('=') {
@@ -221,10 +327,10 @@ fn parse_header_line(f: &mut FeffDatFile, line: &str) {
         let cleaned = line.replace('=', " ").replace("eV", " ");
         let w: Vec<&str> = cleaned.split_whitespace().collect();
         if w.len() >= 8 {
-            f.vmu = w[1].parse().unwrap_or(0.0);
-            f.vfermi = ktoe(w[3].parse().unwrap_or(0.0));
-            f.vint = w[5].parse().unwrap_or(0.0);
-            f.rs_int = w[7].parse().unwrap_or(0.0);
+            f.vmu = number(w.get(1));
+            f.vfermi = ktoe(number(w.get(3)));
+            f.vint = number(w.get(5));
+            f.rs_int = number(w.get(7));
         }
     }
 }
@@ -269,7 +375,7 @@ fn has_z_eq(line: &str) -> bool {
     false
 }
 
-fn parse_path_line(f: &mut FeffDatFile, line: &str, pcounter: usize) {
+fn parse_path_line(f: &mut FeffDatFile, line: &str, pcounter: usize) -> Result<(), &'static str> {
     if pcounter == 1 {
         // 'nleg deg reff rnrmav edge ...'
         let w: Vec<f64> = line
@@ -284,48 +390,43 @@ fn parse_path_line(f: &mut FeffDatFile, line: &str, pcounter: usize) {
             f.rnorman = w[3];
             f.edge = w[4];
         }
-    } else if pcounter > 2 {
-        // 'x y z ipot iz [label] ...'
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.len() < 5 {
-            return;
-        }
-        let x = words[0].parse().unwrap_or(0.0);
-        let y = words[1].parse().unwrap_or(0.0);
-        let z = words[2].parse().unwrap_or(0.0);
-        let ipot = words[3].parse().unwrap_or(0);
-        let iz = words[4].parse().unwrap_or(0);
-        // larch falls back to xraydb.atomic_symbol(iz); the example files always
-        // carry an explicit label, so the table lookup is deferred to a later
-        // milestone (only needed for label-less rows).
-        let label = words
-            .get(5)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("Z{iz}"));
+    } else if pcounter > 2 && !line.is_empty() {
+        let atom = parse_atom(line).ok_or(ATOMS)?;
         if f.geom.is_empty() {
-            f.absorber = Some(label.clone());
+            f.absorber = Some(atom.label.clone());
         }
-        f.geom.push(GeomAtom {
-            label,
-            iz,
-            ipot,
-            mass: crate::feffdat::mass::atomic_mass(iz).unwrap_or(0.0),
-            x,
-            y,
-            z,
-        });
+        f.geom.push(atom);
     }
+    Ok(())
+}
+
+/// `x y z ipot iz [label] ...`
+fn parse_atom(line: &str) -> Option<GeomAtom> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let place = |at: usize| words.get(at)?.parse().ok();
+    let ipot = words.get(3)?.parse().ok()?;
+    let iz = words.get(4)?.parse().ok()?;
+    // larch falls back to xraydb.atomic_symbol(iz); the example files always
+    // carry an explicit label, so the table lookup is deferred to a later
+    // milestone (only needed for label-less rows).
+    let label = words
+        .get(5)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("Z{iz}"));
+    Some(GeomAtom {
+        label,
+        iz,
+        ipot,
+        mass: crate::feffdat::mass::atomic_mass(iz).unwrap_or(0.0),
+        x: place(0)?,
+        y: place(1)?,
+        z: place(2)?,
+    })
 }
 
 fn parse_array_row(line: &str) -> Option<[f64; 7]> {
-    let mut row = [0.0f64; 7];
-    let mut count = 0usize;
-    for tok in line.split_whitespace() {
-        let v: f64 = tok.parse().ok()?;
-        if count < 7 {
-            row[count] = v;
-        }
-        count += 1;
-    }
-    if count == 7 { Some(row) } else { None }
+    let row: Option<Vec<f64>> = (line.split_whitespace())
+        .map(|word| word.parse().ok().filter(|v: &f64| v.is_finite()))
+        .collect();
+    row?.try_into().ok()
 }

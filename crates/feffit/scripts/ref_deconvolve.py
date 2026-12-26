@@ -57,5 +57,5 @@ with open(out, "w") as f:
         arr = getattr(gg, attr)
         f.write(f"{tag}_n {len(arr)!r}\n")
         for i in range(0, len(arr), 10):
-            f.write(f"{tag} {i} {arr[i]!r}\n")
+            f.write(f"{tag} {i} {float(arr[i])!r}\n")
 print(f"wrote {out}")

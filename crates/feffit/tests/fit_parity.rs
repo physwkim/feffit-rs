@@ -186,6 +186,7 @@ impl Ref {
             0.0,
             fitspace,
         )
+        .unwrap()
     }
 }
 
@@ -193,7 +194,7 @@ impl Ref {
 /// script: s02='amp', e0='del_e0', deltar='alpha*reff', sigma2=`sig2_expr`.
 fn wired_path(fname: &str, sig2_expr: &str) -> (FeffPath, PathSpec) {
     let path = FeffPath::from_path(data_dir().join(fname)).unwrap();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.e0 = Spec::Expr("del_e0".into());
     spec.deltar = Spec::Expr("alpha*reff".into());
@@ -267,7 +268,13 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
     // lmdif ULP drift through chi_square ----
     println!(
         "nfev={} info={} chi2={:.8e} red={:.8e} rfac={:.4e} aic={:.6} bic={:.6}",
-        res.nfev, res.info, res.chi_square, res.chi2_reduced, res.rfactor, res.aic, res.bic
+        res.nfev,
+        res.info,
+        res.chi_square,
+        res.chi2_reduced.unwrap(),
+        res.rfactor,
+        res.aic,
+        res.bic
     );
     assert!(rel(res.n_idp, r.stats["n_idp"]) < 1e-12, "n_idp");
     assert!(
@@ -275,7 +282,7 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
         "chi_square"
     );
     assert!(
-        rel(res.chi2_reduced, r.stats["chi2_reduced"]) < 1e-6,
+        rel(res.chi2_reduced.unwrap(), r.stats["chi2_reduced"]) < 1e-6,
         "chi2_reduced"
     );
     assert!(rel(res.rfactor, r.stats["rfactor"]) < 1e-6, "rfactor");
@@ -302,12 +309,12 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // ---- derived (global constraint) parameters: value + propagated stderr ----
@@ -319,12 +326,15 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "derived {name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "derived {name} stderr");
+        assert!(
+            rel(got.stderr.unwrap(), *std) < 1e-4,
+            "derived {name} stderr"
+        );
     }
 
     // ---- path parameters: value (all) + propagated stderr (when larch
@@ -338,7 +348,7 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
     for pp in &res.path_params {
         got_map.insert(
             (pp.dataset, pp.path, pp.name.clone()),
-            (pp.value, pp.stderr),
+            (pp.value, pp.stderr.unwrap()),
         );
     }
     for (di, pi, name, val, std) in &r.path_params {
@@ -378,6 +388,15 @@ fn feffit_multikw_matches_larch() {
     // against the reference's #n_idp).
     assert_eq!(res.ndata, r.stats["ndata"] as usize, "ndata (3 k-weights)");
     assert_eq!(res.ndata % 3, 0, "ndata divisible by the 3 k-weights");
+    assert_two_path_parity(&r, &res);
+}
+
+/// The same fit of the wavelet at k-weight 0, which reads no k window: the
+/// reference's is 0 at every k.
+#[test]
+fn feffit_of_a_wavelet_at_k_weight_0_matches_larch() {
+    let (r, res) = build_and_fit("ref_feffit_w0.txt");
+    assert_eq!((r.tf("dk"), r.ti("kweight")), (0.0, 0));
     assert_two_path_parity(&r, &res);
 }
 
@@ -551,7 +570,7 @@ fn feffit_refine_bkg_matches_larch() {
         "chi_square"
     );
     assert!(
-        rel(res.chi2_reduced, r.stats["chi2_reduced"]) < 1e-6,
+        rel(res.chi2_reduced.unwrap(), r.stats["chi2_reduced"]) < 1e-6,
         "chi2_reduced"
     );
     assert!(rel(res.rfactor, r.stats["rfactor"]) < 1e-6, "rfactor");
@@ -564,19 +583,22 @@ fn feffit_refine_bkg_matches_larch() {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // derived parameter
     for (name, val, std) in &r.derived {
         let got = res.derived.iter().find(|b| &b.name == name).unwrap();
         assert!(rel(got.value, *val) < 1e-6, "derived {name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "derived {name} stderr");
+        assert!(
+            rel(got.stderr.unwrap(), *std) < 1e-4,
+            "derived {name} stderr"
+        );
     }
 
     // background spline coefficients (compare by index; larch names carry an
@@ -593,7 +615,10 @@ fn feffit_refine_bkg_matches_larch() {
     for ((idx, val, std), got) in r.bkg.iter().zip(&got_bkg) {
         println!(
             "bkg{idx:02} value got={:.6e} want={:.6e} | stderr got={:.6e} want={:.6e}",
-            got.value, val, got.stderr, std
+            got.value,
+            val,
+            got.stderr.unwrap(),
+            std
         );
         assert!(
             (got.value - val).abs() < 1e-9 || rel(got.value, *val) < 1e-5,
@@ -601,11 +626,91 @@ fn feffit_refine_bkg_matches_larch() {
             got.value
         );
         assert!(
-            (got.stderr - std).abs() < 1e-9 || rel(got.stderr, *std) < 1e-4,
+            (got.stderr.unwrap() - std).abs() < 1e-9 || rel(got.stderr.unwrap(), *std) < 1e-4,
             "bkg{idx} stderr got={} want={std}",
-            got.stderr
+            got.stderr.unwrap()
         );
     }
+}
+
+/// A fit that refines a background can be run again, on the same sets, on new
+/// ones and without the background, and each gives what larch gives.
+#[test]
+fn a_fit_with_a_refined_background_can_be_run_again() {
+    let r = Ref::load_named("ref_feffit_bkg.txt");
+    let sets = |refine: bool| {
+        let (p1, s1) = wired_path("feff0001.dat", "sig2_1");
+        let (p2, s2) = wired_path("feff0002.dat", "sig2_2");
+        let (k, chi) = (r.blocks["data_k"].clone(), r.blocks["data_chi"].clone());
+        let mut dataset = DataSet::new(k, chi, vec![p1, p2], r.transform());
+        if refine {
+            dataset.enable_refine_bkg();
+        }
+        [FitDataSet {
+            dataset,
+            specs: vec![s1, s2],
+            epsilon_k: Some(r.epsilon_k),
+        }]
+    };
+    let guess = |params: &mut Parameters| {
+        for (name, init) in &r.vars {
+            params.add_var(name, *init);
+        }
+    };
+    let mut params = Parameters::new();
+    guess(&mut params);
+    params.add_expr("alpha_x10", "alpha*10");
+
+    let mut same = sets(true);
+    for sets in [&mut same, &mut sets(true)] {
+        for again in [false, true] {
+            guess(&mut params);
+            let res = feffit(&mut params, sets).unwrap_or_else(|e| panic!("{again}: {e}"));
+            assert_eq!(res.nvarys, r.stats["nvarys"] as usize);
+            assert_eq!(res.nfev, r.stats["nfev"] as i32);
+            assert!(rel(res.chi_square, r.stats["chi_square"]) < 1e-6);
+            for (name, val, std) in &r.best {
+                let got = res.best.iter().find(|b| &b.name == name).unwrap();
+                assert!(rel(got.value, *val) < 1e-6, "{name} value");
+                assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
+                assert_eq!(params.value(name), Some(got.value));
+            }
+        }
+    }
+
+    let from_best = feffit(&mut params, &mut same).expect("a refit from the best fit");
+    assert!(rel(from_best.chi_square, r.stats["chi_square"]) < 1e-6);
+
+    guess(&mut params);
+    let without = Ref::load_named("ref_feffit_fit.txt");
+    let res = feffit(&mut params, &mut sets(false)).expect("a refit without the background");
+    assert_two_path_parity(&without, &res);
+}
+
+/// A variable of the caller's keeps its meaning beside the coefficients of a
+/// refined background.
+#[test]
+fn a_variable_named_as_a_background_coefficient_is_the_callers() {
+    let r = Ref::load_named("ref_feffit_bkg.txt");
+    let (p1, s1) = wired_path("feff0001.dat", "bkg00_ds0");
+    let (p2, s2) = wired_path("feff0002.dat", "sig2_2");
+    let (k, chi) = (r.blocks["data_k"].clone(), r.blocks["data_chi"].clone());
+    let mut dataset = DataSet::new(k, chi, vec![p1, p2], r.transform());
+    dataset.enable_refine_bkg();
+    let mut fds = [FitDataSet {
+        dataset,
+        specs: vec![s1, s2],
+        epsilon_k: Some(r.epsilon_k),
+    }];
+    let mut params = Parameters::new();
+    for (name, init) in &r.vars {
+        let name = if name == "sig2_1" { "bkg00_ds0" } else { name };
+        params.add_var(name, *init);
+    }
+    let res = feffit(&mut params, &mut fds).expect("feffit");
+    assert_eq!(res.nvarys, r.stats["nvarys"] as usize);
+    let (_, sig2_1, _) = r.best.iter().find(|b| b.0 == "sig2_1").unwrap();
+    assert!(rel(params.value("bkg00_ds0").unwrap(), *sig2_1) < 1e-6);
 }
 
 /// Compare one output array against its reference block by peak-relative max
@@ -681,7 +786,7 @@ fn feffit_save_outputs_matches_larch() {
     params.add_expr("alpha_x10", "alpha*10");
 
     feffit(&mut params, &mut fds).expect("feffit");
-    let out = fds[0].dataset.save_outputs(10.0, true);
+    let out = fds[0].dataset.save_outputs(10.0, true).unwrap();
 
     // shared output grids (rstep·arange out to rmax_out; q = linspace(0,kmax+2))
     cmp_array("out_r", &out.data.r, &r.blocks["out_r"], 1e-12);
@@ -707,7 +812,7 @@ fn feffit_sigma2_eins_matches_larch() {
     let r = Ref::load_named("ref_feffit_sigma2.txt");
 
     let path = FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.e0 = Spec::Expr("del_e0".into());
     spec.sigma2 = Spec::Expr("sigma2_eins(temp, theta)".into());
@@ -747,12 +852,12 @@ fn feffit_sigma2_eins_matches_larch() {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // path σ²: value + uncertainty propagated through sigma2_eins
@@ -767,12 +872,12 @@ fn feffit_sigma2_eins_matches_larch() {
         got.value,
         sv,
         rel(got.value, sv),
-        got.stderr,
+        got.stderr.unwrap(),
         ss,
-        rel(got.stderr, ss)
+        rel(got.stderr.unwrap(), ss)
     );
     assert!(rel(got.value, sv) < 1e-6, "sigma2 value");
-    assert!(rel(got.stderr, ss) < 1e-4, "sigma2 stderr");
+    assert!(rel(got.stderr.unwrap(), ss) < 1e-4, "sigma2 stderr");
 }
 
 /// Rust-only consistency check for σ² uncertainty propagated through
@@ -789,8 +894,8 @@ fn feffit_sigma2_debye_propagation_consistent() {
     let r = Ref::load_named("ref_feffit_sigma2.txt");
 
     let path = FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
-    let fdat = path.feffdat.clone();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let fdat = path.feffdat().clone();
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.sigma2 = Spec::Expr("sigma2_debye(temp, thetad)".into());
 
@@ -826,25 +931,28 @@ fn feffit_sigma2_debye_propagation_consistent() {
         .unwrap();
 
     // value: reported σ² must equal sigma2_debye at the best thetad
-    let val_exp = feffit::feffdat::sigma2_debye(300.0, thetad.value, fdat.rnorman, &fdat.geom);
+    let val_exp =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value, fdat.rnorman, &fdat.geom).unwrap();
     assert!(rel(sigma2.value, val_exp) < 1e-9, "debye σ² value");
 
     // stderr: independent single-variable propagation
     let h = 1.0e-3;
-    let sp = feffit::feffdat::sigma2_debye(300.0, thetad.value + h, fdat.rnorman, &fdat.geom);
-    let sm = feffit::feffdat::sigma2_debye(300.0, thetad.value - h, fdat.rnorman, &fdat.geom);
-    let stderr_exp = ((sp - sm) / (2.0 * h)).abs() * thetad.stderr;
+    let sp =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value + h, fdat.rnorman, &fdat.geom).unwrap();
+    let sm =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value - h, fdat.rnorman, &fdat.geom).unwrap();
+    let stderr_exp = ((sp - sm) / (2.0 * h)).abs() * thetad.stderr.unwrap();
     println!(
         "debye σ²: value={:.8e} thetad={:.4}±{:.4} | stderr got={:.6e} expect={:.6e} (rel {:.2e})",
         sigma2.value,
         thetad.value,
-        thetad.stderr,
-        sigma2.stderr,
+        thetad.stderr.unwrap(),
+        sigma2.stderr.unwrap(),
         stderr_exp,
-        rel(sigma2.stderr, stderr_exp)
+        rel(sigma2.stderr.unwrap(), stderr_exp)
     );
     assert!(
-        rel(sigma2.stderr, stderr_exp) < 1e-3,
+        rel(sigma2.stderr.unwrap(), stderr_exp) < 1e-3,
         "debye σ² stderr propagation"
     );
 }
@@ -852,6 +960,31 @@ fn feffit_sigma2_debye_propagation_consistent() {
 /// One Cu path fitted to its own χ(k) at `s02 = 0.9`, `σ² = 0.004`, with
 /// `σ² = sigma2` over the variable `x` guessed at `x0`.
 fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitError> {
+    fit_with_defs(&[], e0, sigma2, x0)
+}
+
+/// [`fit_of_x`] with the definitions `defs` among the parameters.
+fn fit_with_defs(
+    defs: &[(&str, &str)],
+    e0: &str,
+    sigma2: &str,
+    x0: f64,
+) -> Result<FeffitResult, feffit::FitError> {
+    let mut params = Parameters::new();
+    params.add_var("amp", 1.0);
+    params.add_var("x", x0);
+    for (name, expr) in defs {
+        params.add_expr(name, expr);
+    }
+    fit_of(&mut params, e0, sigma2)
+}
+
+/// [`fit_of_x`] of the variables `amp` and `x` of `params`.
+fn fit_of(
+    params: &mut Parameters,
+    e0: &str,
+    sigma2: &str,
+) -> Result<FeffitResult, feffit::FitError> {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let transform = || {
         Transform::new(
@@ -871,10 +1004,11 @@ fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::Fit
             0.0,
             FitSpace::R,
         )
+        .unwrap()
     };
     let path = || FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
     let truth = path();
-    let degen = truth.feffdat.degen;
+    let degen = truth.feffdat().degen;
     let mut model = [FitDataSet {
         dataset: DataSet::new(k.clone(), vec![0.0; k.len()], vec![truth], transform()),
         specs: vec![PathSpec {
@@ -885,11 +1019,11 @@ fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::Fit
         epsilon_k: Some(1.0),
     }];
     feffit::feffit_eval(&mut Parameters::new(), &mut model).unwrap();
-    let chi = model[0].dataset.model_chi_sum();
+    let chi = model[0].dataset.model_chi_sum().unwrap();
+    // What tells the uncertainties.
+    let wiggle = |(i, v): (usize, &f64)| v * (1.0 + 1e-6 * (0.1 * i as f64).sin());
+    let chi = chi.iter().enumerate().map(wiggle).collect();
 
-    let mut params = Parameters::new();
-    params.add_var("amp", 1.0);
-    params.add_var("x", x0);
     let mut fit = [FitDataSet {
         dataset: DataSet::new(k, chi, vec![path()], transform()),
         specs: vec![PathSpec {
@@ -900,7 +1034,87 @@ fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::Fit
         }],
         epsilon_k: None,
     }];
-    feffit(&mut params, &mut fit)
+    feffit(params, &mut fit)
+}
+
+/// lmfit's start on a bound is where its transform is flat: from there it may
+/// keep the value, and has no uncertainty to give.
+#[test]
+fn a_variable_starting_on_a_bound_is_fitted() {
+    let inf = f64::INFINITY;
+    let amp = [
+        (1.0, 0.0, 1.0),
+        (1.0, -inf, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, inf),
+    ];
+    let low = [(0.0, 0.0, 0.02), (0.0, 0.0, inf)];
+    let high = [(0.02, 0.0, 0.02), (0.02, -inf, 0.02)];
+    let starts = (amp.iter().flat_map(|a| low.map(|x| (*a, x))))
+        .chain(amp[..2].iter().flat_map(|a| high.map(|x| (*a, x))));
+    let mut wrong = Vec::new();
+    for (amp, x) in starts {
+        let mut params = Parameters::new();
+        for (name, (start, min, max)) in [("amp", amp), ("x", x)] {
+            params.add_var_bounded(name, start, min, max).unwrap();
+        }
+        let r = fit_of(&mut params, "0", "x").unwrap();
+        let (a, s) = (&r.best[0], &r.best[1]);
+        let found = (a.value - 0.9).abs() < 1e-6 && (s.value - 0.004).abs() < 1e-8;
+        if !(found && a.stderr.is_some() && s.stderr.is_some()) {
+            wrong.push(format!("amp {amp:?}, sigma2 {x:?}: {a:?} {s:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A variable that reaches the paths only through a definition evaluated per
+/// path is fitted, as when the expression is written in the path itself.
+#[test]
+fn a_variable_used_only_in_a_per_path_definition_is_fitted() {
+    let inline = fit_of_x("0", "0.5*x*reff", 1e-3).expect("the inline form fits");
+    let defs = [("ss", "x*reff"), ("half", "0.5*ss")];
+    let defined = fit_with_defs(&defs, "0", "half", 1e-3).expect("the defined form fits");
+    for (a, b) in defined.best.iter().zip(&inline.best) {
+        assert_eq!(a.name, b.name);
+        assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
+        assert!(
+            (a.stderr.unwrap() - b.stderr.unwrap()).abs() < 1e-9,
+            "{}",
+            a.name
+        );
+    }
+    for (a, b) in defined.path_params.iter().zip(&inline.path_params) {
+        assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
+        assert!(
+            (a.stderr.unwrap() - b.stderr.unwrap()).abs() < 1e-9,
+            "{}",
+            a.name
+        );
+    }
+}
+
+/// The search takes σ² below 0, where `exp(-2k²σ²)` overflows.
+#[test]
+fn a_model_that_overflows_names_the_values_it_did_at() {
+    let mut params = Parameters::new();
+    params.add_var("amp", 1e-3);
+    params.add_var("x", 0.02);
+    let ran_off = fit_of(&mut params, "0", "x");
+    for (what, r) in [
+        ("ran off", ran_off),
+        ("sqrt", fit_of_x("0", "sqrt(x)", 1e-3)),
+    ] {
+        let e = r.expect_err(what).to_string();
+        let at = e
+            .split("infinite at the values amp = ")
+            .nth(1)
+            .unwrap_or(&e);
+        let (amp, x) = at.split_once(", x = ").expect(&e);
+        let x = x.split(';').next().unwrap();
+        assert!(amp.parse::<f64>().is_ok(), "{what}: {e}");
+        assert!(x.parse::<f64>().is_ok_and(|x| x < 0.0), "{what}: {e}");
+    }
 }
 
 /// larch (lmfit `nan_policy='raise'`) stops with a ValueError when `sqrt(x)`
@@ -916,13 +1130,13 @@ fn feffit_stops_on_a_nan_model_as_larch_does() {
         assert!(
             matches!(
                 fit_of_x("0", "sqrt(x)", x0),
-                Err(feffit::FitError::NonFinite)
+                Err(feffit::FitError::NonFinite { .. })
             ),
             "sqrt(x) from x = {x0}"
         );
     }
     assert!(matches!(
         fit_of_x("sqrt(x)", "0.004", -1e-3),
-        Err(feffit::FitError::NonFinite)
+        Err(feffit::FitError::NonFinite { .. })
     ));
 }

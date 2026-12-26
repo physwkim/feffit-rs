@@ -9,19 +9,20 @@
 //! significant-component count `nsig`. [`pca_fit`] fits one unknown spectrum
 //! against a trained model, optionally re-scaling the unknown.
 //!
-//! Parity is *not* bit-exact: the eigendecomposition (`np.linalg.eigh`) and the
-//! least-squares solves (`np.linalg.lstsq`) use `nalgebra` (`SymmetricEigen` /
-//! SVD) in place of LAPACK, so results agree to ~1e-11 rather than round-off.
+//! Parity is *not* bit-exact: the eigendecomposition (`np.linalg.eigh`) uses
+//! `nalgebra`'s `SymmetricEigen` and the least-squares solves (`np.linalg.lstsq`)
+//! Jacobi rotations in place of LAPACK, so results agree to ~1e-11 rather than round-off.
 //! Two structural points the test must respect:
 //!   * eigenvector **signs** are arbitrary (LAPACK vs nalgebra may differ), so
 //!     `components` matches larch only up to a per-component sign. Everything
 //!     eigenvalue-derived (`eigenvalues`, `variances`, `ind`, `nsig`) and the
 //!     `mean` are sign-independent, as is `pca_fit`'s `yfit`/`chi_square`/`scale`
 //!     (a component sign flip flips its weight, leaving the product invariant).
-//!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0`; lmfit's
-//!     MINUIT lower-bound transform is reproduced exactly (see `from_internal`).
+//!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0` through
+//!     lmfit's MINUIT lower-bound transform.
 
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, exact_fit};
+use crate::number;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -41,7 +42,8 @@ pub struct PcaModel {
     pub eigenvalues: Vec<f64>,
     /// `eigenvalues / eigenvalues.sum()` (`narr`).
     pub variances: Vec<f64>,
-    /// Malinowski IND statistic (`narr`; larch duplicates the first value).
+    /// Malinowski IND statistic (`narr`; larch duplicates the first value),
+    /// 0 where rounding leaves eigenvalues of 0 below it and larch gives NaN.
     pub ind: Vec<f64>,
     /// suggested number of significant components, `argmin(ind)`.
     pub nsig: usize,
@@ -60,19 +62,21 @@ pub struct PcaFit {
     pub chi_square: f64,
     /// the fitted `scale` (1.0 when `rescale = false`).
     pub data_scale: f64,
+    /// after how many evaluations the search for the scale gave up, with a
+    /// misfit left and the best scale it had by then.
+    pub gave_up: Option<i32>,
 }
 
-/// lmfit's MINUIT lower-bound (`min=0`, `max=inf`) inverse transform: maps the
-/// unbounded internal variable the minimiser sees to the external `scale`.
-fn from_internal(val: f64) -> f64 {
-    // self.min - 1 + sqrt(val*val + 1), with self.min = 0
-    -1.0 + (val * val + 1.0).sqrt()
-}
-
-/// lmfit's forward transform: external `scale` -> internal seed.
-fn to_internal(scale: f64) -> f64 {
-    // sqrt((self._val - self.min + 1)^2 - 1), with self.min = 0
-    ((scale + 1.0).powi(2) - 1.0).sqrt()
+impl PcaFit {
+    /// That the search for the scale gave up.
+    pub fn note(&self) -> Option<String> {
+        self.gave_up.map(|nfev| {
+            format!(
+                "the search for the scale of the unknown gave up after {nfev} evaluations: \
+                 the scale and the weights are the best it had by then"
+            )
+        })
+    }
 }
 
 /// `larch.math.pca.pca_train` (default numpy path).
@@ -87,21 +91,13 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> Result<PcaModel, ReduceError> {
         return Err(ReduceError::TooFewComponents { need: 2, got: narr });
     }
     let nfreq = ydat[0].len();
-    if let Some(row) = ydat.iter().find(|r| r.len() != nfreq) {
-        return Err(ReduceError::LengthMismatch {
-            x: nfreq,
-            y: row.len(),
-        });
-    }
+    number::rows("ydat", ydat, nfreq)?;
     if nfreq < 2 {
         return Err(ReduceError::TooFewPoints {
             region: Region::FitRange,
             need: 2,
             got: nfreq,
         });
-    }
-    if !ydat.iter().flatten().all(|v| v.is_finite()) {
-        return Err(ReduceError::NonFinite);
     }
     let nf = nfreq as f64;
     let na = narr as f64;
@@ -164,7 +160,7 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> Result<PcaModel, ReduceError> {
     for r in 0..narr - 1 {
         let nr = (narr - r - 1) as f64;
         let suffix: f64 = eigenvalues[r..].iter().sum();
-        let indval = (nf * suffix / nr).sqrt() / nr.powi(2);
+        let indval = (nf * suffix.max(0.0) / nr).sqrt() / nr.powi(2);
         if ind.is_empty() {
             ind.push(indval);
         }
@@ -225,15 +221,15 @@ pub fn pca_fit(
     rescale: bool,
 ) -> Result<PcaFit, ReduceError> {
     let nfreq = model.mean.len();
-    if unknown.len() != nfreq {
-        return Err(ReduceError::LengthMismatch {
-            x: nfreq,
-            y: unknown.len(),
-        });
-    }
-    if !unknown.iter().all(|v| v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
+    number::paired(&model.mean, ("unknown", unknown))?;
+    number::finite(
+        "unknown",
+        unknown,
+        0..nfreq,
+        number::squared("a finite number"),
+    )?;
+    number::whole("mean", &model.mean)?;
+    number::rows("components", &model.components, nfreq)?;
     let ncomps = ncomps.min(model.components.len());
 
     // comps = components[:ncomps].T  -> (nfreq, ncomps)
@@ -241,30 +237,36 @@ pub fn pca_fit(
     let mean = DVector::from_row_slice(&model.mean);
     let unk = DVector::from_row_slice(unknown);
 
-    let scale = if rescale {
-        // minimize over the bounded `scale`; the minimiser works on the internal
-        // (unbounded) variable, the residual converts internal -> external.
+    let (scale, gave_up) = if rescale {
+        let bounds = Bounds {
+            min: 0.0,
+            max: f64::INFINITY,
+        };
         let resid = |p: &[f64]| -> Vec<f64> {
-            let sc = from_internal(p[0]);
+            let sc = bounds.to_external(p[0]);
             let b = &unk * sc - &mean;
             let w = lstsq(&comps, &b, None).x;
             let yfit = &comps * &w + &mean;
             (&unk * sc - yfit).iter().copied().collect()
         };
-        let cfg = LmConfig {
+        let cfg = LmfitConfig {
             ftol: 1.0e-5,
             xtol: 1.0e-5,
             gtol: 1.0e-5,
-            // lmfit leastsq default max_nfev = 2000*(nvarys+1); nvarys = 1.
-            maxfev: 2000 * 2,
             epsfcn: 1.0e-5,
-            factor: 100.0,
         };
-        let seed = [to_internal(1.0)];
-        let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;
-        from_internal(result.x[0])
+        let seed = [bounds.to_internal(1.0)];
+        let result = bounded_leastsq(
+            |p| Ok(resid(p)),
+            &seed,
+            &[bounds],
+            &cfg,
+            || ReduceError::NonFinite,
+        )?;
+        let (best, gave_up) = result.search.best().ok_or(ReduceError::NonFinite)?;
+        (bounds.to_external(best[0]), gave_up)
     } else {
-        1.0
+        (1.0, None)
     };
 
     let ydat_scaled = &unk * scale;
@@ -284,6 +286,7 @@ pub fn pca_fit(
         ReduceError::DependentComponents { rank, ncomps }
     })?;
     let yfit = &comps * &w + &mean;
+    let misfit = chi_square / ydat_scaled.norm_squared();
 
     Ok(PcaFit {
         weights: w.iter().copied().collect(),
@@ -291,5 +294,6 @@ pub fn pca_fit(
         ydat: ydat_scaled.iter().copied().collect(),
         chi_square,
         data_scale: scale,
+        gave_up: gave_up.filter(|_| !exact_fit(misfit)),
     })
 }

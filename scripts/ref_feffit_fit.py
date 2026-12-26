@@ -6,11 +6,14 @@ fit with five unbounded global variables, two of which feed path parameters
 through expressions (`deltar = 'alpha*reff'` exercises the per-path `reff`
 symbol). Emits the synthesized data, the best-fit values + uncertainties, and
 the rescaled fit statistics (chi_square, reduced, rfactor, aic, bic) consumed by
-`crates/feffit/tests/parity.rs`.
+`crates/feffit/tests/fit_parity.rs`.
 
 Unbounded variables are used deliberately so lmfit's internal<->external
 parameter transform is the identity and the fit reduces to a plain
 scipy/MINPACK leastsq on the variables — matching the Rust `lm` port directly.
+
+The same fit is also made of the wavelet at k-weight 0, through a Kaiser window
+without a taper: 0 at every k, which larch reads there only at other k-weights.
 
 Run from the repo root with the project venv (xraylarch installed):
     .venv/bin/python scripts/ref_feffit_fit.py
@@ -18,6 +21,7 @@ Run from the repo root with the project venv (xraylarch installed):
 import numpy as np
 from lmfit import Parameters
 from larch import Group
+from larch.fitting import guess, param, param_group
 from larch.xafs import feffpath, feffit_transform, feffit_dataset, feffit
 from larch.xafs.feffdat import ff2chi
 
@@ -53,6 +57,11 @@ TRANSFORM = dict(
     nfft=2048, kstep=KSTEP, fitspace="r",
 )
 
+FITS = {
+    "ref_feffit_fit.txt": TRANSFORM,
+    "ref_feffit_w0.txt": dict(TRANSFORM, kweight=0, dk=0.0, fitspace="w"),
+}
+
 
 def synth_data():
     k = KSTEP * np.arange(NPTS)
@@ -61,17 +70,16 @@ def synth_data():
     return k, g.chi
 
 
-def run_fit(k, chi):
-    trans = feffit_transform(**TRANSFORM)
+def run_fit(k, chi, transform):
+    trans = feffit_transform(**transform)
     data = Group(k=k, chi=chi)
     paths = [feffpath(f"{DATADIR}/{f}", **w) for f, w in zip(PATHFILES, PATH_WIRING)]
     ds = feffit_dataset(data=data, paths=paths, transform=trans, epsilon_k=EPSILON_K)
 
-    params = Parameters()
-    for name, val in VAR_INIT.items():
-        params.add(name, value=val, vary=True)
-    for name, expr in DERIVED.items():
-        params.add(name, expr=expr)
+    params = param_group(
+        **{name: guess(val) for name, val in VAR_INIT.items()},
+        **{name: param(expr) for name, expr in DERIVED.items()},
+    )
 
     result = feffit(params, ds)
     return result
@@ -81,13 +89,13 @@ def fmt(v):
     return repr(float(v))
 
 
-def write_ref(k, chi, result):
+def write_ref(file, transform, k, chi, result):
     var_names = list(VAR_INIT.keys())
     lines = []
-    lines.append(f"#fitspace {TRANSFORM['fitspace']}")
+    lines.append(f"#fitspace {transform['fitspace']}")
     for key in ("kmin", "kmax", "kweight", "dk", "window",
                 "rmin", "rmax", "dr", "rwindow", "nfft", "kstep"):
-        lines.append(f"#transform {key} {TRANSFORM[key]}")
+        lines.append(f"#transform {key} {transform[key]}")
     lines.append(f"#epsilon_k {fmt(EPSILON_K)}")
     for name, val in VAR_INIT.items():
         lines.append(f"#var {name} {fmt(val)}")
@@ -118,8 +126,8 @@ def write_ref(k, chi, result):
     for di, dsi in enumerate(result.datasets):
         for pi, (label, path) in enumerate(dsi.paths.items()):
             path.store_feffdat()
-            for pname in ("degen", "s02", "e0", "ei",
-                          "deltar", "sigma2", "third", "fourth"):
+            lines.append(f"#pathparam {di} {pi} degen {fmt(path.degen)} nan")
+            for pname in ("s02", "e0", "ei", "deltar", "sigma2", "third", "fourth"):
                 obj = path.params[path.pathpar_name(pname)]
                 std = obj.stderr if obj.stderr is not None else float("nan")
                 lines.append(
@@ -133,9 +141,9 @@ def write_ref(k, chi, result):
     lines.extend(fmt(v) for v in chi)
     lines.append("#end")
 
-    with open(f"{DATADIR}/ref_feffit_fit.txt", "w") as fh:
+    with open(f"{DATADIR}/{file}", "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    print(f"wrote ref_feffit_fit.txt")
+    print(f"wrote {file}")
     print(f"  nfev={result.nfev} nvarys={result.nvarys} ndata={result.ndata} "
           f"n_idp={result.n_independent:.4f}")
     print(f"  chi_square={result.chi_square:.6g} reduced={result.chi2_reduced:.6g} "
@@ -148,8 +156,8 @@ def write_ref(k, chi, result):
 
 def main():
     k, chi = synth_data()
-    result = run_fit(k, chi)
-    write_ref(k, chi, result)
+    for file, transform in FITS.items():
+        write_ref(file, transform, k, chi, run_fit(k, chi, transform))
 
 
 if __name__ == "__main__":

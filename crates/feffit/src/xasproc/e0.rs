@@ -5,11 +5,8 @@
 
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    SmoothForm, dmude, find_energy_step as fes, remove_dups, remove_nans2, smooth,
+    SmoothForm, dmude, find_energy_step as fes, nudge_repeats, remove_nans2, smooth,
 };
-
-/// Smallest tolerated energy step, in eV (`larch.xafs.xafsutils.TINY_ENERGY`).
-const TINY_ENERGY: f64 = 0.00050;
 
 /// Fewest finite points [`find_e0`] accepts: its refinement window `[3, n-3)`
 /// must keep more than `2·3` points in order for [`finde0`] to search.
@@ -26,11 +23,7 @@ pub fn find_energy_step(energy: &[f64]) -> f64 {
 /// this returns `0..n-1` (dropping the final point).
 fn ordered_indices(en: &[f64]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..en.len()).collect();
-    idx.sort_by(|&i, &j| {
-        en[i]
-            .partial_cmp(&en[j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    idx.sort_by(|&i, &j| en[i].total_cmp(&en[j]));
     (0..idx.len().saturating_sub(1))
         .filter(|&i| idx[i + 1] as i64 - idx[i] as i64 == 1)
         .collect()
@@ -46,7 +39,7 @@ fn finde0(
     estep: Option<f64>,
     use_smooth: bool,
 ) -> Result<(f64, usize, f64), ReduceError> {
-    let en_dd = remove_dups(energy, TINY_ENERGY);
+    let en_dd = nudge_repeats(energy);
     let ordered = ordered_indices(&en_dd);
     let en: Vec<f64> = ordered.iter().map(|&i| en_dd[i]).collect();
     let mu: Vec<f64> = ordered.iter().map(|&i| mu_input[i]).collect();

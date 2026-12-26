@@ -117,6 +117,7 @@ impl Ref {
             0.0,
             fitspace,
         )
+        .unwrap()
     }
 
     fn dataset(&self) -> DataSet {
@@ -159,10 +160,10 @@ fn check_rel(label: &str, got: f64, want: f64, rtol: f64) {
 fn run_residual_case(file: &str) {
     let r = Ref::load(file);
     let mut ds = r.dataset();
-    ds.prepare_fit(Some(r.f("epsilon_k")));
+    ds.prepare_fit(Some(r.f("epsilon_k"))).unwrap();
 
     // model chi(k) from ff2chi
-    let resid = ds.residual(false);
+    let resid = ds.residual(false).unwrap();
 
     // epsilon_r and n_idp (pure arithmetic) should match closely
     check_rel(
@@ -199,8 +200,8 @@ fn residual_w_matches_larch() {
     // the peak magnitude rather than an absolute floor.
     let r = Ref::load("ref_feffit_w.txt");
     let mut ds = r.dataset();
-    ds.prepare_fit(Some(r.f("epsilon_k")));
-    let resid = ds.residual(false);
+    ds.prepare_fit(Some(r.f("epsilon_k"))).unwrap();
+    let resid = ds.residual(false).unwrap();
 
     check_rel("ref_feffit_w.txt n_idp", ds.n_idp(), r.f("n_idp"), 1e-12);
 
@@ -226,8 +227,8 @@ fn model_chi_matches_larch() {
     // verify the summed model chi(k) itself (ff2chi over the model paths)
     let r = Ref::load("ref_feffit_r.txt");
     let mut ds = r.dataset();
-    ds.prepare_fit(Some(r.f("epsilon_k")));
-    let model_chi = ds.model_chi_sum();
+    ds.prepare_fit(Some(r.f("epsilon_k"))).unwrap();
+    let model_chi = ds.model_chi_sum().unwrap();
     check_close("model_chi", &model_chi, r.blk("model_chi"), 1e-9);
 }
 
@@ -235,9 +236,10 @@ fn model_chi_matches_larch() {
 fn estimate_noise_matches_larch() {
     let r = Ref::load("ref_feffit_noise.txt");
     let mut ds = r.dataset();
-    ds.prepare_fit(Some(r.f("epsilon_k"))); // sets chi_interp
+    ds.prepare_fit(Some(r.f("epsilon_k"))).unwrap(); // sets chi_interp
     let chi = ds.chi_interp().to_vec();
-    ds.estimate_noise(&chi, r.f("rmin_noise"), r.f("rmax_noise"));
+    ds.estimate_noise(&chi, r.f("rmin_noise"), r.f("rmax_noise"))
+        .unwrap();
     check_rel(
         "est_epsilon_k",
         ds.epsilon_k()[0],

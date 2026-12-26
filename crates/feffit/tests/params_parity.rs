@@ -177,3 +177,138 @@ fn cycle_is_detected() {
     p.add_expr("b", "a * 2");
     assert!(p.update_constraints().is_err(), "expected a cycle error");
 }
+
+/// An expression of 400 numbers, names and signs is evaluated and
+/// differentiated in the stack of a thread, whatever they nest; a longer one is
+/// refused.
+#[test]
+fn the_longest_expression_is_evaluated_and_a_longer_one_refused() {
+    let nested = |open: &str, close: &str, n: usize| open.repeat(n) + "a" + &close.repeat(n);
+    let of = |src: String| {
+        let mut p = Parameters::new();
+        p.add_var("a", 1.0);
+        p.add_expr("b", &src);
+        p.update_constraints()?;
+        p.value_grads().map(|g| g["b"].0)
+    };
+    for (open, close, longest, value) in [
+        ("(", ")", 199, 1.0),
+        ("-", "", 399, -1.0),
+        ("", "**a", 199, 1.0),
+        ("", "+a", 199, 200.0),
+        ("abs(", ")", 133, 1.0),
+    ] {
+        assert_eq!(of(nested(open, close, longest)), Ok(value), "{open}{close}");
+        let refused = of(nested(open, close, longest + 1))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("more than the 400"), "{refused}");
+    }
+}
+
+/// The functions of `call_func` and the operators of `BinOp`, each as the
+/// definition of its value for `u` and `v`.
+fn forms() -> Vec<String> {
+    let of = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/params/expr.rs");
+    let source = std::fs::read_to_string(of).unwrap().replace("\r\n", "\n");
+    let body = |from: &str| {
+        let body = source.split_once(from).expect(from).1;
+        body.split_once("\n}\n").unwrap().0.to_owned()
+    };
+    let mut forms = Vec::new();
+    for arm in body("fn call_func(").lines() {
+        let Some((names, _)) = arm.split_once("\" =>") else {
+            continue;
+        };
+        for name in names.split('|').map(|n| n.trim().trim_matches('"')) {
+            let of = |args: &str| format!("{name}({args})");
+            let one = value(&of("u"), &[("u", 0.5)]).is_some();
+            forms.push(of(if one { "u" } else { "u, v" }));
+        }
+    }
+    for op in body("pub enum BinOp {").split(',').map(str::trim) {
+        let sign = match op {
+            "" => continue,
+            "Add" => "+",
+            "Sub" => "-",
+            "Mul" => "*",
+            "Div" => "/",
+            "Rem" => "%",
+            "Pow" => "**",
+            other => panic!("no sign for {other}"),
+        };
+        forms.push(format!("u {sign} v"));
+    }
+    forms
+}
+
+fn value(src: &str, of: &[(&str, f64)]) -> Option<f64> {
+    let sym = of.iter().map(|&(n, v)| (n.to_owned(), v)).collect();
+    parse(src)
+        .unwrap()
+        .eval(&sym)
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// Next to a variable, and as one argument with the variable as the other,
+/// what is fixed adds nothing to the slope. That with the fixed one itself may
+/// be infinite, as of `sqrt` at 0 and `asin` at 1.
+#[test]
+fn what_is_fixed_takes_no_slope_from_the_variables() {
+    let fixed = [-1.0, 0.0, 1.0, 2.0];
+    let mut wrong = Vec::new();
+    let forms = forms();
+    let mut slope = |src: &str, u: Option<f64>, v: Option<f64>, want: f64| {
+        let mut p = Parameters::new();
+        p.add_var("x", 0.7);
+        for (name, at) in [("u", u), ("v", v)] {
+            match at {
+                Some(at) => p.add_fixed(name, at),
+                None => p.add_expr(name, "x"),
+            };
+        }
+        p.add_expr("z", src);
+        p.update_constraints().unwrap();
+        let got = p.value_grads().unwrap()["z"].1[0];
+        let near = (got - want).abs() < 1e-8;
+        if !near {
+            wrong.push(format!("{src} at {u:?} {v:?}: {got}, not {want}"));
+        }
+    };
+    for form in &forms {
+        let mut checked = 0;
+        for u in fixed {
+            for v in fixed {
+                if value(form, &[("u", u), ("v", v)]).is_some() {
+                    slope(&format!("3*x + {form}"), Some(u), Some(v), 3.0);
+                    checked += 1;
+                }
+            }
+            for (at, other) in [("u", "v"), ("v", "u")] {
+                let of = |x: f64| value(form, &[(at, u), (other, x)]);
+                if let (true, Some(up), Some(down)) =
+                    (form.contains('v'), of(0.7 + 1e-6), of(0.7 - 1e-6))
+                {
+                    let want = (up - down) / 2e-6;
+                    let of = |name| (name == at).then_some(u);
+                    slope(form, of("u"), of("v"), want);
+                }
+            }
+        }
+        assert!(checked > 0, "{form} has no value at any of {fixed:?}");
+    }
+    for constant in [
+        "u*x",
+        "x*u",
+        "u/x",
+        "-u*x",
+        "1 - x**u",
+        "1 - pow(x, u)",
+        "(x - 0.7)**u - 1",
+    ] {
+        slope(&format!("3*x + sqrt({constant})"), Some(0.0), None, 3.0);
+    }
+    assert!(forms.len() > 6, "{forms:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

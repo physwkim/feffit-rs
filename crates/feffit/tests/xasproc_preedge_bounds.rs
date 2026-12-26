@@ -55,9 +55,25 @@ fn norm_range_starting_below_the_third_point_is_an_error() {
 fn norm_range_starting_at_the_third_point_widens_like_larch() {
     let (energy, mu) = step_spectrum();
     // p1 = 2, p2 = 3: larch fits a constant to [p1 - 2, p2) = the first three
-    // points.
-    let pe = pre_edge(&energy, &mu, &params(energy[3], -2.0, 0.0)).unwrap();
+    // points, the pre-edge line's own.
+    let mut p = params(energy[3], -2.0, 0.0);
+    p.step = Some(0.9);
+    let pe = pre_edge(&energy, &mu, &p).unwrap();
     assert_eq!(pe.nnorm, 0);
     assert_eq!(pe.norm1, -2.0);
     assert!(pe.norm.iter().all(|v| v.is_finite()));
+}
+
+/// Boundary on the points a post-edge polynomial is fitted to: five determine
+/// a quartic, six the quintic asked for.
+#[test]
+fn a_post_edge_polynomial_has_fewer_powers_than_points() {
+    let (energy, mu) = step_spectrum();
+    for (points, nnorm) in [(5, 4), (6, 5)] {
+        let mut p = params(7020.0, 20.0, 20.0 + 2.0 * points as f64);
+        p.nnorm = Some(5);
+        let pe = pre_edge(&energy, &mu, &p).unwrap();
+        assert!((pe.edge_step - 0.9).abs() < 0.1, "{}", pe.edge_step);
+        assert_eq!(pe.nnorm, nnorm, "{points} points");
+    }
 }

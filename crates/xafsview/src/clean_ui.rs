@@ -7,9 +7,15 @@
 //! the undo stack, so this module borrows no session state.
 
 use eframe::egui;
-use feffit::xasdata::{RangeSide, SmoothForm, XasGroup};
+use feffit::xasdata::{RangeSide, SmoothForm};
 
-use crate::group_remap::GroupRemap;
+use crate::limit::Limit;
+use crate::same::same_values;
+use crate::session::Stamp;
+
+/// The spike threshold (robust σ) and the smoothing width (eV).
+pub const NSIG: Limit<f64> = Limit::new("nsig", 2.0..=100.0);
+pub const SIGMA: Limit<f64> = Limit::new("sigma", 0.1..=20.0);
 
 /// What the dialog is asking the app to do to the current group this frame.
 pub enum CleanAction {
@@ -33,67 +39,22 @@ pub enum CleanAction {
     Undo,
 }
 
-/// Pre-edit snapshots for Edit-μ(E) Undo, each tagged with the index of the
-/// group it was taken from (most recent last), so Undo only ever restores a
-/// group from its own snapshot.
-#[derive(Default)]
-pub struct CleanUndo {
-    entries: Vec<(usize, XasGroup)>,
-}
-
-impl CleanUndo {
-    const CAP: usize = 32;
-
-    pub fn push(&mut self, group: usize, snapshot: XasGroup) {
-        self.entries.push((group, snapshot));
-        if self.entries.len() > Self::CAP {
-            self.entries.remove(0);
-        }
-    }
-
-    /// Take the most recent snapshot of `group`.
-    pub fn pop(&mut self, group: usize) -> Option<XasGroup> {
-        let i = self.entries.iter().rposition(|(g, _)| *g == group)?;
-        Some(self.entries.remove(i).1)
-    }
-
-    pub fn has(&self, group: usize) -> bool {
-        self.entries.iter().any(|(g, _)| *g == group)
-    }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    /// Follow a change to the session's group list: snapshots stay with their
-    /// groups, and those of removed groups are dropped.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.entries.retain_mut(|(g, _)| match remap.index(*g) {
-            Some(i) => {
-                *g = i;
-                true
-            }
-            None => false,
-        });
-    }
-}
-
 /// Editable parameters and visibility for the Edit-μ(E) window.
 pub struct EditXmuState {
     /// Whether the window is shown.
     pub open: bool,
     /// Automatic spike-detection threshold, in robust σ of the rolling window.
-    auto_nsig: f64,
+    pub(crate) auto_nsig: f64,
     deglitch_e: f64,
-    range_side: RangeSide,
+    pub(crate) range_side: RangeSide,
     range1: f64,
     range2: f64,
     trim_lo: f64,
     trim_hi: f64,
-    smooth_sigma: f64,
-    smooth_form: SmoothForm,
-    /// The label of the group the energy widgets were seeded from, once seeded.
-    seeded: Option<String>,
+    pub(crate) smooth_sigma: f64,
+    pub(crate) smooth_form: SmoothForm,
+    /// The group and its energy span the energy widgets were seeded from.
+    seeded: Option<(Stamp, f64, f64)>,
 }
 
 impl Default for EditXmuState {
@@ -115,14 +76,17 @@ impl Default for EditXmuState {
 }
 
 impl EditXmuState {
-    /// Seed the energy-valued widgets from `label`'s `[lo, hi]` span, unless
-    /// already seeded for that group. Called every frame the window is shown:
-    /// repeated calls for the same group keep the user's typed values, while a
-    /// group switch re-seeds — stale energies from another scan would
-    /// otherwise silently target the wrong points (the deglitch/trim actions
-    /// snap to the *nearest* point, so they never error out of range).
-    pub fn seed_span(&mut self, label: &str, lo: f64, hi: f64) {
-        if self.seeded.as_deref() == Some(label) {
+    /// Seed the energy-valued widgets from the `[lo, hi]` span of the group of
+    /// `of`, unless already seeded for that group and span. Called every frame
+    /// the window is shown: repeated calls keep the user's typed values, while
+    /// a group switch re-seeds — stale energies from another scan would
+    /// otherwise silently target the wrong points (the deglitch actions snap
+    /// to the *nearest* point).
+    pub fn seed_span(&mut self, of: Stamp, lo: f64, hi: f64) {
+        if self
+            .seeded
+            .is_some_and(|(s, l, h)| s.same_group(of) && same_values(&[l, h], &[lo, hi]))
+        {
             return;
         }
         let mid = 0.5 * (lo + hi);
@@ -131,13 +95,7 @@ impl EditXmuState {
         self.range2 = mid + (hi - mid) * 0.25;
         self.trim_lo = lo;
         self.trim_hi = hi;
-        self.seeded = Some(label.to_owned());
-    }
-
-    /// Allow the next seed to re-seed even for the same group (call after
-    /// loading/reloading data, whose span may have changed).
-    pub fn reset_seed(&mut self) {
-        self.seeded = None;
+        self.seeded = Some((of, lo, hi));
     }
 
     /// Render the window. Returns a [`CleanAction`] when an action button is
@@ -176,9 +134,8 @@ impl EditXmuState {
                 ui.horizontal(|ui| {
                     ui.label("auto");
                     ui.add(
-                        egui::DragValue::new(&mut self.auto_nsig)
+                        crate::widgets::bounded(&mut self.auto_nsig, NSIG.range)
                             .speed(0.5)
-                            .range(2.0..=100.0)
                             .suffix(" σ"),
                     )
                     .on_hover_text(
@@ -218,7 +175,7 @@ impl EditXmuState {
                 // --- Deglitch (manual point / range removal) ------------------
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.deglitch_e)
+                        crate::widgets::number(&mut self.deglitch_e)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -251,13 +208,13 @@ impl EditXmuState {
                         .response
                         .on_hover_text("remove the points above, below or between");
                     ui.add(
-                        egui::DragValue::new(&mut self.range1)
+                        crate::widgets::number(&mut self.range1)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
                     ui.add_enabled(
                         self.range_side == RangeSide::Between,
-                        egui::DragValue::new(&mut self.range2)
+                        crate::widgets::number(&mut self.range2)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -276,13 +233,13 @@ impl EditXmuState {
                 ui.horizontal(|ui| {
                     ui.label("keep");
                     ui.add(
-                        egui::DragValue::new(&mut self.trim_lo)
+                        crate::widgets::number(&mut self.trim_lo)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
                     ui.label("…");
                     ui.add(
-                        egui::DragValue::new(&mut self.trim_hi)
+                        crate::widgets::number(&mut self.trim_hi)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -294,7 +251,10 @@ impl EditXmuState {
                 ui.separator();
                 // --- Smoothing -----------------------------------------------
                 ui.heading("Smoothing");
-                ui.add(egui::Slider::new(&mut self.smooth_sigma, 0.1..=20.0).text("width σ (eV)"));
+                ui.add(
+                    crate::widgets::slider(&mut self.smooth_sigma, SIGMA.range)
+                        .text("width σ (eV)"),
+                );
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Lorentzian, "Lorentzian");
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Gaussian, "Gaussian");
@@ -323,35 +283,5 @@ fn side_name(s: RangeSide) -> &'static str {
         RangeSide::Above => "above",
         RangeSide::Below => "below",
         RangeSide::Between => "between",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn group(label: &str) -> XasGroup {
-        XasGroup::from_mu(label, vec![1.0, 2.0], vec![0.1, 0.2])
-    }
-
-    #[test]
-    fn undo_restores_only_the_group_a_snapshot_was_taken_from() {
-        let mut undo = CleanUndo::default();
-        undo.push(0, group("A"));
-        assert!(!undo.has(1) && undo.pop(1).is_none(), "B has no history");
-        assert_eq!(undo.pop(0).map(|g| g.label), Some("A".to_owned()));
-    }
-
-    #[test]
-    fn snapshots_follow_their_group_when_another_is_removed() {
-        let mut undo = CleanUndo::default();
-        undo.push(0, group("A"));
-        undo.push(2, group("C"));
-        undo.remap_groups(GroupRemap::Removed(0));
-        assert!(!undo.has(0) && !undo.has(2));
-        assert_eq!(undo.pop(1).map(|g| g.label), Some("C".to_owned()));
-        undo.push(0, group("B"));
-        undo.remap_groups(GroupRemap::Cleared);
-        assert!(!undo.has(0));
     }
 }

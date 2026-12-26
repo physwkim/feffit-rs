@@ -5,31 +5,48 @@
 //! FEFF10) and `rsplot` for plotting. This binary is the GUI shell; the data
 //! model lives in the `xasdata` crate and the math in the other workspace crates.
 
+mod align_ui;
 mod analysis_ui;
 mod app;
 mod atoms_ui;
 mod calc_ui;
 mod chi_io;
 mod clean_ui;
+mod data_type_ui;
+mod desktop;
+mod difference_ui;
+mod e0_ui;
+mod edge;
+mod failures;
 mod feffit_batch;
 mod feffit_ui;
 mod file_browser;
 mod fonts;
-mod group_remap;
+mod group_tools;
+mod group_values_ui;
 mod import;
 mod insitu_ui;
 mod jobs;
+mod limit;
 mod mback_ui;
 mod mcp;
+mod merge_ui;
 mod open_data;
+mod outputs;
+mod peak_fit_ui;
 mod peakfit;
 mod plot;
 mod plot_data;
 mod plot_files;
+mod rebin_ui;
 mod reduce_ui;
+mod same;
 mod scene3d;
+mod selfabs_ui;
+mod session;
 mod status_log;
 mod timeres_ui;
+mod watcher_ui;
 mod wavelet;
 mod widgets;
 mod window;
@@ -64,9 +81,8 @@ fn mcp_port_arg() -> Option<u16> {
 
 fn main() -> eframe::Result {
     // First, before anything else: FEFF10 runs each stage in a fresh process,
-    // and where it cannot fork (Windows; macOS once AppKit is up) it re-executes
-    // this very binary as a single-stage worker. In that worker this call runs
-    // the stage and exits; in the GUI process it just arms the hook.
+    // this very binary re-executed as a single-stage worker. In that worker this
+    // call runs the stage and exits; in the GUI process it just arms the hook.
     feffit::feffrun::init_worker();
 
     let mcp_port = mcp_port_arg();

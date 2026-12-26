@@ -8,16 +8,12 @@
 //! grid built from the data step, using a cubic spline (FITPACK `splrep(s=0)`)
 //! for interpolation with larch's endpoint extrapolation.
 
+use crate::number::{curve, require, size};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    convolve_full, convolve_valid, interp_cubic, py_slice, remove_dups, solve_linear,
+    MAX_GRID, convolve_full, convolve_valid, gaussian, grid_len, interp_cubic, lorentzian,
+    nudge_repeats, solve_linear,
 };
-
-const TINY_ENERGY: f64 = 0.00050;
-/// lmfit `s2pi` = sqrt(2*pi).
-const S2PI: f64 = 2.506_628_274_631_000_2;
-/// lmfit `tiny` floor used in the line-shape denominators.
-const LS_TINY: f64 = 1.0e-15;
 
 /// Peak shape used by the (de)convolution kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,18 +23,6 @@ pub enum DeconvForm {
     Lorentzian,
     /// `lmfit.lineshapes.gaussian`.
     Gaussian,
-}
-
-/// `lmfit.lineshapes.gaussian(x, amplitude=1, center, sigma)`.
-fn gaussian(x: f64, center: f64, sigma: f64) -> f64 {
-    (1.0 / (LS_TINY).max(S2PI * sigma))
-        * (-(x - center) * (x - center) / (LS_TINY).max(2.0 * sigma * sigma)).exp()
-}
-
-/// `lmfit.lineshapes.lorentzian(x, amplitude=1, center, sigma)`.
-fn lorentzian(x: f64, center: f64, sigma: f64) -> f64 {
-    let t = (x - center) / (LS_TINY).max(sigma);
-    (1.0 / (1.0 + t * t)) / (LS_TINY).max(std::f64::consts::PI * sigma)
 }
 
 fn kernel(form: DeconvForm, x: &[f64], sigma: f64) -> Vec<f64> {
@@ -93,9 +77,15 @@ fn deconvolve_quotient(signal: &[f64], divisor: &[f64]) -> Vec<f64> {
 }
 
 /// `larch.math.savitzky_golay(y, window, order, deriv=0)`: polynomial-window
-/// smoothing with edge reflection. `pinv` of the Vandermonde is computed via the
-/// normal equations (well-conditioned for the small window).
-fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
+/// smoothing with edge reflection, one value out for each of `y`. `pinv` of the
+/// Vandermonde is computed via the normal equations (well-conditioned for the
+/// small window). Data no longer than half the window have no reflection to
+/// fill it, and are refused.
+pub(crate) fn savitzky_golay(
+    y: &[f64],
+    window: usize,
+    order: usize,
+) -> Result<Vec<f64>, ReduceError> {
     let mut window = window;
     if window < order + 2 {
         window = order + 3;
@@ -104,6 +94,14 @@ fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
         window += 1;
     }
     let half = (window - 1) / 2;
+    let n = y.len();
+    if n <= half {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Smoothing,
+            need: half + 1,
+            got: n,
+        });
+    }
     let np1 = order + 1;
 
     // B^T B where B[k][i] = kv^i, kv in -half..=half
@@ -138,24 +136,20 @@ fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
         })
         .collect();
 
-    // Edge reflection with numpy's slices, which shorten on data shorter than
-    // the window; the caller's length check then refuses it, as larch's does.
-    let n = y.len();
-    let half = half as i64;
     let (first, last) = (y[0], y[n - 1]);
-    let mut padded: Vec<f64> = y[py_slice(n, 1, half + 1)]
+    let mut padded: Vec<f64> = y[1..=half]
         .iter()
         .rev()
         .map(|v| first - (v - first).abs())
         .collect();
     padded.extend_from_slice(y);
     padded.extend(
-        y[py_slice(n, -half - 1, -1)]
+        y[n - 1 - half..n - 1]
             .iter()
             .rev()
             .map(|v| last + (v - last).abs()),
     );
-    convolve_valid(&m, &padded)
+    Ok(convolve_valid(&m, &padded))
 }
 
 /// Tunable inputs to [`xas_deconvolve`].
@@ -190,8 +184,8 @@ impl Default for DeconvParams {
 
 /// `larch.xafs.deconvolve.xas_deconvolve`: sharpen `norm(E)` by deconvolving a
 /// peak shape. Returns `deconv` on the input energy grid. Fails, as larch does,
-/// on an empty spectrum or one [`interp_cubic`] refuses, including a grid
-/// shorter than the smoothing window.
+/// on an empty spectrum or one [`interp_cubic`] refuses, and on a grid no
+/// longer than half the smoothing window.
 pub fn xas_deconvolve(
     energy: &[f64],
     norm: &[f64],
@@ -203,10 +197,15 @@ pub fn xas_deconvolve(
             y: norm.len(),
         });
     }
+    curve(("energy", energy), ("norm", norm))?;
+    size("esigma", p.esigma)?;
+    size("eshift", p.eshift)?;
+    let order = "a whole number between 0 and 10";
+    require(!p.smooth || p.sgorder <= 10, "sgorder", order)?;
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
-    let en0 = remove_dups(energy, TINY_ENERGY);
+    let en0 = nudge_repeats(energy);
     let Some(&first) = en0.first() else {
         return Err(ReduceError::TooFewPoints {
             region: Region::Spectrum,
@@ -222,7 +221,7 @@ pub fn xas_deconvolve(
         .fold(f64::INFINITY, f64::min);
     let estep = estep1.max(0.01 * ((min_step * 100.0) as i64 as f64));
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let mut npts = 1 + (enmax / estep) as usize;
+    let mut npts = 1usize.saturating_add((enmax / estep) as usize);
     let mut estep = estep;
     if npts > 25000 {
         npts = 25001;
@@ -251,7 +250,7 @@ pub fn xas_deconvolve(
         if sgwindow.is_multiple_of(2) {
             sgwindow += 1;
         }
-        ret = savitzky_golay(&ret, sgwindow, p.sgorder);
+        ret = savitzky_golay(&ret, sgwindow, p.sgorder)?;
     }
 
     let xshift: Vec<f64> = x.iter().map(|&v| v + eshift).collect();
@@ -279,9 +278,12 @@ impl Default for ConvParams {
     }
 }
 
+const CONVOLVES: &str = "so small that 50 of it are at most 2097152 steps of the data";
+
 /// `larch.xafs.deconvolve.xas_convolve`: broaden `norm(E)` by convolving a peak
 /// shape. Returns `conv` on the input energy grid, or the reason
-/// [`interp_cubic`] refused the spectrum.
+/// [`interp_cubic`] refused the spectrum. A width that needs a grid too long to
+/// hold is refused.
 pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<f64>, ReduceError> {
     if energy.len() != norm.len() {
         return Err(ReduceError::LengthMismatch {
@@ -289,10 +291,13 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
             y: norm.len(),
         });
     }
+    curve(("energy", energy), ("norm", norm))?;
+    size("esigma", p.esigma)?;
+    size("eshift", p.eshift)?;
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
-    let en0 = remove_dups(energy, TINY_ENERGY);
+    let en0 = nudge_repeats(energy);
     let en: Vec<f64> = en0.iter().map(|&e| e - en0[0]).collect();
     let min_step = en
         .windows(2)
@@ -300,9 +305,11 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
         .fold(f64::INFINITY, f64::min);
     let estep = 0.001_f64.max(0.001 * ((min_step * 1000.0) as i64 as f64));
 
-    let npad = 1 + ((estep * 2.01).max(50.0 * esigma) / estep) as usize;
+    let npad = 1usize.saturating_add(((estep * 2.01).max(50.0 * esigma) / estep) as usize);
+    require(npad <= MAX_GRID, "esigma", CONVOLVES)?;
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let npts = npad + (enmax / estep) as usize;
+    let points = npad as f64 + (enmax / estep).trunc();
+    let npts = grid_len(points, Region::Spectrum, MAX_GRID)?;
 
     let x: Vec<f64> = (0..npts).map(|i| i as f64 * estep).collect();
     let y = interp_cubic(&en, norm, &x)?;

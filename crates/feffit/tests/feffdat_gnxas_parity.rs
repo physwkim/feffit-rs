@@ -30,7 +30,7 @@ fn gnxas_matches_larch() {
         let beta: f64 = it.next().unwrap().parse().unwrap();
         let reff: f64 = it.next().unwrap().parse().unwrap();
         let want: f64 = it.next().unwrap().parse().unwrap();
-        let got = gnxas(r0, sigma, beta, reff);
+        let got = gnxas(r0, sigma, beta, reff).unwrap();
         let rel = (got - want).abs() / want.abs();
         assert!(
             rel < 1e-12,

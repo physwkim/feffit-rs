@@ -1436,6 +1436,7 @@ dependencies = [
  "crystallographic-group",
  "encoding_rs",
  "feff10",
+ "flate2",
  "libtest-mimic",
  "nalgebra 0.35.0",
  "num-complex 0.4.6",
@@ -1444,6 +1445,7 @@ dependencies = [
  "rusty-fitpack",
  "serde",
  "serde_json",
+ "xraydb",
 ]
 
 [[package]]
@@ -3760,9 +3762,9 @@ dependencies = [
 
 [[package]]
 name = "rsplot"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "820497bf036c66d577df00ee498dc9013221f8914cb5342d3f4988eec0b381c6"
+checksum = "97d9d0dfe78bd6c4ec72e413725ff6bbafc14060a868a5fa2542e9fb24f3245f"
 dependencies = [
  "arboard",
  "bytemuck",

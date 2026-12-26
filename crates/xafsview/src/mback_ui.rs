@@ -10,12 +10,19 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
+use feffit::digits::statistic;
+use feffit::xasdata::process::e0::check_e0;
+use feffit::xasdata::{
+    Edge, MbackNorm, MbackNormParams, ReduceError, ReduceParams, XasGroup, mback_norm,
+};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::GroupRemap;
+use crate::failures::reason;
+use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept};
+use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
+use crate::session::{Groups, Held};
 
 /// Selectable absorption edges (those MBACK handles).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,76 +59,49 @@ impl EdgeSel {
             EdgeSel::K | EdgeSel::L1 => None,
         }
     }
-    /// From xraydb's IUPAC edge label; anything MBACK does not handle (M5)
-    /// falls back to K.
-    fn from_label(label: &str) -> Self {
-        match label {
-            "L1" => EdgeSel::L1,
-            "L2" => EdgeSel::L2,
-            "L3" => EdgeSel::L3,
-            _ => EdgeSel::K,
-        }
-    }
-}
-
-/// Element / edge guess for an absorption-edge energy `e0`, as the window's
-/// default: the nearest K edge within `EDGE_TOL` eV, else the nearest L3 edge
-/// within it, else xraydb's nearest edge of any kind. A measured e0 (the
-/// derivative maximum) sits a few eV *above* its tabulated edge, so the plain
-/// nearest-of-any rule picked whichever other element's edge happened to lie
-/// there: Mn K data at 6551 eV came back as Ce L1 (6549 eV) over Mn K
-/// (6539 eV). K then L3 is the order in which those edges are measured.
-fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
-    /// Chemical shift + calibration offset of a measured e0 from its tabulated
-    /// edge stays well inside this; the nearest K edge of another element is
-    /// hundreds of eV away, and the one close K/L3 pair (Ni K 8333 / Er L3
-    /// 8358 eV) still resolves for an Er e0 above its edge.
-    const EDGE_TOL: f64 = 25.0;
-    for edge in ["K", "L3"] {
-        if let Some((sym, label)) = db.guess_edge(e0, Some(&[edge]))
-            && let Ok(x) = db.xray_edge(&sym, &label)
-            && (x.energy - e0).abs() <= EDGE_TOL
-            && let Ok(z) = db.atomic_number(&sym)
-        {
-            return Some((z, EdgeSel::from_label(&label)));
-        }
-    }
-    let (sym, label) = db.guess_edge(e0, None)?;
-    let z = db.atomic_number(&sym).ok()?;
-    Some((z, EdgeSel::from_label(&label)))
 }
 
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
 struct MbackResult {
+    /// The settings it was run with ([`MbackWindow::settings`]).
+    settings: String,
     norm: Vec<f64>,
     edge_step: f64,
     edge_step_poly: f64,
 }
+
+pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
+
+/// Where a run's E0 and ranges are set.
+const SET: &str = "E0 and the ranges are set on the Autobk tab";
+
+/// The element and the edge, each `None` where neither given nor guessed.
+type Setting = (Option<u16>, Option<EdgeSel>);
+
+/// The spectrum, Z and edge of a run.
+type Run = (Pick, Setting);
 
 /// The MBACK / NEXAFS normalization window.
 pub struct MbackWindow {
     pub open: bool,
     db: XrayDb,
     plot: crate::plot::Plot,
-    target: Option<usize>,
-    z: u16,
-    edge: EdgeSel,
-    /// The spectrum (`target` index) the element / edge were last seeded for;
-    /// a different pick reseeds them from the new spectrum's e0.
-    seeded_for: Option<usize>,
-    result: Option<MbackResult>,
-    error: Option<String>,
+    target: Pick,
+    z: Option<u16>,
+    edge: Option<EdgeSel>,
+    /// Whether Z or the edge was set by hand for the target; else both are
+    /// guessed from the E0 it has.
+    given: bool,
+    /// Of the target.
+    result: Held<MbackResult>,
+    /// Why the last run gave none.
+    failed: Said<Run, Held<String>>,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl MbackWindow {
-    /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        self.dirty = true;
-    }
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
@@ -136,21 +116,23 @@ impl MbackWindow {
             open: false,
             db: XrayDb::new(),
             plot,
-            target: None,
-            z: 26,
-            edge: EdgeSel::K,
-            seeded_for: None,
-            result: None,
-            error: None,
+            target: Pick::default(),
+            z: Some(26),
+            edge: Some(EdgeSel::K),
+            given: false,
+            result: Held::default(),
+            failed: Said::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -169,7 +151,7 @@ impl MbackWindow {
                     ui,
                     "mback",
                     self,
-                    |s, ui| s.stats(ui),
+                    |s, ui| s.stats(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -183,199 +165,327 @@ impl MbackWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.heading("MBACK");
         ui.label("Match μ(E) to tabulated f″(E) for an atomic-data edge step.");
 
         ui.separator();
-        let target_label = self
-            .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone())
-            .unwrap_or_else(|| "— pick spectrum —".to_owned());
-        egui::ComboBox::from_label("Spectrum")
-            .selected_text(target_label)
-            .show_ui(ui, |ui| {
-                for (i, g) in groups.iter().enumerate() {
-                    if !g.mu.is_empty() {
-                        ui.selectable_value(&mut self.target, Some(i), &g.label);
-                    }
-                }
-            });
-
-        self.reseed(groups);
+        let has_mu = |g: &XasGroup| !g.mu.is_empty();
+        if self.target.combo(ui, "Spectrum", groups, has_mu) {
+            self.picked();
+        }
+        self.guess(groups);
 
         ui.separator();
+        let before = (self.z, self.edge);
         ui.horizontal(|ui| {
             let name = ui.label("element Z");
-            ui.add(egui::DragValue::new(&mut self.z).range(1..=98))
+            // 0 is no element's.
+            let mut z = self.z.unwrap_or(0);
+            let shown = |z: f64, _| match z {
+                0.0 => "—".to_owned(),
+                z => format!("{z:.0}"),
+            };
+            ui.add(crate::widgets::bounded(&mut z, Z.range).custom_formatter(shown))
                 .labelled_by(name.id);
-            let sym = self.db.symbol(&self.z.to_string()).unwrap_or("?");
-            ui.monospace(sym);
+            self.z = (z != 0).then_some(z);
+            ui.monospace(self.z.map_or("", |z| self.symbol(z)));
         });
         ui.horizontal(|ui| {
             ui.label("edge");
             for e in EdgeSel::ALL {
-                ui.selectable_value(&mut self.edge, e, e.label());
+                ui.selectable_value(&mut self.edge, Some(e), e.label());
             }
+        });
+        self.given |= (self.z, self.edge) != before;
+        crate::widgets::when_some(ui, self.note(groups), |ui, note| {
+            ui.colored_label(ORANGE, note)
         });
 
         ui.separator();
-        let can_run = self
-            .target
-            .and_then(|i| groups.get(i))
-            .is_some_and(|g| !g.mu.is_empty());
+        let picked = self.target.get(groups).is_some_and(has_mu);
+        let can_run = picked && self.z.is_some() && self.edge.is_some();
         if ui
             .add_enabled(can_run, egui::Button::new("Run MBACK"))
             .clicked()
         {
             self.run(groups);
         }
-        if !can_run {
+        if !picked {
             ui.weak("Pick a spectrum with μ(E).");
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failure(groups) {
             ui.colored_label(RED, e);
         }
     }
 
-    /// A newly picked spectrum: the previous spectrum's result no longer
-    /// describes what is shown, and the element / edge are re-guessed from
-    /// the new e0 (keyed to the picked index, not a one-shot flag — a Mn
-    /// seed kept across a switch to Pt ran MBACK with the wrong f″).
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        if self.seeded_for == self.target {
-            return;
-        }
-        self.seeded_for = self.target;
-        self.result = None;
-        self.error = None;
+    /// A pick of the spectrum: what was run or set by hand before it is not of
+    /// this pick.
+    fn picked(&mut self) {
+        self.given = false;
+        self.result.clear();
+        self.failed = Said::default();
         self.dirty = true;
-        if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
-            && let Some((z, edge)) = guess_element_edge(&self.db, e0)
-        {
-            self.z = z;
-            self.edge = edge;
+    }
+
+    fn symbol(&self, z: u16) -> &str {
+        self.db.symbol(&z.to_string()).unwrap_or("?")
+    }
+
+    /// Z and the edge of `g`'s E0.
+    fn guessed(&self, g: &XasGroup) -> Result<(u16, EdgeSel), String> {
+        let guess = crate::edge::of_group(&self.db, g)?;
+        let z = self.db.atomic_number(&guess.element);
+        let edge = EdgeSel::ALL.into_iter().find(|e| e.label() == guess.label);
+        z.ok().zip(edge).ok_or_else(|| {
+            format!("MBACK takes a K, L1, L2 or L3 edge, and this spectrum's is {guess}")
+        })
+    }
+
+    /// What the controls hold for `g`: what was set by hand for it, else its
+    /// guess. Without one that is nothing, not what a group before it had.
+    fn held(&self, g: Option<&XasGroup>, given: bool) -> Setting {
+        match g {
+            Some(g) if !given => self.guessed(g).ok().unzip(),
+            _ => (self.z, self.edge),
         }
+    }
+
+    fn guess(&mut self, groups: &Groups) {
+        (self.z, self.edge) = self.held(self.target.get(groups), self.given);
+    }
+
+    /// That `setting` lacks the element or the edge for a run on `g`, and why.
+    fn lacks(&self, g: &XasGroup, setting: Setting) -> Option<String> {
+        const ASK: &str = "set the element Z and the edge";
+        if let (Some(_), Some(_)) = setting {
+            return None;
+        }
+        Some(match self.guessed(g) {
+            Ok(_) => ASK.to_owned(),
+            Err(e) => format!("{e}: {ASK}"),
+        })
+    }
+
+    /// What to check or set of the controls as they are.
+    fn note(&self, groups: &Groups) -> Option<String> {
+        let lacks = self.lacks(self.target.get(groups)?, (self.z, self.edge));
+        lacks.or_else(|| self.far_edge(groups))
+    }
+
+    /// That the edge set is tabulated far from the target's E0. The fit does not
+    /// tell: another element's f2 often matches the spectrum too.
+    fn far_edge(&self, groups: &Groups) -> Option<String> {
+        /// The right edge stood within 22 eV of E0 on 379 measured spectra.
+        const FAR: f64 = 50.0;
+        let e0 = self.target.get(groups)?.e0_or_find().ok()?;
+        let (z, edge) = self.z.zip(self.edge)?;
+        let tabulated = self.db.xray_edge(&z.to_string(), edge.label()).ok()?.energy;
+        let off = tabulated - e0;
+        (off.abs() > FAR).then(|| {
+            format!(
+                "{} {} is tabulated at {tabulated:.0} eV, {:.0} eV {} E0: check the element, \
+                 the edge and E0",
+                self.symbol(z),
+                edge.label(),
+                off.abs(),
+                if off > 0.0 { "above" } else { "below" },
+            )
+        })
+    }
+
+    /// What a run uses, as the controls are now.
+    fn settings(&self, groups: &Groups) -> String {
+        let z = self.z.map(|z| format!("Z {z} ({})", self.symbol(z)));
+        let edge = self.edge.map(|e| format!("{} edge", e.label()));
+        let of = match (z, edge) {
+            (Some(z), Some(edge)) => format!("{z} {edge}"),
+            (z, edge) => format!(
+                "{}, {}",
+                z.as_deref().unwrap_or("Z not set"),
+                edge.as_deref().unwrap_or("edge not set")
+            ),
+        };
+        let spectrum = self.target.get(groups).map_or("none", |g| g.label.as_str());
+        format!("spectrum {spectrum}, {of}")
     }
 
     /// MCP `mback`: the controls in their on-screen order (spectrum pick →
-    /// reseed → Z / edge → Run MBACK), then the Edge step table.
+    /// guess → Z / edge → Run MBACK), then the Edge step table.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::MbackArgs,
     ) -> Result<String, String> {
+        let (target, z, edge) = self.check_mcp(groups, a)?;
         self.open = true;
-        if let Some(label) = &a.spectrum {
-            let idx = groups
-                .iter()
-                .position(|g| g.label == *label && !g.mu.is_empty())
-                .ok_or_else(|| format!("no group {label:?} with μ(E)"))?;
-            self.target = Some(idx);
+        self.target = target;
+        if a.spectrum.is_some() {
+            // A pick re-guesses the element and edge, the same group's too.
+            self.picked();
         }
-        self.reseed(groups);
-        if let Some(z) = a.z {
-            if !(1..=98).contains(&z) {
-                return Err(format!("z {z} outside 1..=98"));
-            }
-            self.z = z;
-        }
-        if let Some(e) = &a.edge {
-            self.edge = match e.to_ascii_uppercase().as_str() {
-                "K" => EdgeSel::K,
-                "L1" => EdgeSel::L1,
-                "L2" => EdgeSel::L2,
-                "L3" => EdgeSel::L3,
-                other => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
-            };
-        }
-        let sym = self
-            .db
-            .symbol(&self.z.to_string())
-            .unwrap_or("?")
-            .to_owned();
-        let target = self
-            .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone());
+        self.guess(groups);
+        self.given |= z.is_some() || edge.is_some();
+        self.z = z.or(self.z);
+        self.edge = edge.or(self.edge);
+        let settings = self.settings(groups);
+        let mut note = self
+            .note(groups)
+            .map(|note| format!("; {note}"))
+            .unwrap_or_default();
+        note.push_str(&e0_tails(self.target.get(groups)));
         if a.run.unwrap_or(true) {
-            if target.is_none() {
-                return Err("Pick a spectrum with μ(E).".to_owned());
-            }
             self.run(groups);
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failure(groups) {
+                return Err(format!("{settings}: {e}{note}"));
             }
         }
-        let steps = match &self.result {
-            Some(r) => format!(
-                "MBACK edge step {:.5}, polynomial edge step {:.5}",
-                r.edge_step, r.edge_step_poly
-            ),
+        let steps = match self.result.get(groups) {
+            Some(r) => {
+                let steps = format!(
+                    "MBACK edge step {}, polynomial edge step {}",
+                    statistic(r.edge_step, 5),
+                    statistic(r.edge_step_poly, 5)
+                );
+                if r.settings == settings {
+                    steps
+                } else {
+                    format!("not run; the last run, with {}: {steps}", r.settings)
+                }
+            }
             None => "no result".to_owned(),
         };
-        Ok(format!(
-            "spectrum {}, Z {} ({sym}) {} edge: {steps}",
-            target.as_deref().unwrap_or("none"),
-            self.z,
-            self.edge.label()
-        ))
+        Ok(format!("{settings}: {steps}{note}"))
     }
 
-    fn run(&mut self, groups: &[XasGroup]) {
-        self.error = None;
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+    /// Every argument of an `mback` call checked, and what its run needs,
+    /// the window left as it is: the spectrum, Z and the edge.
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::MbackArgs) -> Result<MbackCall, String> {
+        let runs = a.run.unwrap_or(true);
+        let target = pick_or_kept(groups, &a.spectrum, self.target, runs, has_mu, "μ(E)")?;
+        let z = Z.check_opt(&a.z)?;
+        let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            None => None,
+            Some("K") => Some(EdgeSel::K),
+            Some("L1") => Some(EdgeSel::L1),
+            Some("L2") => Some(EdgeSel::L2),
+            Some("L3") => Some(EdgeSel::L3),
+            Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
+        };
+        if runs {
+            let g = target.get(groups);
+            let g = g.ok_or("Pick a spectrum with μ(E).")?;
+            let held = self.held(Some(g), self.given && a.spectrum.is_none());
+            if let Some(e) = self.lacks(g, (z.or(held.0), edge.or(held.1))) {
+                return Err(e);
+            }
+        }
+        Ok((target, z, edge))
+    }
+
+    /// The settings a run is made with now.
+    fn now(&self) -> Run {
+        (self.target, (self.z, self.edge))
+    }
+
+    /// Why the last run failed, while its settings are still set.
+    fn failure(&self, groups: &Groups) -> Option<&String> {
+        self.failed.get(&self.now())?.get(groups)
+    }
+
+    fn run(&mut self, groups: &Groups) {
+        self.failed = Said::default();
+        self.result.clear();
+        self.dirty = true;
+        let (Some(at), Some((z, edge))) = (self.target.at(groups), self.z.zip(self.edge)) else {
             return;
         };
+        let g = &groups[at];
         if g.mu.is_empty() {
             return;
         }
-        let zs = self.z.to_string();
+        let of = groups.stamps([at]);
+        let e0 = g.e0_or_setting();
+        // A group not computed yet can have one its data does not reach.
+        if let Some(Err(e)) = e0.map(|e0| check_e0(g, e0)) {
+            let e = format!("MBACK: {}; {SET}", reason(&g.label, &e));
+            self.failed = Said::new(self.now(), Held::new(e, of));
+            return;
+        }
+        let zs = z.to_string();
         // Chantler f″ on the spectrum's energy grid (xraydb).
         let f2 = match self.db.f2_chantler(&zs, &g.energy) {
             Ok(v) => v,
             Err(e) => {
-                self.error = Some(format!("f2_chantler: {e}"));
+                let e = format!("f2_chantler: {e}");
+                self.failed = Said::new(self.now(), Held::new(e, of));
                 return;
             }
         };
         // For L2/L3, cap norm2 below the next-higher edge.
-        let next_edge_energy = self.edge.capping_edge().and_then(|lbl| {
+        let next_edge_energy = edge.capping_edge().and_then(|lbl| {
             self.db
                 .xray_edge(&zs, lbl)
                 .ok()
                 .map(|e: xraydb::XrayEdge| e.energy)
         });
+        // As larch: the ranges the group was normalized with, else its defaults.
+        let defaults = ReduceParams::default();
+        let own = &g.settings(&defaults).pre;
         let params = MbackNormParams {
-            e0: g.e0,
-            edge: self.edge.to_engine(),
+            e0,
+            pre1: own.pre1,
+            pre2: own.pre2,
+            norm1: own.norm1,
+            norm2: own.norm2,
+            nnorm: own.nnorm,
+            nvict: own.nvict,
             next_edge_energy,
-            ..Default::default()
+            edge: edge.to_engine(),
         };
         let mb: MbackNorm = match mback_norm(&g.energy, &g.mu, &f2, &params) {
             Ok(mb) => mb,
             Err(e) => {
-                self.error = Some(format!("MBACK: {e}"));
-                self.result = None;
-                self.dirty = true;
+                let e = Self::refusal(edge, &e);
+                self.failed = Said::new(self.now(), Held::new(e, of));
                 return;
             }
         };
-        self.result = Some(MbackResult {
+        let result = MbackResult {
+            settings: self.settings(groups),
             norm: mb.norm,
             edge_step: mb.edge_step,
-            edge_step_poly: mb.edge_step_poly,
-        });
-        self.dirty = true;
+            edge_step_poly: g.edge_step.unwrap_or(mb.edge_step_poly),
+        };
+        self.result = Held::new(result, of);
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    /// Why the fit was refused and, where that can lie in the spectrum's E0 and
+    /// ranges, where those are set.
+    fn refusal(edge: EdgeSel, e: &ReduceError) -> String {
+        match (e, edge.capping_edge()) {
+            (ReduceError::BadNumber(b), Some(next)) if b.name == "next_edge_energy" => format!(
+                "MBACK: the normalization range (norm1 to norm2) starts above the {next} edge, \
+                 where it has to end; {SET}"
+            ),
+            (
+                ReduceError::NoEdge { .. }
+                | ReduceError::NoMatch { .. }
+                | ReduceError::TooFewPoints { .. },
+                _,
+            ) => format!("MBACK: {e}; {SET}"),
+            _ => format!("MBACK: {e}"),
+        }
+    }
+
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+        let Some(g) = self.target.get(groups) else {
             return;
         };
-        let Some(r) = &self.result else { return };
+        let Some(r) = self.result.get(groups) else {
+            return;
+        };
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot.set_graph_y_label("normalized μ(E)", YAxis::Left);
         // mback_norm dedups the energy grid; plot only when lengths line up.
@@ -391,36 +501,23 @@ impl MbackWindow {
         }
     }
 
-    fn stats(&mut self, ui: &mut egui::Ui) {
+    fn stats(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Edge step");
-        let Some(r) = &self.result else {
+        let Some(r) = self.result.get(groups) else {
             ui.weak("Run MBACK to compare the atomic-data and polynomial steps.");
             return;
         };
+        ui.weak(&r.settings);
         egui::Grid::new("mback_stats").striped(true).show(ui, |ui| {
             ui.label("MBACK edge step");
-            ui.monospace(format!("{:.5}", r.edge_step));
+            ui.monospace(statistic(r.edge_step, 5));
             ui.end_row();
             ui.label("polynomial edge step");
-            ui.monospace(format!("{:.5}", r.edge_step_poly));
+            ui.monospace(statistic(r.edge_step_poly, 5));
             ui.end_row();
         });
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// K wins within tolerance even when another element's L edge is nearer
-    /// (Mn K 6539 vs Ce L1 6549 for an e0 of 6551); an L3 e0 with no K edge in
-    /// range resolves to L3, including the close Ni K / Er L3 pair.
-    #[test]
-    fn edge_guess_prefers_k_then_l3() {
-        let db = XrayDb::new();
-        assert_eq!(guess_element_edge(&db, 6551.0), Some((25, EdgeSel::K)));
-        assert_eq!(guess_element_edge(&db, 11566.0), Some((78, EdgeSel::L3)));
-        assert_eq!(guess_element_edge(&db, 8362.0), Some((68, EdgeSel::L3)));
-        assert_eq!(guess_element_edge(&db, 8340.0), Some((28, EdgeSel::K)));
-    }
-}
+/// A checked `mback` call's spectrum, Z and edge.
+type MbackCall = (Pick, Option<u16>, Option<EdgeSel>);

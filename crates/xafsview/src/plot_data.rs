@@ -22,15 +22,24 @@ use std::path::PathBuf;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
-use feffit::xasdata::{
-    MonitorPolicy, XasGroup, average_curves, peak_in_range, resample_matrix, x_at_y,
-};
+use feffit::digits::statistic;
+use feffit::xasdata::process::derivative_gaps;
+use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
+use feffit::xasproc::mathutils::finite_span;
 use rsplot::{Colormap, ColormapName};
 
+use crate::chi_io::{NO_VALUE, one_line};
 use crate::file_browser::FileBrowser;
-use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
-use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
-use crate::widgets::file_name_of;
+use crate::limit::Limit;
+use crate::outputs::write_named;
+use crate::plot::{CurveOf, gaps_line, unique_label};
+use crate::plot_files::{FileType, GraphItem, LoadedTrace, load_result, load_trace};
+use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface, polyline};
+use crate::session::Groups;
+use crate::status_log::{LogEntry, StatusLog, with_items};
+use crate::widgets::{
+    delete_box, extent, file_name_of, keyed_row, keyed_rows, signal_unit, when_some,
+};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -60,6 +69,12 @@ impl PeakMode {
 
 /// Feffit data vs model curve colours, shared by the Feffit tab's own plot
 /// ([`replot_feffit`](crate::app)) and this window's "Send to Plot Data" overlay.
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
+/// A plot's axis ends at 1e37, which no curve's offset comes near.
+pub(crate) const STACK: Limit<f64> = Limit::new("stack", 0.0..=1e30);
+/// Where the rail of "Stacking" ends for curves near 1.
+pub(crate) const STACK_RAIL: f64 = 5.0;
+
 pub(crate) const FIT_DATA: Color32 = crate::plot::BLUE;
 pub(crate) const FIT_MODEL: Color32 = crate::plot::RED;
 
@@ -80,8 +95,8 @@ pub(crate) fn overlay_fit_colors(j: usize) -> (Color32, Color32) {
 
 /// A Feffit fit handed over from the Feffit tab's "Send to Plot Data": its data
 /// and model curves in the chosen space. Drawn on top of the loaded files on the
-/// Plot Data window's own graph — only while that graph's x axis is the fit's
-/// own ([`overlay_shares_axis`]); an R-space fit never lands on a k axis.
+/// Plot Data window's own graph — only while that graph's axes are the fit's own
+/// ([`overlay_off_axis`]); an R-space fit never lands on a k axis.
 struct FitOverlay {
     label: String,
     /// The graph item the fit's series is — [`GraphItem::FitK`], `FitR` or
@@ -92,7 +107,7 @@ struct FitOverlay {
     data: Vec<f64>,
     model: Vec<f64>,
     /// `Some(kw)` when the series is k-space `kʷ·χ(k)` at the fit's k-weight
-    /// `kw`; the draw re-weights it to the graph's G_kweight on a k-space graph.
+    /// `kw`; the draw re-weights it to G_kweight.
     /// `None` for an R/q-space series, which has no k-weight to reconcile.
     /// Derived from `item` in [`FitOverlay::new`], the only constructor.
     kweight: Option<i32>,
@@ -120,11 +135,21 @@ impl FitOverlay {
     }
 }
 
-/// Whether a sent fit belongs on a graph displaying `displayed`: the two share
-/// an x axis (k, R, q or E). The one rule deciding whether the overlay is drawn,
-/// so an R-space fit and k-space files are never mixed on one axis.
-fn overlay_shares_axis(ov: &FitOverlay, displayed: GraphItem) -> bool {
-    ov.item.x_label() == displayed.x_label()
+/// Why a sent fit does not belong on a graph with these axis labels: its x (k, R
+/// or q) or its y is another one, as kʷ·χ(k) is no μ₀−μ. A saved graph that does
+/// not name its y axis takes any fit of its x axis.
+fn overlay_off_axis(ov: &FitOverlay, x_label: &str, y_label: &str) -> Option<String> {
+    let (fit_x, fit_y) = (ov.item.x_label(), ov.item.y_label());
+    let (axis, graph, fit) = if x_label != fit_x {
+        ("x", x_label, fit_x)
+    } else if y_label != fit_y && y_label != GraphItem::Result.y_label() {
+        ("y", y_label, fit_y.as_str())
+    } else {
+        return None;
+    };
+    Some(format!(
+        "hidden: the graph's {axis} axis is {graph}, the fit's is {fit}"
+    ))
 }
 
 /// A session group's curve added via "Add loaded groups": its y is kept
@@ -132,26 +157,32 @@ fn overlay_shares_axis(ov: &FitOverlay, displayed: GraphItem) -> bool {
 /// (a loaded file is re-read from disk instead; a group has no file to
 /// re-read).
 struct GroupTrace {
+    /// The [`Stamp::id`](crate::session::Stamp::id) of the group.
+    of: u64,
     /// Legend label (the group label).
     label: String,
     /// The graph item this curve was derived as (carries the axis labels).
     item: GraphItem,
     x: Vec<f64>,
     y: Vec<f64>,
+    /// Why a derivative has gaps.
+    gaps: Option<String>,
 }
 
 /// Derive `item`'s curve from a session group: `None` when the group lacks
 /// that stage (χ before AUTOBK, norm before pre-edge) or when the item is a
 /// file product (dat / fit / bkg / raw / result have no group equivalent).
 /// Mirrors what [`load_trace`] reads from the corresponding file.
-fn group_trace(g: &XasGroup, item: GraphItem) -> Option<GroupTrace> {
+fn group_trace(groups: &Groups, i: usize, item: GraphItem) -> Option<GroupTrace> {
+    let g = &groups[i];
+    let mut gaps = None;
     let (x, y) = match item {
         GraphItem::XmuF => (g.energy.clone(), g.mu.clone()),
         GraphItem::XmuNorm => (g.energy.clone(), g.norm.clone()?),
-        GraphItem::XmuD1 => (g.energy.clone(), derivative(&g.energy, &g.mu)),
-        GraphItem::XmuD2 => {
-            let d1 = derivative(&g.energy, &g.mu);
-            (g.energy.clone(), derivative(&g.energy, &d1))
+        GraphItem::XmuD1 | GraphItem::XmuD2 => {
+            gaps = derivative_gaps(&g.label, &g.energy, &g.mu);
+            let slopes = item.differentiated(&g.energy, g.mu.clone());
+            (g.energy.clone(), slopes)
         }
         GraphItem::ChiK => (g.k.clone()?, g.chi.clone()?),
         GraphItem::ChiR => (g.r.clone()?, g.chir_mag.clone()?),
@@ -161,11 +192,42 @@ fn group_trace(g: &XasGroup, item: GraphItem) -> Option<GroupTrace> {
         return None;
     }
     Some(GroupTrace {
+        of: groups.stamp(i).id(),
         label: g.label.clone(),
         item,
         x,
         y,
+        gaps,
     })
+}
+
+/// Each group's curve of `item` and the groups without one, or why none has.
+fn group_traces(groups: &Groups, item: GraphItem) -> Result<(Vec<GroupTrace>, Vec<&str>), String> {
+    if groups.is_empty() {
+        return Err("No loaded groups to add.".to_owned());
+    }
+    if !item_derivable(item) {
+        return Err(format!(
+            "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
+            item.label()
+        ));
+    }
+    let mut added = Vec::new();
+    let mut without = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        match group_trace(groups, i, item) {
+            Some(t) => added.push(t),
+            None => without.push(&*g.label),
+        }
+    }
+    if added.is_empty() {
+        return Err(format!(
+            "No loaded group has data for {:?}: {}.",
+            item.label(),
+            without.join(", ")
+        ));
+    }
+    Ok((added, without))
 }
 
 /// Whether "Add loaded groups" can derive `item` from a session group at all.
@@ -191,6 +253,32 @@ enum View {
     Surface,
 }
 
+impl View {
+    const ALL: [View; 3] = [View::Flat, View::Lines, View::Surface];
+
+    fn label(self) -> &'static str {
+        match self {
+            View::Flat => "2D",
+            View::Lines => "3D lines",
+            View::Surface => "3D surface",
+        }
+    }
+}
+
+/// A curve as the present view draws it.
+struct DrawnCurve {
+    /// Its legend entry.
+    label: String,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    color: Color32,
+    /// What a legend click on it acts on; `None` for the sent fit's.
+    of: Option<CurveOf>,
+}
+
+/// What the window tells of a curve asked for that the 3D views leave out.
+const IN_2D_ONLY: &str = "hidden: drawn in 2D only";
+
 /// The Plot Data window state: a detached OS window owning its own graph, the
 /// loaded-file overlay, and the original's control set.
 pub struct PlotDataWindow {
@@ -200,16 +288,18 @@ pub struct PlotDataWindow {
     /// Whether the detached window is shown. Opened from the main window's top
     /// bar (or "Send to Plot Data", or MCP); the window's close button clears it.
     pub open: bool,
-    /// k-weight applied to any loaded k-space file (their χ is stored unweighted).
-    kweight: i32,
     /// Vertical offset added to trace `i` (`i · stack`), in data units.
     stack: f64,
+    /// The size of the loaded curves, for what is set in their unit.
+    signal_unit: f64,
     /// "Same height": scale each curve to a common peak amplitude before
     /// stacking (the original's waterfall "Same height").
     same_height: bool,
+    /// The drawn curves "Same height" left as they are, told below its box.
+    unscaled: Option<String>,
+    /// Why the graph has no average although "Average of loaded" is on.
+    average_hidden: Option<&'static str>,
     show_average: bool,
-    /// "Average (5 points)": display-smooth each curve (5-point moving average).
-    smooth5: bool,
     /// "Change BG color": swap the canvas against the UI theme — a white canvas
     /// under the dark theme, a dark one under the light theme (the original's
     /// black/white swap, relative to the theme rather than absolute).
@@ -228,11 +318,10 @@ pub struct PlotDataWindow {
     overlay: Option<FitOverlay>,
     /// Whether the sent fit is drawn (on top of the loaded files).
     show_overlay: bool,
-    /// The legend label of the loaded-file (or "average") curve highlighted by a
-    /// legend click on the window's graph (drawn with a thicker line, brought to
+    /// The loaded-file, group (or average) curve highlighted by a legend click on the window's graph (drawn with a thicker line, brought to
     /// front). `None` = nothing highlighted; clicking the same entry again clears
     /// it. A click on the sent-fit curves is ignored.
-    highlighted: Option<String>,
+    highlighted: Option<CurveOf>,
 
     // --- file viewer --------------------------------------------------------
     /// The selected *File type* for browsing/loading files.
@@ -275,9 +364,16 @@ pub struct PlotDataWindow {
 }
 
 impl PlotDataWindow {
-    /// The window's plot, for gestures made without the pointer (MCP `graph`).
-    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
-        &mut self.plot
+    /// The window's 2D graph, for gestures made without the pointer (MCP
+    /// `graph`). A 3D view is drawn in its place, so an error there.
+    pub fn plot_mut(&mut self) -> Result<&mut crate::plot::Plot, String> {
+        match self.view {
+            View::Flat => Ok(&mut self.plot),
+            View::Lines | View::Surface => Err(format!(
+                "plot_data has no graph in its {} view — plot_data with view \"2D\" first",
+                self.view.label()
+            )),
+        }
     }
 
     /// Build the window state with its own plot (id 7, distinct from the main
@@ -288,11 +384,12 @@ impl PlotDataWindow {
         Self {
             plot,
             open: false,
-            kweight: 2,
             stack: 0.0,
+            signal_unit: 1.0,
             same_height: false,
+            unscaled: None,
+            average_hidden: None,
             show_average: false,
-            smooth5: false,
             swap_bg: false,
             // Corrected from the context on the first paint (dirty anyway).
             theme_dark: true,
@@ -320,13 +417,6 @@ impl PlotDataWindow {
         }
     }
 
-    /// Mark the window's graph as needing a rebuild (the overlay changed: new
-    /// files, a control edit, a sent fit). [`show_window`](Self::show_window)
-    /// rebuilds on the next frame it paints while open.
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
-
     /// Clear and report the dirty flag — `true` when the window's graph must be
     /// rebuilt. Consumed by [`show_window`](Self::show_window) each frame before
     /// it draws.
@@ -346,20 +436,11 @@ impl PlotDataWindow {
         self.open = true;
     }
 
-    /// Toggle the legend-click highlight for an overlay curve (a loaded file or
-    /// the "average"). A click on the sent-fit curves is ignored, so it does not
-    /// disturb a loaded-file highlight. Marks the graph dirty when it changes
-    /// anything.
-    fn toggle_highlight(&mut self, label: String) {
-        let is_overlay = label == "average" || self.loaded.files().iter().any(|t| t.label == label);
-        if !is_overlay {
-            return;
-        }
-        self.highlighted = if self.highlighted.as_deref() == Some(label.as_str()) {
-            None
-        } else {
-            Some(label)
-        };
+    /// Toggle the legend-click highlight for an overlay curve (a loaded file,
+    /// an added group or the average) and mark the graph dirty. The sent fit's
+    /// curves have no [`CurveOf`], so a click on them does not disturb it.
+    fn toggle_highlight(&mut self, of: CurveOf) {
+        self.highlighted = (self.highlighted.as_ref() != Some(&of)).then_some(of);
         self.dirty = true;
     }
 
@@ -399,7 +480,7 @@ impl PlotDataWindow {
     /// when closed. Rebuilds the graph when the overlay is dirty just before
     /// drawing it, so a control edit shows the same frame; a legend click toggles
     /// the clicked curve's highlight for the next rebuild.
-    pub fn show_window(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show_window(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
@@ -426,6 +507,8 @@ impl PlotDataWindow {
                 // before drawing, both inside the window body.
                 if self.take_dirty() {
                     self.rebuild();
+                    // The controls tell of what was drawn.
+                    ui.ctx().request_repaint();
                 }
                 egui::CentralPanel::default().show(ui, |ui| {
                     if self.view == View::Flat {
@@ -448,18 +531,19 @@ impl PlotDataWindow {
             },
         );
         self.open = self.open && keep_open;
-        // A legend click on a loaded-file / average curve toggles its highlight;
+        // A legend click on a loaded-file / group / average curve toggles its highlight;
         // the next rebuild redraws it emphasized.
-        if let Some(label) = crate::plot::take_legend_click(&mut self.plot) {
-            self.toggle_highlight(label);
+        if let Some(of) = crate::plot::take_legend_click(&mut self.plot) {
+            self.toggle_highlight(of);
         }
     }
 
     /// The control column (right panel of the window), one vertical stack in the
     /// original's order: Files, Display (G_kweight / Stacking / Same height / …),
     /// the sent-fit toggle, Multiple peak catching, and the Redraw / Save actions.
-    fn controls_column(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
-        self.files_controls(ui, groups);
+    fn controls_column(&mut self, ui: &mut egui::Ui, groups: &Groups) {
+        // One widget to the controls below, whatever it lists.
+        ui.scope(|ui| self.files_controls(ui, groups));
         ui.separator();
         self.display_controls(ui);
         self.fit_overlay_controls(ui);
@@ -473,33 +557,22 @@ impl PlotDataWindow {
     /// with the loaded files while shown. Renders nothing when no fit has been
     /// sent.
     fn fit_overlay_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(ov) = &self.overlay else {
-            return;
-        };
-        let label = ov.label.clone();
-        ui.strong("Feffit fit");
-        if ui
-            .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
-            .changed()
-        {
-            self.dirty = true;
-        }
-        ui.weak(label);
-        // Say why nothing is drawn when the files are in another space, instead
-        // of drawing the fit on an axis that is not its own.
-        if self.show_overlay
-            && let Some(ov) = &self.overlay
-            && !overlay_shares_axis(ov, self.displayed_item())
-        {
-            ui.weak(format!(
-                "hidden: the graph's x axis is {}, the fit's is {}",
-                self.displayed_item().x_label(),
-                ov.item.x_label()
-            ));
-        }
-        if ui.button("Clear fit").clicked() {
-            self.clear_fit();
-        }
+        let sent = self.overlay.as_ref().map(|ov| ov.label.clone());
+        when_some(ui, sent, |ui, label| {
+            ui.strong("Feffit fit");
+            if ui
+                .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
+                .changed()
+            {
+                self.dirty = true;
+            }
+            ui.weak(label);
+            let hidden = self.shown_overlay().and_then(|ov| self.fit_hidden(ov));
+            when_some(ui, hidden, |ui, why| ui.weak(why));
+            if ui.button("Clear fit").clicked() {
+                self.clear_fit();
+            }
+        });
     }
 
     /// The "Display" group: G_kweight, Stacking, Same height, averaging,
@@ -507,13 +580,9 @@ impl PlotDataWindow {
     fn display_controls(&mut self, ui: &mut egui::Ui) {
         ui.strong("Display");
         ui.horizontal(|ui| {
-            for (view, text) in [
-                (View::Flat, "2D"),
-                (View::Lines, "3D lines"),
-                (View::Surface, "3D surface"),
-            ] {
+            for view in View::ALL {
                 if ui
-                    .selectable_value(&mut self.view, view, text)
+                    .selectable_value(&mut self.view, view, view.label())
                     .on_hover_text(
                         "3D draws the loaded files and groups only; Stacking, the \
                          average and a sent fit stay in 2D",
@@ -528,17 +597,20 @@ impl PlotDataWindow {
         // G_kweight is shown always (like the original), even with no k-space
         // file loaded; a change re-reads any loaded k-space file (their χ is
         // stored unweighted) so the overlay tracks the slider.
+        let mut kw = self.loaded.kweight();
         if ui
-            .add(egui::Slider::new(&mut self.kweight, 0..=3).text("G_kweight"))
+            .add(crate::widgets::slider(&mut kw, KWEIGHT.range).text("G_kweight"))
             .changed()
         {
-            if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
-                self.reload_loaded();
-            }
-            self.dirty = true;
+            self.set_kweight(kw);
         }
+        let rail = if self.same_height {
+            STACK_RAIL
+        } else {
+            STACK_RAIL * self.signal_unit
+        };
         if ui
-            .add(egui::Slider::new(&mut self.stack, 0.0..=5.0).text("Stacking"))
+            .add(crate::widgets::signal_slider(&mut self.stack, STACK.range, rail).text("Stacking"))
             .changed()
         {
             self.dirty = true;
@@ -550,17 +622,23 @@ impl PlotDataWindow {
         {
             self.dirty = true;
         }
+        when_some(ui, self.unscaled.as_ref(), |ui, unscaled| {
+            ui.colored_label(ui.visuals().warn_fg_color, unscaled);
+        });
         if ui
             .checkbox(&mut self.show_average, "Average of loaded")
             .changed()
         {
             self.dirty = true;
         }
+        when_some(ui, self.average_hidden, |ui, why| ui.weak(why));
+        let mut smooth = self.loaded.smooth5();
         if ui
-            .checkbox(&mut self.smooth5, "Average (5 points)")
+            .checkbox(&mut smooth, "Average (5 points)")
             .on_hover_text("Display-smooth each curve with a 5-point moving average")
             .changed()
         {
+            self.loaded.set_smooth5(smooth);
             self.dirty = true;
         }
         if ui
@@ -590,19 +668,21 @@ impl PlotDataWindow {
             .labelled_by(name.id);
         ui.horizontal(|ui| {
             let name = ui.label("from");
-            ui.add(egui::DragValue::new(&mut self.peak_lo).speed(0.5))
+            ui.add(crate::widgets::number(&mut self.peak_lo).speed(0.5))
                 .labelled_by(name.id);
             let name = ui.label("to");
-            ui.add(egui::DragValue::new(&mut self.peak_hi).speed(0.5))
+            ui.add(crate::widgets::number(&mut self.peak_hi).speed(0.5))
                 .labelled_by(name.id);
         });
-        if self.peak_mode == PeakMode::AtY {
+        let at_y = self.peak_mode == PeakMode::AtY;
+        when_some(ui, at_y.then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 let name = ui.label("target y");
-                ui.add(egui::DragValue::new(&mut self.peak_target).speed(0.01))
+                let speed = 0.01 * self.signal_unit;
+                ui.add(crate::widgets::number(&mut self.peak_target).speed(speed))
                     .labelled_by(name.id);
             });
-        }
+        });
         if ui.button("Catch peaks (loaded)").clicked() {
             self.catch_peaks();
             self.dirty = true;
@@ -615,7 +695,8 @@ impl PlotDataWindow {
                 .max_height(90.0)
                 .show(ui, |ui| {
                     for (label, x, y) in self.loaded.peaks() {
-                        ui.monospace(format!("{label}:  x = {x:.4}, y = {y:.5}"));
+                        let y = statistic(*y, 5);
+                        ui.monospace(format!("{label}:  x = {x:.4}, y = {y}"));
                     }
                 });
         }
@@ -628,15 +709,18 @@ impl PlotDataWindow {
         }
         if ui
             .button("Save in single file…")
-            .on_hover_text("Write every displayed curve (stacked) to one file")
+            .on_hover_text(
+                "Write the curves as drawn to one file: in 2D with the stacking, the \
+                 average and the sent fit, in 3D the loaded curves alone",
+            )
             .clicked()
         {
             self.save_composite();
         }
     }
 
-    /// Apply the chosen finder to every loaded file over `[peak_lo, peak_hi]`,
-    /// collecting one `(label, x, y)` row per file — the original "Multiple peaks
+    /// Apply the chosen finder to every loaded curve over `[peak_lo, peak_hi]`,
+    /// collecting one `(label, x, y)` row per curve — the original "Multiple peaks
     /// catching", which tabulates a peak position across all plotted spectra. A
     /// marker is drawn at each caught x on rebuild.
     fn catch_peaks(&mut self) {
@@ -646,32 +730,18 @@ impl PlotDataWindow {
             PeakMode::AtY => x_at_y_in_range(x, y, self.peak_target, self.peak_lo, self.peak_hi)
                 .map(|px| (px, self.peak_target)),
         };
-        let mut peaks = Vec::new();
-        for t in self.loaded.files() {
-            let y = if self.smooth5 {
-                smooth5(&t.y)
-            } else {
-                t.y.clone()
-            };
-            if let Some((px, py)) = find(&t.x, &y) {
-                peaks.push((t.label.clone(), px, py));
-            }
-        }
-        // The added groups join the catch, k-weighted like their drawn traces.
-        for t in self.loaded.groups() {
-            let y0 = self.group_y(t);
-            let y = if self.smooth5 { smooth5(&y0) } else { y0 };
-            if let Some((px, py)) = find(&t.x, &y) {
-                peaks.push((t.label.clone(), px, py));
-            }
-        }
+        let peaks = self
+            .loaded
+            .curves()
+            .filter_map(|(label, x, y)| find(x, &y).map(|(px, py)| (label.to_owned(), px, py)))
+            .collect();
         self.loaded.set_peaks(peaks);
     }
 
     /// The "Files" control block: the picker button, the file-type / graph-item
     /// selectors (which drive the picker's filter), the loaded-file list, and
     /// Clear Graph / Clear All.
-    fn files_controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn files_controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Files");
 
         if ui.button("ADD or DEL Data Files…").clicked() {
@@ -755,8 +825,9 @@ impl PlotDataWindow {
         });
         // Only the raw-scan ratios read monitor counts; for every other item the
         // toggle would do nothing, so it is not offered.
-        if self.file_type == FileType::Raw
-            && ui
+        let raw = self.file_type == FileType::Raw;
+        when_some(ui, raw.then_some(()), |ui, ()| {
+            if ui
                 .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
                 .on_hover_text(
                     "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
@@ -764,72 +835,13 @@ impl PlotDataWindow {
                      edits the recorded data, and never applies to a bare channel.",
                 )
                 .changed()
-        {
-            self.reload_loaded();
-            self.dirty = true;
-        }
-
-        if self.loaded.is_empty() {
-            ui.weak("Nothing plotted — ADD Data Files or Add loaded groups.");
-        }
-        if !self.loaded.groups().is_empty() {
-            ui.add_space(2.0);
-            ui.label(format!("{} group(s) added:", self.loaded.groups().len()));
-            let mut remove = None;
-            egui::ScrollArea::vertical()
-                .id_salt("group_list")
-                .max_height(90.0)
-                .show(ui, |ui| {
-                    for (i, t) in self.loaded.groups().iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if crate::widgets::delete_box(ui)
-                                .on_hover_text("Remove")
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                            ui.label(&t.label).on_hover_text(t.item.label());
-                        });
-                    }
-                });
-            if let Some(i) = remove {
-                self.loaded.remove_group(i);
-                self.traces_changed();
-            }
-        }
-        if !self.loaded.files().is_empty() {
-            ui.add_space(2.0);
-            ui.label(format!("{} file(s) loaded:", self.loaded.files().len()));
-            let mut remove = None;
-            egui::ScrollArea::vertical()
-                .id_salt("loaded_list")
-                .max_height(90.0)
-                .show(ui, |ui| {
-                    for (i, t) in self.loaded.files().iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if crate::widgets::delete_box(ui)
-                                .on_hover_text("Remove")
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                            ui.label(&t.label).on_hover_text(t.item.label());
-                        });
-                    }
-                });
-            if let Some(i) = remove {
-                self.loaded.remove_file(i);
-                self.traces_changed();
-            }
-            if ui
-                .button("Clear Graph")
-                .on_hover_text("Remove the loaded files and added groups")
-                .clicked()
             {
-                self.loaded.clear();
-                self.traces_changed();
+                self.reload_loaded(GraphItem::applies_monitor_policy);
+                self.dirty = true;
             }
-        }
+        });
+
+        ui.scope(|ui| self.trace_lists(ui));
         if ui
             .button("Clear All")
             .on_hover_text(
@@ -842,6 +854,89 @@ impl PlotDataWindow {
         }
         if !self.pick_status.is_empty() {
             ui.weak(&self.pick_status);
+        }
+    }
+
+    /// The loaded files and the added groups, each with its remove button, and
+    /// Clear Graph.
+    fn trace_lists(&mut self, ui: &mut egui::Ui) {
+        if self.loaded.is_empty() {
+            ui.weak("Nothing plotted — ADD Data Files or Add loaded groups.");
+        }
+        if !self.loaded.groups().is_empty() {
+            keyed_row(ui, "groups", |ui| {
+                ui.add_space(2.0);
+                ui.label(format!("{} group(s) added:", self.loaded.groups().len()));
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("group_list")
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        let rows = self.loaded.groups().iter().enumerate();
+                        keyed_rows(
+                            ui,
+                            rows,
+                            |(_, t)| t.of,
+                            |ui, (i, t)| {
+                                ui.horizontal(|ui| {
+                                    if delete_box(ui).on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                    ui.label(&t.label).on_hover_text(t.item.label());
+                                });
+                                if let Some(gaps) = &t.gaps {
+                                    ui.colored_label(ui.visuals().warn_fg_color, gaps);
+                                }
+                            },
+                        );
+                    });
+                if let Some(i) = remove {
+                    self.loaded.remove_group(i);
+                    self.traces_changed();
+                }
+            });
+        }
+        if !self.loaded.files().is_empty() {
+            keyed_row(ui, "files", |ui| {
+                ui.add_space(2.0);
+                ui.label(format!("{} loaded:", self.loaded.file_count()));
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("loaded_list")
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        let rows = self.loaded.files().iter().enumerate();
+                        // A file can have several curves.
+                        keyed_rows(
+                            ui,
+                            rows,
+                            |&(_, t)| (&t.path, &t.label),
+                            |ui, (i, t)| {
+                                ui.horizontal(|ui| {
+                                    if delete_box(ui).on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                    ui.label(&t.label).on_hover_text(t.item.label());
+                                });
+                                if let Some(left_out) = &t.left_out {
+                                    ui.colored_label(ui.visuals().warn_fg_color, left_out);
+                                }
+                            },
+                        );
+                    });
+                if let Some(i) = remove {
+                    self.loaded.remove_file(i);
+                    self.traces_changed();
+                }
+                if ui
+                    .button("Clear Graph")
+                    .on_hover_text("Remove the loaded files and added groups")
+                    .clicked()
+                {
+                    self.loaded.clear();
+                    self.traces_changed();
+                }
+            });
         }
     }
 
@@ -858,10 +953,9 @@ impl PlotDataWindow {
     ///
     /// Shown as its own OS viewport (via [`crate::window::detached_panels`],
     /// the OK row pinned under the height-filling panes) so it can be dragged
-    /// outside the Plot Data window. `log` receives the per-file reasons when
-    /// staged files fail to load (the in-window `pick_status` line only carries
-    /// the count).
-    pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut crate::status_log::StatusLog) {
+    /// outside the Plot Data window. `log` and the window's `pick_status` name
+    /// the files that could not be loaded or deleted, each with its reason.
+    pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut StatusLog) {
         if !self.picker_open {
             return;
         }
@@ -939,7 +1033,6 @@ impl PlotDataWindow {
                                 .labelled_by(name.id);
                         });
 
-                        crate::file_browser::pane_headers(ui);
                         // The pinned OK panel already took its height, so the
                         // panes get exactly what is left.
                         let list_h = ui.available_height().max(160.0);
@@ -963,12 +1056,11 @@ impl PlotDataWindow {
         // The confirmation is a top-level window so the detached viewport does
         // not clip it. A deletion can invalidate loaded traces, so drop those.
         let item = self.graph_item;
-        if self.browser.confirm_delete(ctx, |p| item.matches(p)) {
-            let removed = self.loaded.retain_files(|t| t.path.exists());
-            if removed > 0 {
+        if let Some(told) = self.browser.confirm_delete(ctx, |p| item.matches(p), log) {
+            if self.loaded.retain_files(|t| t.path.exists()) > 0 {
                 self.traces_changed();
-                self.pick_status = format!("{removed} file(s) deleted.");
             }
+            self.pick_status = told;
         }
     }
 
@@ -993,33 +1085,20 @@ impl PlotDataWindow {
     }
 
     /// "Add loaded groups": overlay every session group as the current graph
-    /// item, replacing the previously added set. The button is disabled for
-    /// the two `Err` cases; MCP reports them.
-    fn add_loaded_groups(&mut self, groups: &[XasGroup]) -> Result<String, String> {
-        if groups.is_empty() {
-            return Err("No loaded groups to add.".to_owned());
-        }
-        if !item_derivable(self.graph_item) {
-            return Err(format!(
-                "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
-                self.graph_item.label()
-            ));
-        }
-        let added: Vec<GroupTrace> = groups
-            .iter()
-            .filter_map(|g| group_trace(g, self.graph_item))
-            .collect();
-        let skipped = groups.len() - added.len();
+    /// item, replacing the previously added set, unless there is none to add.
+    fn add_loaded_groups(&mut self, groups: &Groups) -> Result<String, String> {
+        let (added, without) = group_traces(groups, self.graph_item)?;
         self.loaded.set_groups(added);
         self.traces_changed();
-        self.pick_status = if skipped > 0 {
-            format!(
-                "Added {} group(s); {skipped} without data for this item.",
-                self.loaded.groups().len()
-            )
-        } else {
-            format!("Added {} group(s).", self.loaded.groups().len())
-        };
+        let n = self.loaded.groups().len();
+        if without.is_empty() {
+            self.pick_status = format!("Added {n} group(s).");
+            return Ok(self.pick_status.clone());
+        }
+        self.pick_status = format!(
+            "Added {n} group(s); without data for this item: {}.",
+            without.join(", ")
+        );
         Ok(self.pick_status.clone())
     }
 
@@ -1046,109 +1125,159 @@ impl PlotDataWindow {
     pub fn apply_mcp(
         &mut self,
         ctx: &egui::Context,
-        a: &crate::mcp::PlotDataArgs,
-        groups: &[XasGroup],
+        call: PlotDataCall,
+        groups: &Groups,
     ) -> Result<String, String> {
         self.sync_theme(ctx);
         let mut done = Vec::new();
-        if let Some(label) = &a.graph_item {
-            let found = FileType::ALL.into_iter().find_map(|ft| {
-                ft.items()
-                    .iter()
-                    .find(|gi| gi.label().eq_ignore_ascii_case(label))
-                    .map(|&gi| (ft, gi))
-            });
-            let Some((ft, gi)) = found else {
-                let all: Vec<String> = FileType::ALL
-                    .into_iter()
-                    .flat_map(|ft| ft.items().iter().map(|gi| gi.label()))
-                    .collect();
-                return Err(format!(
-                    "unknown graph item {label:?}; one of {}",
-                    all.join(", ")
-                ));
-            };
+        if let Some((ft, gi)) = call.item {
             self.file_type = ft;
             self.graph_item = gi;
             self.refresh_available();
             done.push(format!("graph item {} ({})", gi.label(), ft.label()));
         }
-        if let Some(kw) = a.kweight {
-            if !(0..=3).contains(&kw) {
-                return Err(format!("kweight {kw} outside 0..=3"));
-            }
-            if self.kweight != kw {
-                self.kweight = kw;
-                if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
-                    self.reload_loaded();
-                }
-                self.dirty = true;
-            }
-            done.push(format!("kweight {kw}"));
+        if let Some(view) = call.view {
+            self.view = view;
+            self.dirty = true;
         }
-        if let Some(stack) = a.stack {
-            if !(0.0..=5.0).contains(&stack) {
-                return Err(format!("stack {stack} outside 0..=5"));
+        if let Some(kw) = call.kweight {
+            done.push(format!("kweight {kw}"));
+            if self.loaded.kweight() != kw {
+                done.extend(self.set_kweight(kw));
             }
+        }
+        if let Some(stack) = call.stack {
             self.stack = stack;
             self.dirty = true;
             done.push(format!("stack {stack}"));
         }
-        if let Some(v) = a.same_height {
+        if let Some(v) = call.same_height {
             self.same_height = v;
             self.dirty = true;
             done.push(format!("same_height {v}"));
         }
-        if let Some(v) = a.swap_bg {
+        if let Some(v) = call.swap_bg {
             self.swap_bg = v;
             self.dirty = true;
             done.push(format!("swap_bg {v}"));
         }
-        if let Some(v) = a.show_fit {
-            if self.overlay.is_none() {
-                return Err("No Feffit fit has been sent to Plot Data.".to_owned());
-            }
+        if let Some(v) = call.show_fit {
             self.show_overlay = v;
             self.dirty = true;
             done.push(format!("show_fit {v}"));
         }
-        if let Some(action) = &a.action {
-            match action.to_ascii_lowercase().as_str() {
-                "add_groups" => done.push(self.add_loaded_groups(groups)?),
-                "clear" => {
-                    self.clear_all();
-                    done.push("cleared".to_owned());
-                }
-                "clear_fit" => {
-                    self.clear_fit();
-                    done.push("fit cleared".to_owned());
-                }
-                other => {
-                    return Err(format!(
-                        "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
-                    ));
-                }
+        match call.action {
+            None => {}
+            Some(PlotDataAction::AddGroups) => done.push(self.add_loaded_groups(groups)?),
+            Some(PlotDataAction::Clear) => {
+                self.clear_all();
+                done.push("cleared".to_owned());
+            }
+            Some(PlotDataAction::ClearFit) => {
+                self.clear_fit();
+                done.push("fit cleared".to_owned());
             }
         }
         self.open = true;
         let fit = match (&self.overlay, self.show_overlay) {
             (None, _) => "none".to_owned(),
             (Some(ov), false) => format!("{} (hidden)", ov.label),
-            (Some(ov), true) if overlay_shares_axis(ov, self.displayed_item()) => {
-                format!("{} (shown)", ov.label)
+            (Some(ov), true) => {
+                let hidden = self.fit_hidden(ov);
+                format!("{} ({})", ov.label, hidden.as_deref().unwrap_or("shown"))
             }
-            (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
         };
         done.push(format!(
-            "displayed {} vs {}: {} file(s), {} group(s), fit {fit}, kweight {}, canvas {}",
+            "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}, view {}",
             self.displayed_item().label(),
-            self.displayed_item().x_label(),
-            self.loaded.files().len(),
+            self.axis_labels().0,
+            self.loaded.file_count(),
             self.loaded.groups().len(),
-            self.kweight,
+            self.loaded.kweight(),
             if self.canvas_dark() { "dark" } else { "light" },
+            self.view.label(),
         ));
+        let left_out = self.loaded.files().iter().filter_map(LoadedTrace::told);
+        done.extend(left_out.map(|e| e.message));
+        let gaps = self.loaded.groups().iter().filter_map(|t| t.gaps.clone());
+        done.extend(gaps_line(&gaps.collect::<Vec<_>>()));
+        done.extend(self.left_unscaled());
         Ok(done.join("; "))
+    }
+
+    /// Every argument of a `plot_data` call checked, and what its action
+    /// needs, the window left as it is. `fit_sent`: the call sends a Feffit
+    /// fit first.
+    pub fn check_mcp(
+        &self,
+        a: &crate::mcp::PlotDataArgs,
+        groups: &Groups,
+        fit_sent: bool,
+    ) -> Result<PlotDataCall, String> {
+        let item = match &a.graph_item {
+            Some(label) => {
+                let found = FileType::ALL.into_iter().find_map(|ft| {
+                    ft.items()
+                        .iter()
+                        .find(|gi| gi.label().eq_ignore_ascii_case(label))
+                        .map(|&gi| (ft, gi))
+                });
+                let Some(found) = found else {
+                    let all: Vec<String> = FileType::ALL
+                        .into_iter()
+                        .flat_map(|ft| ft.items().iter().map(|gi| gi.label()))
+                        .collect();
+                    return Err(format!(
+                        "unknown graph item {label:?}; one of {}",
+                        all.join(", ")
+                    ));
+                };
+                Some(found)
+            }
+            None => None,
+        };
+        let view = match &a.view {
+            Some(name) => {
+                let named = |v: &View| v.label().eq_ignore_ascii_case(name);
+                let found = View::ALL.into_iter().find(named);
+                Some(found.ok_or_else(|| {
+                    format!(
+                        "unknown view {name:?}; one of {}",
+                        View::ALL.map(View::label).join(", ")
+                    )
+                })?)
+            }
+            None => None,
+        };
+        let kweight = KWEIGHT.check_opt(&a.kweight)?;
+        let stack = STACK.check_opt(&a.stack)?;
+        if a.show_fit.is_some() && self.overlay.is_none() && !fit_sent {
+            return Err("No Feffit fit has been sent to Plot Data.".to_owned());
+        }
+        let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("add_groups") => {
+                group_traces(groups, item.map_or(self.graph_item, |(_, gi)| gi))?;
+                Some(PlotDataAction::AddGroups)
+            }
+            Some("clear") => Some(PlotDataAction::Clear),
+            Some("clear_fit") => Some(PlotDataAction::ClearFit),
+            Some(other) => {
+                return Err(format!(
+                    "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
+                ));
+            }
+        };
+        Ok(PlotDataCall {
+            item,
+            view,
+            kweight,
+            stack,
+            same_height: a.same_height,
+            swap_bg: a.swap_bg,
+            show_fit: a.show_fit,
+            action,
+        })
     }
 
     /// Re-list the picker's folder under the current graph item, excluding the
@@ -1162,29 +1291,51 @@ impl PlotDataWindow {
     /// still selected (no re-read, so their original graph item is kept), load
     /// the newly-staged files as the graph item each was staged as, and drop
     /// the ones removed in the picker. Display order follows the staged list.
-    /// Per-file load failures go to `log`; `pick_status` only carries the
-    /// count.
-    fn load_staged(&mut self, log: &mut crate::status_log::StatusLog) {
-        let (kw, mon) = (self.kweight, self.monitor_policy());
+    /// `log` and `pick_status` name the files that failed to load, and `log`
+    /// what was not read of the others, which the file list shows.
+    fn load_staged(&mut self, log: &mut StatusLog) {
+        let (kw, mon) = (self.loaded.kweight(), self.monitor_policy());
         let staged = self.browser.take_staged();
+        let mut items = Vec::new();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
-            if item == GraphItem::Result {
+            let (traces, failed) = if item == GraphItem::Result {
                 load_result(path)
             } else {
-                load_trace(path, item, kw, mon).map(|t| vec![t])
-            }
+                match load_trace(path, item, kw, mon) {
+                    Ok(trace) => (vec![trace], Vec::new()),
+                    Err(e) => (Vec::new(), vec![e]),
+                }
+            };
+            items.extend(traces.iter().filter_map(LoadedTrace::told));
+            (traces, failed)
         });
         self.loaded.set_files(traces);
-        for (path, e) in &failures {
-            log.detail_error(format!("{}: {e}", path.display()));
-        }
         self.traces_changed();
-        let n = self.loaded.files().len();
-        self.pick_status = if failures.is_empty() {
-            format!("Showing {n} file(s).")
+        let count = self.loaded.file_count();
+        let shown = |path: &&PathBuf| self.loaded.files().iter().any(|t| t.path == **path);
+        let wrong: HashSet<&PathBuf> = failures.iter().map(|(path, _)| path).collect();
+        let (in_part, unread): (Vec<_>, Vec<_>) = wrong.into_iter().partition(shown);
+        let wrong: Vec<String> = [
+            (unread.len(), "could not be read"),
+            (in_part.len(), "with curves that could not be read"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let outcome = if wrong.is_empty() {
+            Ok(format!("Showing {count}."))
         } else {
-            format!("Showing {n} file(s); {} could not be read.", failures.len())
+            Err(format!("Showing {count}; {}.", wrong.join(", ")))
         };
+        let failed: Vec<LogEntry> = failures
+            .iter()
+            .map(|(path, e)| LogEntry::error(format!("{}: {e}", path.display())))
+            .collect();
+        let (Ok(said) | Err(said)) = &outcome;
+        self.pick_status = with_items(said.clone(), &failed);
+        items.extend(failed);
+        let _ = log.report(outcome, items);
         self.refresh_available();
     }
 
@@ -1197,31 +1348,41 @@ impl PlotDataWindow {
         }
     }
 
-    /// Re-read every loaded file (e.g. after a k-weight change, since k-space
-    /// files store unweighted χ, or a monitor-policy change).
-    fn reload_loaded(&mut self) {
-        let kw = self.kweight;
-        let mon = self.monitor_policy();
-        self.loaded.reload_files(|t| {
-            // `*.result` curves carry final saved values (k-weight already baked
-            // in), and one path maps to many curves, so they are not re-read.
-            if t.item == GraphItem::Result {
-                return None;
-            }
-            load_trace(&t.path, t.item, kw, mon).ok()
-        });
+    /// Set G_kweight and re-read the k-space files under it; returns the status
+    /// line naming those that could not be.
+    fn set_kweight(&mut self, kweight: i32) -> Option<String> {
+        self.loaded.set_kweight(kweight);
+        self.dirty = true;
+        self.reload_loaded(GraphItem::applies_kweight)
     }
 
-    /// The current x/y axis labels — from a loaded `*.result`'s saved labels if
-    /// present, else the loaded files' own graph item (so they track the data
-    /// even if the picker's selector has since moved); falls back to the selector
-    /// when nothing is loaded.
+    /// Re-read the loaded files whose item a changed setting `affects`: k-space
+    /// files store unweighted χ, raw scans the recorded counts. One that can no
+    /// longer be read is dropped, as its curve would show the old setting;
+    /// returns the status line that names them.
+    fn reload_loaded(&mut self, affects: impl Fn(GraphItem) -> bool) -> Option<String> {
+        let kw = self.loaded.kweight();
+        let mon = self.monitor_policy();
+        let failures = self
+            .loaded
+            .reload_files(|t| affects(t.item).then(|| load_trace(&t.path, t.item, kw, mon)));
+        if failures.is_empty() {
+            return None;
+        }
+        self.traces_changed();
+        self.pick_status = format!(
+            "{} file(s) could not be read again and were removed: {}",
+            failures.len(),
+            failures.join("; ")
+        );
+        Some(self.pick_status.clone())
+    }
+
+    /// The current x/y axis labels — the first loaded file's, else those of the
+    /// [`displayed_item`](Self::displayed_item).
     fn axis_labels(&self) -> (String, String) {
-        // A loaded file may carry its own axis labels (a saved .result).
-        if let Some(t) = self.loaded.files().first()
-            && let Some((x, y)) = &t.axis
-        {
-            return (x.clone(), y.clone());
+        if let Some(t) = self.loaded.files().first() {
+            return (t.x_label.clone(), t.y_label.clone());
         }
         let item = self.displayed_item();
         (item.x_label().to_owned(), item.y_label().to_owned())
@@ -1246,85 +1407,138 @@ impl PlotDataWindow {
         self.overlay.as_ref().filter(|_| self.show_overlay)
     }
 
-    /// Build the displayed traces from the loaded files — palette colours,
-    /// 5-point smoothing, and "same height" applied, before any stacking offset.
-    /// One source of truth for both drawing and saving.
-    fn built_traces(&self) -> Vec<(String, Vec<f64>, Vec<f64>, Color32)> {
+    /// Why a sent fit is not drawn although "Show Feffit fit" is on; `None` when
+    /// it is drawn.
+    fn fit_hidden(&self, ov: &FitOverlay) -> Option<String> {
+        if self.view != View::Flat {
+            return Some(IN_2D_ONLY.to_owned());
+        }
+        let (x_label, y_label) = self.axis_labels();
+        overlay_off_axis(ov, &x_label, &y_label).or_else(|| {
+            ov.x.is_empty()
+                .then(|| "hidden: it has no points".to_owned())
+        })
+    }
+
+    /// The sent fit's x, data and model as drawn, under "Same height" or not;
+    /// `None` when it is not drawn.
+    fn drawn_fit(&self, same_height: bool) -> Option<(&[f64], Vec<f64>, Vec<f64>)> {
+        let ov = self
+            .shown_overlay()
+            .filter(|ov| self.fit_hidden(ov).is_none())?;
+        let (data, model) = overlay_curves(ov, self.loaded.kweight(), same_height);
+        Some((&ov.x, data, model))
+    }
+
+    /// The drawn curves that "Same height" leaves as they are, when it is on.
+    fn left_unscaled(&self) -> Option<String> {
+        if !self.same_height {
+            return None;
+        }
+        let mut left: Vec<&str> = self
+            .loaded
+            .curves()
+            .filter(|(_, _, y)| same_height_span(y).is_none())
+            .map(|(label, ..)| label)
+            .collect();
+        if let Some((_, data, model)) = self.drawn_fit(false)
+            && same_height_span(&data).is_none()
+        {
+            left.push("fit data");
+            left.extend((!model.is_empty()).then_some("fit model"));
+        }
+        (!left.is_empty()).then(|| {
+            format!(
+                "Left unscaled, with no height to scale by: {}",
+                left.join(", ")
+            )
+        })
+    }
+
+    /// Every curve the present view draws, in the order of its legend, which is
+    /// also what "Save in single file" writes: the loaded curves, in 2D stacked
+    /// and with the sent fit under them and their average over them.
+    fn drawn_curves(&self) -> Vec<DrawnCurve> {
         // Bright curves on a dark canvas; the muted tab10 on a white one, where
-        // the bright palette would wash out.
-        let palette = if self.canvas_dark() {
-            crate::plot::PALETTE
+        // the bright palette would wash out. `fg` is the average's colour.
+        let (palette, fg) = if self.canvas_dark() {
+            (crate::plot::PALETTE, Color32::from_gray(0xe0))
         } else {
-            crate::plot::PALETTE_LIGHT
+            (
+                crate::plot::PALETTE_LIGHT,
+                Color32::from_rgb(0x20, 0x20, 0x20),
+            )
         };
         // A sent Feffit fit uses BLUE (data) and RED (model); start the file
         // palette past PALETTE[0]=BLUE (and [1]=ORANGE) so a loaded file does
         // not share the sent-fit data colour.
         const FIT_PALETTE_SPAN: usize = 2;
-        let mut traces: Vec<(String, Vec<f64>, Vec<f64>, Color32)> = Vec::new();
-        for t in self.loaded.files() {
-            let mut y = if self.smooth5 {
-                smooth5(&t.y)
-            } else {
-                t.y.clone()
-            };
-            // "Same height": normalize each curve to unit peak-to-peak so every
-            // trace gets the same height before the stacking offset separates them.
-            if self.same_height {
-                y = same_height_scale(&y);
+        let flat = self.view == View::Flat;
+        let loaded: Vec<(&str, &[f64], Vec<f64>)> = self
+            .loaded
+            .curves()
+            .map(|(label, x, y)| {
+                let y = if self.same_height {
+                    same_height_scale(&y)
+                } else {
+                    y
+                };
+                (label, x, y)
+            })
+            .collect();
+
+        let mut drawn: Vec<DrawnCurve> = Vec::new();
+        let mut add = |of, label: &str, x: &[f64], y, color| {
+            let label = unique_label(label.to_owned(), |l| drawn.iter().any(|c| c.label == l));
+            let x = x.to_vec();
+            drawn.push(DrawnCurve {
+                label,
+                x,
+                y,
+                color,
+                of,
+            });
+        };
+        if let Some((x, data, model)) = self.drawn_fit(self.same_height) {
+            add(None, "fit data", x, data, FIT_DATA);
+            // "Only FT" overlays carry no model curve.
+            if !model.is_empty() {
+                add(None, "fit model", x, model, FIT_MODEL);
             }
-            let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
-            traces.push((t.label.clone(), t.x.clone(), y, color));
         }
-        // The added session groups, after the files — k-weight applied here at
-        // build time (their χ is stored unweighted, see [`GroupTrace`]), then
-        // the same smoothing / same-height treatment as the files above.
-        for t in self.loaded.groups() {
-            let mut y = self.group_y(t);
-            if self.smooth5 {
-                y = smooth5(&y);
-            }
-            if self.same_height {
-                y = same_height_scale(&y);
-            }
-            let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
-            traces.push((t.label.clone(), t.x.clone(), y, color));
+        // The average is of the curves before their stacking offsets.
+        let average = (flat && self.show_average && loaded.len() > 1)
+            .then(|| {
+                let curves: Vec<(&[f64], &[f64])> =
+                    loaded.iter().map(|(_, x, y)| (*x, y.as_slice())).collect();
+                average_curves(&curves)
+            })
+            .flatten();
+        let stack = if flat { self.stack } else { 0.0 };
+        for (i, (label, x, y)) in loaded.into_iter().enumerate() {
+            let of = CurveOf::Trace(label.to_owned());
+            let color = palette[(i + FIT_PALETTE_SPAN) % palette.len()];
+            add(Some(of), label, x, stack_offset_y(y, i, stack), color);
         }
-        traces
+        if let Some((x, y)) = average {
+            add(Some(CurveOf::Average), "average", &x, y, fg);
+        }
+        drawn
     }
 
-    /// A group trace's y with the current G_kweight applied — the group store
-    /// keeps χ unweighted, like the k-space files on disk.
-    fn group_y(&self, t: &GroupTrace) -> Vec<f64> {
-        if t.item.applies_kweight() {
-            t.x.iter()
-                .zip(&t.y)
-                .map(|(&k, &c)| c * k.powi(self.kweight))
-                .collect()
-        } else {
-            t.y.clone()
-        }
-    }
-
-    /// Every displayed curve with its stacking offset applied — exactly what is
-    /// drawn (minus the average overlay). Feeds "Save in single file".
-    fn displayed_composite(&self) -> Vec<(String, Vec<f64>, Vec<f64>)> {
-        self.built_traces()
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (label, x, y, _color))| (label, x, stack_offset_y(y, idx, self.stack)))
-            .collect()
-    }
-
-    /// "Save in single file": write every displayed (stacked) curve to one file
-    /// the user picks.
+    /// "Save in single file": write the [`drawn_curves`](Self::drawn_curves) to
+    /// one file the user picks.
     fn save_composite(&mut self) {
-        let traces = self.displayed_composite();
+        let traces: Vec<(String, Vec<f64>, Vec<f64>)> = self
+            .drawn_curves()
+            .into_iter()
+            .map(|c| (c.label, c.x, c.y))
+            .collect();
         if traces.is_empty() {
             self.pick_status = "Nothing to save — load a file first.".to_owned();
             return;
         }
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::desktop::FileDialog::new()
             // The original's wide-table layout (`XANES.dat` / `k3-EXAFS.dat` /
             // `RDF.dat`) is the default; `.result` keeps the round-trippable
             // labelled-block format that `load_result` reads back.
@@ -1362,19 +1576,27 @@ impl PlotDataWindow {
     }
 
     fn rebuild(&mut self) {
+        self.unscaled = self.left_unscaled();
+        let extents = self.loaded.curves().filter_map(|(_, _, y)| extent(y));
+        self.signal_unit = signal_unit(extents);
+        let curves = self.drawn_curves();
+        let averaged = curves.iter().any(|c| c.of == Some(CurveOf::Average));
+        self.average_hidden = (self.show_average && !averaged).then_some(match self.view {
+            View::Flat => "hidden: it needs two or more curves that share an x range",
+            View::Lines | View::Surface => IN_2D_ONLY,
+        });
         match self.view {
-            View::Flat => self.rebuild_2d(),
-            View::Lines | View::Surface => self.rebuild_3d(),
+            View::Flat => self.rebuild_2d(curves),
+            View::Lines | View::Surface => self.rebuild_3d(curves),
         }
     }
 
     /// The loaded curves in 3D, numbered along the depth axis: one line each,
     /// or one surface over the x range they share.
-    fn rebuild_3d(&mut self) {
-        let traces = self.built_traces();
+    fn rebuild_3d(&mut self, traces: Vec<DrawnCurve>) {
         let (xlabel, ylabel) = self.axis_labels();
         self.scene.set_light(!self.canvas_dark());
-        self.legend3d = traces.iter().map(|(l, .., c)| (l.clone(), *c)).collect();
+        self.legend3d = traces.iter().map(|c| (c.label.clone(), c.color)).collect();
         self.note3d = None;
         let n = traces.len();
         if n == 0 {
@@ -1384,8 +1606,8 @@ impl PlotDataWindow {
         }
         let depth = || Axis::count("curve", n);
         if self.view == View::Lines {
-            let xs = finite_span(traces.iter().flat_map(|t| t.1.iter().copied()));
-            let ys = finite_span(traces.iter().flat_map(|t| t.2.iter().copied()));
+            let xs = finite_span(traces.iter().flat_map(|c| c.x.iter().copied()));
+            let ys = finite_span(traces.iter().flat_map(|c| c.y.iter().copied()));
             let (Some((x0, x1)), Some((y0, y1))) = (xs, ys) else {
                 self.scene.clear();
                 return;
@@ -1396,18 +1618,19 @@ impl PlotDataWindow {
                 depth(),
             );
             self.scene.set_content(&axes, |s| {
-                for (i, (_, x, y, color)) in traces.iter().enumerate() {
-                    let at = x.iter().zip(y).map(|(&x, &y)| [x, y, (i + 1) as f64]);
-                    s.add_item(polyline(&axes, at, *color));
+                for (i, c) in traces.iter().enumerate() {
+                    let at = c.x.iter().zip(&c.y);
+                    let at = at.map(|(&x, &y)| [x, y, (i + 1) as f64]);
+                    s.add_item(polyline(&axes, at, c.color));
                 }
             });
             return;
         }
         let curves: Vec<(&[f64], &[f64])> = traces
             .iter()
-            .map(|(_, x, y, _)| (x.as_slice(), y.as_slice()))
+            .map(|c| (c.x.as_slice(), c.y.as_slice()))
             .collect();
-        let npts = traces.iter().map(|t| t.1.len()).max().unwrap_or(0);
+        let npts = traces.iter().map(|c| c.x.len()).max().unwrap_or(0);
         let resampled =
             resample_matrix(&curves, f64::NEG_INFINITY, f64::INFINITY, npts).filter(|_| n >= 2);
         let Some(((grid, rows), (y0, y1))) = resampled.and_then(|(grid, rows)| {
@@ -1436,110 +1659,41 @@ impl PlotDataWindow {
     }
 
     /// Rebuild the window's own graph from the current overlay: set the axis
-    /// labels and canvas theme, then draw a sent Feffit fit (when shown), the
-    /// loaded files (stacked, optionally 5-point-smoothed / same-height), an
-    /// optional average, and peak markers. A legend-highlighted curve is drawn
-    /// emphasized. The canvas follows the UI theme, flipped by the "Change BG
-    /// color" toggle.
-    fn rebuild_2d(&mut self) {
-        // Everything read from `self` is captured before mutating `self.plot`, so
-        // the draw calls below borrow only `self.plot` (and `self.overlay`, a
-        // disjoint field).
-        let dark = self.canvas_dark();
-        // `fg` is the average-overlay colour, kept legible against the chosen
-        // background.
-        let fg = if dark {
-            Color32::from_gray(0xe0)
-        } else {
-            Color32::from_rgb(0x20, 0x20, 0x20)
-        };
+    /// labels and canvas theme, then draw the [`drawn_curves`](Self::drawn_curves)
+    /// and the peak markers. A legend-highlighted curve is drawn emphasized. The
+    /// canvas follows the UI theme, flipped by the "Change BG color" toggle.
+    fn rebuild_2d(&mut self, curves: Vec<DrawnCurve>) {
         let (xlabel, ylabel) = self.axis_labels();
-        let stack = self.stack;
-        // The sent fit is drawn only on a graph whose x axis is its own.
-        let draw_overlay = self
-            .shown_overlay()
-            .is_some_and(|ov| overlay_shares_axis(ov, self.displayed_item()));
-        let (g_kweight, k_graph, same_height) = (
-            self.kweight,
-            self.displayed_item().applies_kweight(),
-            self.same_height,
-        );
-
-        // Palette colours, smoothing and same-height, before any stacking offset
-        // (shared with the "Save in single file" path).
-        let traces = self.built_traces();
-        // The averaged trace is computed on the un-stacked data, before offsets.
-        let avg = if self.show_average && traces.len() > 1 {
-            let refs: Vec<(&[f64], &[f64])> = traces
-                .iter()
-                .map(|(_, x, y, _)| (x.as_slice(), y.as_slice()))
-                .collect();
-            average_curves(&refs)
-        } else {
-            None
-        };
+        let light = !self.canvas_dark();
         // A highlight names a curve drawn now, or nothing: removing a file or
         // hiding the average takes its highlight with it.
-        self.highlighted = self.highlighted.take().filter(|h| {
-            traces.iter().any(|(label, ..)| label == h) || (h == "average" && avg.is_some())
-        });
-        let highlighted = self.highlighted.clone();
+        self.highlighted = self
+            .highlighted
+            .take()
+            .filter(|h| curves.iter().any(|c| c.of.as_ref() == Some(h)));
         // While one curve is highlighted, every other curve is drawn translucent
         // so the picked one reads clearly on a crowded plot — a mere thicker line
         // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
-        let dimming = highlighted.is_some();
+        let dimming = self.highlighted.is_some();
         let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|(_, px, _)| *px).collect();
 
         // Draw onto the window's own plot — a declared rebuild, so curves that
         // did not change (e.g. a highlight toggle touching two of sixty traces)
         // keep their GPU buffers instead of being recreated.
         self.plot.begin_declare();
-        self.plot.set_light(!dark);
+        self.plot.set_light(light);
         self.plot.set_graph_x_label(xlabel.as_str());
         self.plot
             .set_graph_y_label(ylabel.as_str(), rsplot::YAxis::Left);
-
-        // A sent Feffit fit, drawn under the files (disjoint-field borrow: reads
-        // `self.overlay`, writes `self.plot`).
-        if draw_overlay
-            && let Some(ov) = &self.overlay
-            && !ov.x.is_empty()
-        {
-            let (data_c, model_c) = if dimming {
-                (dim(FIT_DATA), dim(FIT_MODEL))
-            } else {
-                (FIT_DATA, FIT_MODEL)
-            };
-            // The fit follows the files' G_kweight and "Same height" treatment,
-            // so it sits on the same scale as the curves it is compared with.
-            let (data, model) = overlay_curves(ov, g_kweight, k_graph, same_height);
-            self.plot
-                .add_curve_with_legend(&ov.x, &data, data_c, "fit data");
-            // "Only FT" overlays carry no model curve.
-            if !model.is_empty() {
-                self.plot
-                    .add_curve_with_legend(&ov.x, &model, model_c, "fit model");
-            }
-        }
-
-        // Stack the individual traces (offset i·stack) and draw, emphasizing the
-        // legend-highlighted one.
-        for (idx, (label, x, y, color)) in traces.into_iter().enumerate() {
-            let ys = stack_offset_y(y, idx, stack);
-            if highlighted.as_deref() == Some(label.as_str()) {
-                self.plot.add_emphasized_curve(&x, &ys, color, label);
-            } else {
-                let c = if dimming { dim(color) } else { color };
-                self.plot.add_curve_with_legend(&x, &ys, c, label);
-            }
-        }
-
-        if let Some((x, y)) = avg {
-            if highlighted.as_deref() == Some("average") {
-                self.plot.add_emphasized_curve(&x, &y, fg, "average");
-            } else {
-                let c = if dimming { dim(fg) } else { fg };
-                self.plot.add_curve_with_legend(&x, &y, c, "average");
+        for c in curves {
+            let color = if dimming { dim(c.color) } else { c.color };
+            match c.of {
+                Some(of) if self.highlighted.as_ref() == Some(&of) => {
+                    self.plot
+                        .add_emphasized_curve_of(of, &c.x, &c.y, c.color, c.label);
+                }
+                Some(of) => self.plot.add_curve_of(of, &c.x, &c.y, color, c.label),
+                None => self.plot.add_curve_with_legend(&c.x, &c.y, color, c.label),
             }
         }
         self.plot.commit_declare();
@@ -1572,18 +1726,21 @@ fn write_composite(
     // are shared by every curve in the composite).
     let _ = writeln!(s, "# x-axis: {xlabel}");
     let _ = writeln!(s, "# y-axis: {ylabel}");
+    if any_missing(traces) {
+        let _ = writeln!(s, "# {NO_VALUE}");
+    }
     for (i, (label, x, y)) in traces.iter().enumerate() {
         // A blank line separates curves (but not the first from the header), so
         // each curve parses back as its own block.
         if i > 0 {
             s.push('\n');
         }
-        let _ = writeln!(s, "# curve {}: {label}", i + 1);
+        let _ = writeln!(s, "# curve {}: {}", i + 1, one_line(label));
         for (xx, yy) in x.iter().zip(y) {
-            let _ = writeln!(s, "{xx:14.6}  {yy:18.10}");
+            let _ = writeln!(s, "{xx:14.6}  {yy:18.10e}");
         }
     }
-    std::fs::write(path, s)
+    write_named(path, &s)
 }
 
 /// True when every curve shares a bit-identical x grid (same length and same
@@ -1599,10 +1756,37 @@ fn shared_x_grid(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
     }
 }
 
+/// The heading of a table's x column, which says what NaN means where a value
+/// is `missing`. The wide layouts have no other place for it: Origin and
+/// [`parse_series_dat`](crate::insitu_ui::parse_series_dat) take one line of
+/// headings, and the others are the curves' names.
+pub(crate) fn x_heading(label: &str, missing: bool) -> String {
+    if missing {
+        format!("{label}, {NO_VALUE}")
+    } else {
+        label.to_owned()
+    }
+}
+
+fn any_missing(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
+    let mut values = traces.iter().flat_map(|(_, x, y)| x.iter().chain(y));
+    values.any(|v| v.is_nan())
+}
+
+/// The decimals of a curve's `values` in a table: the original's six, or as many
+/// as give the largest of them six digits.
+pub(crate) fn decimals(values: impl Iterator<Item = f64>) -> u8 {
+    let size = values.map(f64::abs).filter(|v| v.is_finite());
+    match size.fold(0.0, f64::max) {
+        0.0 => 6,
+        size => (5.0 - size.log10().floor()).max(6.0) as u8,
+    }
+}
+
 /// Write the displayed curves as the original XAFSView "Save in single file"
 /// **wide table**: TAB-separated columns, a header label row, and `{:.6}` fixed
-/// values, with CRLF line endings — the LabVIEW byte layout of `XANES.dat` /
-/// `k3-EXAFS.dat` / `RDF.dat`.
+/// values (a weak signal has more [`decimals`]), with CRLF line endings — the
+/// LabVIEW byte layout of `XANES.dat` / `k3-EXAFS.dat` / `RDF.dat`.
 ///
 /// When every curve shares a bit-identical x grid the table is one shared x
 /// column followed by one y column per curve ([`shared_x_grid`] → `k3-EXAFS` /
@@ -1621,6 +1805,14 @@ fn write_composite_table(
     xlabel: &str,
 ) -> std::io::Result<()> {
     let mut s = String::new();
+    let xlabel = x_heading(xlabel, any_missing(traces));
+    let y_cells: Vec<Vec<String>> = traces
+        .iter()
+        .map(|(_, _, y)| {
+            let decimals = usize::from(decimals(y.iter().copied()));
+            y.iter().map(|v| format!("{v:.decimals$}")).collect()
+        })
+        .collect();
 
     let mut push_row = |cells: &[String], trailing_tab: bool| {
         s.push_str(&cells.join("\t"));
@@ -1632,23 +1824,23 @@ fn write_composite_table(
 
     if shared_x_grid(traces) {
         // Header: x-label then one curve label each, with the trailing tab.
-        let mut hdr = vec![xlabel.to_owned()];
-        hdr.extend(traces.iter().map(|(label, ..)| label.clone()));
+        let mut hdr = vec![xlabel];
+        hdr.extend(traces.iter().map(|(label, ..)| one_line(label)));
         push_row(&hdr, true);
 
         // Rows: the shared x value then each curve's y at that index.
         let x = &traces[0].1;
         for (row, &xx) in x.iter().enumerate() {
             let mut cells = vec![format!("{xx:.6}")];
-            cells.extend(traces.iter().map(|(_, _, y)| format!("{:.6}", y[row])));
+            cells.extend(y_cells.iter().map(|y| y[row].clone()));
             push_row(&cells, false);
         }
     } else {
         // Header: an (x-label, curve-label) pair per curve, with the trailing tab.
         let mut hdr = Vec::with_capacity(traces.len() * 2);
         for (label, ..) in traces {
-            hdr.push(xlabel.to_owned());
-            hdr.push(label.clone());
+            hdr.push(xlabel.clone());
+            hdr.push(one_line(label));
         }
         push_row(&hdr, true);
 
@@ -1656,10 +1848,10 @@ fn write_composite_table(
         let nrows = traces.iter().map(|(_, x, _)| x.len()).max().unwrap_or(0);
         for row in 0..nrows {
             let mut cells = Vec::with_capacity(traces.len() * 2);
-            for (_, x, y) in traces {
+            for ((_, x, _), y) in traces.iter().zip(&y_cells) {
                 if row < x.len() {
                     cells.push(format!("{:.6}", x[row]));
-                    cells.push(format!("{:.6}", y[row]));
+                    cells.push(y[row].clone());
                 } else {
                     cells.push(String::new());
                     cells.push(String::new());
@@ -1668,7 +1860,7 @@ fn write_composite_table(
             push_row(&cells, false);
         }
     }
-    std::fs::write(path, s)
+    write_named(path, &s)
 }
 
 /// A 5-point centered moving average (the original's "Average (5 points)"), with
@@ -1706,22 +1898,15 @@ fn same_height_scale(y: &[f64]) -> Vec<f64> {
     }
 }
 
-/// A sent Feffit fit's data and model as drawn next to the files. On a k-space
-/// graph a k-space fit (`ov.kweight == Some(fit_kw)`) is re-weighted from
-/// `k^fit_kw` to the graph's `k^g_kweight`; under "Same height" both curves are
+/// A sent Feffit fit's data and model as drawn next to the files. A k-space fit
+/// (`ov.kweight == Some(fit_kw)`) is re-weighted from `k^fit_kw` to the graph's
+/// `k^g_kweight`; under "Same height" both curves are
 /// then scaled by the *data* curve's span, so the model keeps its misfit
 /// against the data rather than being normalized to unit height on its own.
-fn overlay_curves(
-    ov: &FitOverlay,
-    g_kweight: i32,
-    k_graph: bool,
-    same_height: bool,
-) -> (Vec<f64>, Vec<f64>) {
+fn overlay_curves(ov: &FitOverlay, g_kweight: i32, same_height: bool) -> (Vec<f64>, Vec<f64>) {
     let mut data = ov.data.clone();
     let mut model = ov.model.clone();
-    if let Some(fit_kw) = ov.kweight
-        && k_graph
-    {
+    if let Some(fit_kw) = ov.kweight {
         let dkw = g_kweight - fit_kw;
         if dkw != 0 {
             // χ(0) is 0, so dividing out a k power at k = 0 stays 0, not NaN.
@@ -1759,10 +1944,7 @@ fn dim(c: Color32) -> Color32 {
 }
 
 /// Raise trace `idx`'s y-values by its stacking offset (`idx · stack`); trace 0
-/// is left unshifted. The single definition of the waterfall offset, shared by
-/// the draw path ([`PlotDataWindow::rebuild`]) and the save path
-/// ([`PlotDataWindow::displayed_composite`]) so a "Save in single file" carries
-/// exactly the vertical stacking the user sees on screen.
+/// is left unshifted.
 fn stack_offset_y(y: Vec<f64>, idx: usize, stack: f64) -> Vec<f64> {
     let off = idx as f64 * stack;
     if off != 0.0 {
@@ -1772,21 +1954,11 @@ fn stack_offset_y(y: Vec<f64>, idx: usize, stack: f64) -> Vec<f64> {
     }
 }
 
-/// The minimum `(x, y)` of `y` over `x ∈ [lo, hi]` (inclusive); `None` when no
-/// sample falls in the range. Mirrors [`peak_in_range`] for the minimum.
+/// The minimum `(x, y)` of `y` over `x ∈ [lo, hi]`: the [`peak_in_range`] of the
+/// curve upside down.
 fn min_in_range(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
-    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    let mut best: Option<(f64, f64)> = None;
-    for (&xi, &yi) in x.iter().zip(y) {
-        if xi < lo || xi > hi {
-            continue;
-        }
-        match best {
-            Some((_, by)) if yi >= by => {}
-            _ => best = Some((xi, yi)),
-        }
-    }
-    best
+    let turned: Vec<f64> = y.iter().map(|v| -v).collect();
+    peak_in_range(x, &turned, lo, hi).map(|(x, y)| (x, -y))
 }
 
 /// Interpolated x where `y` first crosses `target`, restricted to the samples
@@ -1815,12 +1987,13 @@ fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, GraphItem)> {
 
 /// The traces for the `staged` files, in staged order: a file already in
 /// `prev` keeps all its traces as they are, any other is `read` as the item it
-/// was staged as. Returns the traces and the files that failed to read, with
-/// the reason; unstaged traces are dropped.
+/// was staged as, which gives its traces and why any of them failed. Returns
+/// the traces and the failures, each with its file; unstaged traces are
+/// dropped.
 fn reconcile(
     mut prev: Vec<LoadedTrace>,
     staged: Vec<(PathBuf, GraphItem)>,
-    mut read: impl FnMut(&std::path::Path, GraphItem) -> Result<Vec<LoadedTrace>, String>,
+    mut read: impl FnMut(&std::path::Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
 ) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
     let mut loaded = Vec::new();
     let mut failures = Vec::new();
@@ -1831,33 +2004,103 @@ fn reconcile(
             loaded.extend(kept);
             continue;
         }
-        match read(&path, item) {
-            Ok(traces) => loaded.extend(traces),
-            Err(e) => failures.push((path, e)),
-        }
+        let (traces, failed) = read(&path, item);
+        loaded.extend(traces);
+        failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
     }
     (loaded, failures)
 }
 
-/// The plotted files and session groups, and the peaks last caught on them.
-/// Every change to the curves drops the peaks, which describe the curves as
-/// they were when caught, and keeps every label distinct, since a label names
-/// one curve (its legend entry, highlight and peak row).
+/// The plotted files and session groups, the settings that shape their curves,
+/// and the peaks last caught on them. Every change to the curves drops the
+/// peaks, which describe the curves as they were when caught, and keeps every
+/// label distinct, since a label names one curve (its legend entry, highlight
+/// and peak row).
 mod loaded {
-    use super::GroupTrace;
+    use super::{GroupTrace, smooth5, staged_files};
     use crate::plot::unique_label;
     use crate::plot_files::LoadedTrace;
 
-    #[derive(Default)]
     pub(super) struct Loaded {
         files: Vec<LoadedTrace>,
         groups: Vec<GroupTrace>,
+        /// G_kweight: applied to a k-space file as it is read and to a group's
+        /// k-space curve in [`curves`](Self::curves).
+        kweight: i32,
+        /// "Average (5 points)": display-smooth each curve (5-point moving average).
+        smooth5: bool,
         peaks: Vec<(String, f64, f64)>,
     }
 
+    impl Default for Loaded {
+        fn default() -> Self {
+            Self {
+                files: Vec::new(),
+                groups: Vec::new(),
+                kweight: 2,
+                smooth5: false,
+                peaks: Vec::new(),
+            }
+        }
+    }
+
     impl Loaded {
+        /// Every curve as `(label, x, y)`, the files then the groups: what is
+        /// drawn, before Same height and stacking, and what peaks are caught on.
+        pub(super) fn curves(&self) -> impl Iterator<Item = (&str, &[f64], Vec<f64>)> {
+            let files = self.files.iter().map(|t| (&t.label, &t.x, t.y.clone()));
+            let groups = self.groups.iter().map(|t| {
+                let y = if t.item.applies_kweight() {
+                    t.x.iter()
+                        .zip(&t.y)
+                        .map(|(&k, &c)| c * k.powi(self.kweight))
+                        .collect()
+                } else {
+                    t.y.clone()
+                };
+                (&t.label, &t.x, y)
+            });
+            files.chain(groups).map(|(label, x, y)| {
+                let y = if self.smooth5 { smooth5(&y) } else { y };
+                (label.as_str(), x.as_slice(), y)
+            })
+        }
+
+        pub(super) fn kweight(&self) -> i32 {
+            self.kweight
+        }
+
+        /// The groups' curves follow at once; the files' once
+        /// [`reload_files`](Self::reload_files) has read them again.
+        pub(super) fn set_kweight(&mut self, kweight: i32) {
+            self.kweight = kweight;
+            if self.groups.iter().any(|t| t.item.applies_kweight()) {
+                self.peaks.clear();
+            }
+        }
+
+        pub(super) fn smooth5(&self) -> bool {
+            self.smooth5
+        }
+
+        pub(super) fn set_smooth5(&mut self, on: bool) {
+            self.smooth5 = on;
+            self.peaks.clear();
+        }
+
         pub(super) fn files(&self) -> &[LoadedTrace] {
             &self.files
+        }
+
+        /// How many files are plotted, and in how many curves when a file has
+        /// more than one.
+        pub(super) fn file_count(&self) -> String {
+            let (files, curves) = (staged_files(&self.files).len(), self.files.len());
+            if files == curves {
+                format!("{files} file(s)")
+            } else {
+                format!("{files} file(s) ({curves} curves)")
+            }
         }
 
         pub(super) fn groups(&self) -> &[GroupTrace] {
@@ -1927,18 +2170,33 @@ mod loaded {
             removed
         }
 
-        /// Replace each file `read` returns a new trace for, keeping its label.
+        /// Replace each file by the trace `read` returns for it, keeping its
+        /// label, and drop one whose read fails; `None` leaves the file as it
+        /// is. Returns the failures.
         pub(super) fn reload_files(
             &mut self,
-            mut read: impl FnMut(&LoadedTrace) -> Option<LoadedTrace>,
-        ) {
-            self.peaks.clear();
-            for t in &mut self.files {
-                if let Some(mut fresh) = read(t) {
-                    fresh.label = std::mem::take(&mut t.label);
-                    *t = fresh;
+            mut read: impl FnMut(&LoadedTrace) -> Option<Result<LoadedTrace, String>>,
+        ) -> Vec<String> {
+            let mut failures = Vec::new();
+            let peaks = &mut self.peaks;
+            self.files.retain_mut(|t| {
+                let Some(fresh) = read(t) else {
+                    return true;
+                };
+                peaks.clear();
+                match fresh {
+                    Ok(mut fresh) => {
+                        fresh.label = std::mem::take(&mut t.label);
+                        *t = fresh;
+                        true
+                    }
+                    Err(e) => {
+                        failures.push(e);
+                        false
+                    }
                 }
-            }
+            });
+            failures
         }
 
         /// One `(label, x, y)` row per curve from the last catch.
@@ -1952,6 +2210,24 @@ mod loaded {
     }
 }
 use loaded::Loaded;
+
+/// A `plot_data` call checked by [`PlotDataWindow::check_mcp`].
+pub struct PlotDataCall {
+    item: Option<(FileType, GraphItem)>,
+    view: Option<View>,
+    kweight: Option<i32>,
+    stack: Option<f64>,
+    same_height: Option<bool>,
+    swap_bg: Option<bool>,
+    show_fit: Option<bool>,
+    action: Option<PlotDataAction>,
+}
+
+enum PlotDataAction {
+    AddGroups,
+    Clear,
+    ClearFit,
+}
 
 #[cfg(test)]
 mod tests {
@@ -1978,9 +2254,11 @@ mod tests {
             path: PathBuf::from(path),
             label: label.to_owned(),
             item: GraphItem::Result,
-            axis: None,
+            x_label: "x".to_owned(),
+            y_label: "y".to_owned(),
             x: vec![0.0],
             y: vec![0.0],
+            left_out: None,
         }
     }
 
@@ -1999,10 +2277,12 @@ mod tests {
     fn a_label_already_plotted_is_numbered_and_kept_on_reload() {
         let mut loaded = Loaded::default();
         loaded.set_groups(vec![GroupTrace {
+            of: 1,
             label: "a_k.chi".to_owned(),
             item: GraphItem::ChiK,
             x: vec![0.0],
             y: vec![0.0],
+            gaps: None,
         }]);
         loaded.set_files(vec![
             trace("a_k.chi", "a_k.chi"),
@@ -2015,7 +2295,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
-        loaded.reload_files(|t| Some(trace(t.path.to_str().unwrap(), "a_k.chi")));
+        let failures =
+            loaded.reload_files(|t| Some(Ok(trace(t.path.to_str().unwrap(), "a_k.chi"))));
+        assert!(failures.is_empty());
         assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
     }
 
@@ -2028,7 +2310,7 @@ mod tests {
         let (loaded, failures) = reconcile(Vec::new(), staged, |path, item| {
             let mut t = trace(path.to_str().unwrap(), "t");
             t.item = item;
-            Ok(vec![t])
+            (vec![t], Vec::new())
         });
         let items: Vec<GraphItem> = loaded.iter().map(|t| t.item).collect();
         assert_eq!(items, [GraphItem::ChiK, GraphItem::Result]);
@@ -2057,14 +2339,22 @@ mod tests {
     /// or that are file products (DatK) yield nothing.
     #[test]
     fn group_trace_derives_present_stages_only() {
+        use feffit::xasdata::XasGroup;
         let g = XasGroup::from_chi("s1", vec![1.0, 2.0, 3.0], vec![0.1, 0.2, 0.3]);
-        let t = group_trace(&g, GraphItem::ChiK).expect("χ(k) present");
+        let of = Groups::from(vec![g]);
+        let t = group_trace(&of, 0, GraphItem::ChiK).expect("χ(k) present");
         assert_eq!(t.label, "s1");
         assert_eq!(t.y, vec![0.1, 0.2, 0.3], "stored unweighted");
-        assert!(group_trace(&g, GraphItem::ChiR).is_none(), "no FT yet");
-        assert!(group_trace(&g, GraphItem::XmuNorm).is_none(), "no pre-edge");
-        assert!(group_trace(&g, GraphItem::XmuF).is_none(), "no μ(E)");
-        assert!(group_trace(&g, GraphItem::DatK).is_none(), "file product");
+        assert!(group_trace(&of, 0, GraphItem::ChiR).is_none(), "no FT yet");
+        assert!(
+            group_trace(&of, 0, GraphItem::XmuNorm).is_none(),
+            "no pre-edge"
+        );
+        assert!(group_trace(&of, 0, GraphItem::XmuF).is_none(), "no μ(E)");
+        assert!(
+            group_trace(&of, 0, GraphItem::DatK).is_none(),
+            "file product"
+        );
     }
 
     #[test]
@@ -2077,6 +2367,7 @@ mod tests {
         assert_eq!(min_in_range(&x, &y, 0.0, 4.0), Some((3.0, -9.0)));
         // Empty range yields nothing.
         assert_eq!(min_in_range(&x, &y, 10.0, 20.0), None);
+        assert_eq!(min_in_range(&x, &y, f64::NAN, 20.0), None);
     }
 
     #[test]
@@ -2113,7 +2404,8 @@ mod tests {
         ];
         write_composite(&p, &traces, "k (Å⁻¹)", "kʷ·χ(k)").expect("write composite");
 
-        let loaded = load_result(&p).expect("load result");
+        let (loaded, unread) = load_result(&p);
+        assert!(unread.is_empty(), "{unread:?}");
         assert_eq!(loaded.len(), 2, "one trace per saved curve");
         // Labels and data round-trip per curve.
         assert_eq!(loaded[0].label, "first");
@@ -2125,20 +2417,19 @@ mod tests {
         for t in &loaded {
             assert_eq!(t.item, GraphItem::Result);
             assert_eq!(
-                t.axis.as_ref().map(|(x, y)| (x.as_str(), y.as_str())),
-                Some(("k (Å⁻¹)", "kʷ·χ(k)"))
+                (t.x_label.as_str(), t.y_label.as_str()),
+                ("k (Å⁻¹)", "kʷ·χ(k)")
             );
         }
         let _ = std::fs::remove_file(&p);
     }
 
     #[test]
-    fn stack_offset_raises_each_trace_and_is_baked_into_the_save() {
+    fn stack_offset_raises_each_trace() {
         let y = vec![1.0, 2.0, 3.0];
         // Trace 0 is never shifted, regardless of the stack value.
         assert_eq!(stack_offset_y(y.clone(), 0, 2.5), y);
-        // Trace i is raised by i·stack — what the draw path and the save path
-        // (displayed_composite) both call, so a saved file carries the stacking.
+        // Trace i is raised by i·stack.
         assert_eq!(stack_offset_y(y.clone(), 1, 2.5), vec![3.5, 4.5, 5.5]);
         assert_eq!(stack_offset_y(y.clone(), 2, 2.5), vec![6.0, 7.0, 8.0]);
         // A zero offset leaves the values untouched (no stacking, no change).
@@ -2155,23 +2446,24 @@ mod tests {
         FitOverlay::new("fit".into(), item, x, data, model, fit_kweight)
     }
 
-    /// A sent fit is drawn only on a graph sharing its x axis: each space
-    /// against its own and against a neighbour (k and q both in Å⁻¹ are still
-    /// different axes).
+    /// A sent fit is drawn only on a graph sharing its axes: each space against
+    /// its own and against a neighbour (k and q both in Å⁻¹ are still different
+    /// axes), and against another quantity on its own.
     #[test]
-    fn overlay_is_drawn_only_on_its_own_x_axis() {
+    fn overlay_is_drawn_only_on_its_own_axes() {
         let fit = |item| overlay(item, vec![1.0], vec![1.0], vec![1.0], 2);
-        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiK));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatK));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiR));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitQ), GraphItem::DatQ));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiK));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiR));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatQ));
-        assert!(!overlay_shares_axis(
-            &fit(GraphItem::FitR),
-            GraphItem::XmuNorm
-        ));
+        let shares = |ov, displayed: GraphItem| {
+            overlay_off_axis(&fit(ov), displayed.x_label(), &displayed.y_label()).is_none()
+        };
+        assert!(shares(GraphItem::FitK, GraphItem::ChiK));
+        assert!(shares(GraphItem::FitK, GraphItem::DatK));
+        assert!(shares(GraphItem::FitR, GraphItem::ChiR));
+        assert!(shares(GraphItem::FitQ, GraphItem::DatQ));
+        assert!(!shares(GraphItem::FitR, GraphItem::ChiK));
+        assert!(!shares(GraphItem::FitK, GraphItem::ChiR));
+        assert!(!shares(GraphItem::FitK, GraphItem::DatQ));
+        assert!(!shares(GraphItem::FitR, GraphItem::XmuNorm));
+        assert!(!shares(GraphItem::FitK, GraphItem::BkgK));
     }
 
     #[test]
@@ -2189,7 +2481,7 @@ mod tests {
     #[test]
     fn overlay_curves_reweights_a_k_space_fit_to_the_graph_kweight() {
         // A k²-weighted fit on a G_kweight = 3 k-space graph gains one power of k
-        // (k = 0 stays 0); R-space (`kweight: None`) and a non-k graph are untouched.
+        // (k = 0 stays 0); R-space (`kweight: None`) is untouched.
         let ov = overlay(
             GraphItem::FitK,
             vec![0.0, 1.0, 2.0],
@@ -2197,13 +2489,12 @@ mod tests {
             vec![0.0, 2.0, 8.0],
             2,
         );
-        let (d, m) = overlay_curves(&ov, 3, true, false);
+        let (d, m) = overlay_curves(&ov, 3, false);
         assert_eq!(d, vec![0.0, 1.0, 8.0]);
         assert_eq!(m, vec![0.0, 2.0, 16.0]);
         // Lower G_kweight divides a power out, with k = 0 held at 0.
-        let (d, _) = overlay_curves(&ov, 1, true, false);
+        let (d, _) = overlay_curves(&ov, 1, false);
         assert_eq!(d, vec![0.0, 1.0, 2.0]);
-        assert_eq!(overlay_curves(&ov, 3, false, false).0, vec![0.0, 1.0, 4.0]);
         let r = overlay(
             GraphItem::FitR,
             vec![0.0, 1.0, 2.0],
@@ -2211,10 +2502,7 @@ mod tests {
             vec![],
             2,
         );
-        assert_eq!(
-            overlay_curves(&r, 3, true, false),
-            (vec![0.0, 1.0, 4.0], vec![])
-        );
+        assert_eq!(overlay_curves(&r, 3, false), (vec![0.0, 1.0, 4.0], vec![]));
     }
 
     #[test]
@@ -2228,7 +2516,7 @@ mod tests {
             vec![0.0, 4.0, 8.0],
             2,
         );
-        let (d, m) = overlay_curves(&ov, 2, true, true);
+        let (d, m) = overlay_curves(&ov, 2, true);
         assert_eq!(d, vec![0.0, 0.5, 1.0]);
         assert_eq!(m, vec![0.0, 1.0, 2.0]);
     }
@@ -2249,13 +2537,18 @@ mod tests {
         use feffit::xasdata::ColumnFile;
         let p = std::env::temp_dir().join(format!("xafsview_composite_{}.dat", std::process::id()));
         let traces = vec![
-            ("a".to_owned(), vec![0.0, 1.0, 2.0], vec![1.0, 2.0, 3.0]),
+            (
+                "a\n\n1".to_owned(),
+                vec![0.0, 1.0, 2.0],
+                vec![1.0, 2.0, 3.0],
+            ),
             ("b".to_owned(), vec![0.0, 0.5], vec![9.0, 8.0]),
         ];
         write_composite(&p, &traces, "x", "y").expect("write composite");
 
         let text = std::fs::read_to_string(&p).expect("read back");
         assert!(text.contains("2 curve(s)"), "header: {text}");
+        assert!(text.contains("# curve 1: a\\n\\n1\n"), "header: {text}");
         // The blank line separates the two curves into independently parseable
         // two-column blocks (different lengths and grids).
         let blocks: Vec<&str> = text.split("\n\n").collect();
@@ -2268,6 +2561,131 @@ mod tests {
         assert_eq!(b1.column(0).unwrap(), &[0.0, 0.5]);
         assert_eq!(b1.column(1).unwrap(), &[9.0, 8.0]);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Every format says what NaN means where a curve has a value missing, and
+    /// opens as it does without.
+    #[test]
+    fn a_saved_table_says_what_nan_means() {
+        use crate::insitu_ui::parse_series_dat;
+        use crate::plot_files::load_result;
+        use feffit::xasdata::ColumnFile;
+        let p = std::env::temp_dir().join(format!("xafsview_nan_{}.dat", std::process::id()));
+        let curve = |label: &str, shift: f64, last: f64| {
+            let x = vec![1.0 + shift, 2.0 + shift, 3.0 + shift];
+            (label.to_owned(), x, vec![4.0, 5.0, last])
+        };
+        let note = ", NaN = no value";
+        for (shift, last) in [(0.0, 6.0), (0.0, f64::NAN), (0.5, 6.0), (0.5, f64::NAN)] {
+            let traces = [curve("a", 0.0, last), curve("b", shift, 6.0)];
+            let said = if last.is_nan() { note } else { "" };
+            write_composite_table(&p, &traces, "Energy (eV)").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let x = format!("Energy (eV){said}");
+            let heading = if shift == 0.0 {
+                format!("{x}\ta\tb\t\r\n")
+            } else {
+                format!("{x}\ta\t{x}\tb\t\r\n")
+            };
+            assert!(text.starts_with(&heading), "{text}");
+            let map = parse_series_dat(&text).unwrap();
+            assert_eq!(map.labels, ["a", "b"]);
+            assert_eq!(map.rows[0][2].is_nan(), last.is_nan());
+            let read = ColumnFile::from_path(&p).unwrap();
+            assert_eq!(read.guess_roles().energy, Some(0), "{:?}", read.labels);
+
+            write_composite(&p, &traces, "x", "y").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert_eq!(text.contains("\n# NaN = no value\n"), last.is_nan());
+            let (curves, unread) = load_result(&p);
+            assert!(unread.is_empty(), "{unread:?}");
+            let read: Vec<_> = curves
+                .iter()
+                .map(|c| (&*c.label, &*c.x_label, &*c.y_label, c.y.len()))
+                .collect();
+            assert_eq!(read, [("a", "x", "y", 3), ("b", "x", "y", 3)]);
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    /// Neither format puts a number where a curve has none.
+    #[test]
+    fn a_saved_curve_says_which_point_is_missing() {
+        use feffit::xasdata::ColumnFile;
+        let p = std::env::temp_dir().join(format!("xafsview_missing_{}.dat", std::process::id()));
+        let traces = [("a".to_owned(), vec![1.0, 2.0], vec![3.0, f64::NAN])];
+        let table = |p: &std::path::Path| write_composite_table(p, &traces, "x");
+        let blocks = |p: &std::path::Path| write_composite(p, &traces, "x", "y");
+        for write in [
+            &table as &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+            &blocks,
+        ] {
+            write(&p).unwrap();
+            let y = ColumnFile::from_path(&p)
+                .unwrap()
+                .column(1)
+                .unwrap()
+                .to_vec();
+            assert!(y[0] == 3.0 && y[1].is_nan(), "{y:?}");
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    /// A current near 1e-8 is saved to as many digits as a curve near 1, whose
+    /// table stays as the original writes it.
+    #[test]
+    fn a_weak_curve_keeps_its_digits_in_a_saved_file() {
+        let p = std::env::temp_dir().join(format!("xafsview_weak_{}.dat", std::process::id()));
+        let near_1 = vec![0.987654, 1.234567, 1.234589];
+        let weak: Vec<f64> = near_1.iter().map(|v| v * 1e-8).collect();
+        let x = vec![8979.0, 8980.0, 8981.0];
+        for other in [x.clone(), vec![8979.5, 8980.5, 8981.5]] {
+            let traces = [
+                ("near 1".to_owned(), x.clone(), near_1.clone()),
+                ("weak".to_owned(), other, weak.clone()),
+            ];
+            let near = |read: &[f64], of: &str| {
+                for (r, w) in read.iter().zip(&weak) {
+                    assert!((r / w - 1.0).abs() < 1e-5, "{r:e} for {w:e} in {of}");
+                }
+            };
+            write_composite_table(&p, &traces, "Energy (eV)").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let map = crate::insitu_ui::parse_series_dat(&text).unwrap();
+            assert!(text.contains("\r\n8980.000000\t1.234567\t"), "{text}");
+            if shared_x_grid(&traces) {
+                near(&map.rows[1], &text);
+            } else {
+                let read = |l: &str| l.split('\t').nth(3).and_then(|c| c.parse().ok());
+                near(&text.lines().filter_map(read).collect::<Vec<_>>(), &text);
+            }
+            write_composite(&p, &traces, "Energy (eV)", "μ").unwrap();
+            let (read, _) = load_result(&p);
+            near(&read[1].y, &std::fs::read_to_string(&p).unwrap());
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn a_peak_of_a_weak_curve_is_told_by_its_digits() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 1400.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        let mut weak = edge("weak", 0.0);
+        weak.y = weak
+            .x
+            .iter()
+            .map(|e| 1.5e-8 - (e - 8990.0).abs() * 1e-10)
+            .collect();
+        w.loaded.set_files(vec![weak]);
+        (w.peak_lo, w.peak_hi) = (8960.0, 9000.0);
+        w.catch_peaks();
+        h.run();
+        h.get_by_label("weak:  x = 8990.0000, y = 1.500e-8");
     }
 
     #[test]
@@ -2292,7 +2710,7 @@ mod tests {
         let p =
             std::env::temp_dir().join(format!("xafsview_tbl_shared_{}.dat", std::process::id()));
         let traces = vec![
-            ("s0".to_owned(), vec![0.05, 0.10], vec![1.0, 2.0]),
+            ("s\t0".to_owned(), vec![0.05, 0.10], vec![1.0, 2.0]),
             ("s1".to_owned(), vec![0.05, 0.10], vec![3.0, 4.0]),
         ];
         write_composite_table(&p, &traces, "k (Å⁻¹)").expect("write table");
@@ -2302,7 +2720,7 @@ mod tests {
         // CRLF endings with a trailing empty element after the last "\r\n".
         assert_eq!(*lines.last().unwrap(), "", "file ends with CRLF");
         // Header: x-label then one label per curve, with a trailing tab.
-        assert_eq!(lines[0], "k (Å⁻¹)\ts0\ts1\t");
+        assert_eq!(lines[0], "k (Å⁻¹)\ts\\t0\ts1\t");
         // Rows: shared x column + one y per curve, {:.6}, no trailing tab.
         assert_eq!(lines[1], "0.050000\t1.000000\t3.000000");
         assert_eq!(lines[2], "0.100000\t2.000000\t4.000000");
@@ -2316,7 +2734,7 @@ mod tests {
         // the shorter curve padded with blank cells so the table stays rectangular.
         let traces = vec![
             (
-                "e0".to_owned(),
+                "e\r\n0".to_owned(),
                 vec![6339.0, 6340.0, 6341.0],
                 vec![-0.0015, 0.0, 1.0],
             ),
@@ -2327,7 +2745,7 @@ mod tests {
         let text = std::fs::read_to_string(&p).expect("read back");
         let lines: Vec<&str> = text.split("\r\n").collect();
         // Header: an (x-label, curve-label) pair per curve, trailing tab.
-        assert_eq!(lines[0], "Energy (eV)\te0\tEnergy (eV)\te1\t");
+        assert_eq!(lines[0], "Energy (eV)\te\\r\\n0\tEnergy (eV)\te1\t");
         assert_eq!(lines[1], "6339.000000\t-0.001500\t6339.100000\t0.500000");
         assert_eq!(lines[2], "6340.000000\t0.000000\t6340.100000\t0.600000");
         // Third row: second curve exhausted ⇒ its two cells are blank.
@@ -2339,7 +2757,7 @@ mod tests {
 
     impl eframe::App for Shown {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-            self.0.show_window(ui.ctx(), &[]);
+            self.0.show_window(ui.ctx(), &Groups::default());
         }
     }
 
@@ -2369,9 +2787,11 @@ mod tests {
             path: PathBuf::from(label),
             label: label.to_owned(),
             item: GraphItem::XmuNorm,
-            axis: None,
+            x_label: GraphItem::XmuNorm.x_label().to_owned(),
+            y_label: GraphItem::XmuNorm.y_label(),
             x,
             y,
+            left_out: None,
         }
     }
 
@@ -2385,7 +2805,7 @@ mod tests {
         let w = &mut h.state_mut().0;
         w.open();
         w.loaded.set_files(vec![edge("a", 0.0), edge("b", 10.0)]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         let show = |h: &mut Harness<Shown>, view: &str| {
             h.get_by_label(view).click();
@@ -2404,7 +2824,7 @@ mod tests {
 
         let w = &mut h.state_mut().0;
         w.loaded.set_files(vec![edge("a", 0.0)]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) < 5_000);
         assert!(h.state().0.note3d.is_some());
@@ -2415,9 +2835,77 @@ mod tests {
         down.y.reverse();
         let w = &mut h.state_mut().0;
         w.loaded.set_files(vec![edge("a", 0.0), down]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
         assert_eq!(h.state().0.note3d, None);
+    }
+
+    /// Curves that each miss an x have a surface, and an average, over the rest.
+    #[test]
+    fn curves_missing_an_x_have_a_surface_and_an_average() {
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        h.state_mut().0.open();
+        let mut show = |view: View, gap: Option<(usize, f64)>| {
+            let w = &mut h.state_mut().0;
+            let files = ["a", "b"].map(|label| {
+                let mut t = edge(label, 0.0);
+                if let Some((at, x)) = gap {
+                    t.x.insert(at, x);
+                    t.y.insert(at, 0.5);
+                }
+                t
+            });
+            w.loaded.set_files(files.into());
+            w.show_average = true;
+            w.view = view;
+            w.dirty = true;
+            h.run();
+            h.run();
+            let drawn = h.state().0.drawn_curves();
+            let mean = drawn.into_iter().find(|c| c.of == Some(CurveOf::Average));
+            let mean = mean.map(|c| (c.x, c.y));
+            (mean, colourful(&h.render().unwrap().into_raw()))
+        };
+        let whole = show(View::Flat, None).0.expect("an average");
+        for gap in [
+            (400, f64::NAN),
+            (400, f64::INFINITY),
+            (0, f64::NEG_INFINITY),
+        ] {
+            let (mean, _) = show(View::Flat, Some(gap));
+            assert!(mean.as_ref() == Some(&whole), "{gap:?}: {mean:?}");
+            let (_, colour) = show(View::Surface, Some(gap));
+            assert!(colour > 20_000, "{gap:?}: {colour}");
+        }
+    }
+
+    /// An added group's curve is highlighted by its legend entry, as a file's.
+    #[test]
+    fn a_groups_curve_is_highlighted_as_a_files() {
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        w.loaded.set_files(vec![edge("a", 0.0)]);
+        let e = edge("g", 5.0);
+        w.loaded.set_groups(vec![GroupTrace {
+            of: 1,
+            label: "g".to_owned(),
+            item: GraphItem::XmuNorm,
+            x: e.x,
+            y: e.y,
+            gaps: None,
+        }]);
+        w.toggle_highlight(CurveOf::Trace("g".to_owned()));
+        h.run();
+        assert_eq!(
+            h.state().0.highlighted,
+            Some(CurveOf::Trace("g".to_owned()))
+        );
     }
 }

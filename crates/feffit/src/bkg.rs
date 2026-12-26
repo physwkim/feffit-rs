@@ -11,12 +11,26 @@
 //! evaluation, reproduced here exactly (including the boundary-polynomial
 //! extrapolation FITPACK uses for `k < kmin`).
 
+use crate::number::{self, BadNumber, require};
+
 /// Number of background spline coefficients (larch `prepare_fit`):
 /// `1 + round(2*rbkg*(kmax-kmin)/π)`. `round` is half-to-even (numpy/Python 3).
-pub fn nspline(rbkg: f64, kmin: f64, kmax: f64) -> usize {
+/// Refused below the four a cubic spline has at least.
+pub fn nspline(rbkg: f64, kmin: f64, kmax: f64) -> Result<usize, BadNumber> {
+    for (name, v) in [("rbkg", rbkg), ("kmin", kmin), ("kmax", kmax)] {
+        number::size(name, v)?;
+    }
     let x = 2.0 * rbkg * (kmax - kmin) / std::f64::consts::PI;
-    1 + round_half_even(x) as usize
+    let n = 1.0 + round_half_even(x.max(0.0));
+    require(
+        (4.0..=MAX_SPLINES as f64).contains(&n),
+        "rbkg (over the range kmin to kmax)",
+        "one that lays 4 to 65536 background splines",
+    )?;
+    Ok(n as usize)
 }
+
+const MAX_SPLINES: usize = 1 << 16;
 
 /// Round half to even (`numpy.round`/Python 3 `round`) for `x >= 0`.
 fn round_half_even(x: f64) -> f64 {
@@ -38,7 +52,14 @@ fn round_half_even(x: f64) -> f64 {
 /// knots — the endpoints repeated `k+1=4` times plus the interior abscissae
 /// `linspace(kmin, kmax, nspline)[2 : nspline-2]`. Verified bit-exact against
 /// `scipy.interpolate.splrep` for `nspline` in 5..40.
-pub fn bkg_knots(kmin: f64, kmax: f64, nspline: usize) -> Vec<f64> {
+pub fn bkg_knots(kmin: f64, kmax: f64, nspline: usize) -> Result<Vec<f64>, BadNumber> {
+    number::size("kmin", kmin)?;
+    number::size("kmax", kmax)?;
+    require(
+        (4..=MAX_SPLINES).contains(&nspline),
+        "nspline",
+        "a whole number between 4 and 65536",
+    )?;
     // numpy.linspace evaluation order: precompute step = (stop-start)/(num-1),
     // then start + i*step (NOT (stop-start)*i/(num-1)), so the interior knots
     // match scipy.splrep's knots to the last bit even when step is inexact.
@@ -53,8 +74,11 @@ pub fn bkg_knots(kmin: f64, kmax: f64, nspline: usize) -> Vec<f64> {
     for _ in 0..4 {
         t.push(kmax);
     }
-    t
+    Ok(t)
 }
+
+/// FITPACK's own limit is 19 with `h` of 20.
+const MAX_DEGREE: usize = 19;
 
 /// The `k+1` non-zero B-splines of degree `k` at `x` for knot interval `l`
 /// (1-based, `t(l) <= x < t(l+1)`), written into `h[0..=k]`. Port of FITPACK
@@ -63,7 +87,7 @@ pub fn bkg_knots(kmin: f64, kmax: f64, nspline: usize) -> Vec<f64> {
 fn fpbspl(t: &[f64], k: usize, x: f64, l: usize, h: &mut [f64]) {
     // 1-based knot access: tt(i) == t[i-1].
     let tt = |i: usize| t[i - 1];
-    let mut hh = [0.0f64; 19]; // k is small (3); generous fixed buffer
+    let mut hh = [0.0f64; MAX_DEGREE];
     h[0] = 1.0;
     for j in 1..=k {
         hh[..j].copy_from_slice(&h[..j]);
@@ -86,14 +110,22 @@ fn fpbspl(t: &[f64], k: usize, x: f64, l: usize, h: &mut [f64]) {
 /// extrapolate outside `[t[k], t[n-k-1]]` via the boundary polynomial). `c` is
 /// the coefficient vector (length `>= n-k-1`); only the first `n-k-1` entries
 /// are used, matching larch passing the `nspline` background coefficients.
-pub fn splev(t: &[f64], c: &[f64], k: usize, x: &[f64]) -> Vec<f64> {
+pub fn splev(t: &[f64], c: &[f64], k: usize, x: &[f64]) -> Result<Vec<f64>, BadNumber> {
+    number::whole("t", t)?;
+    number::whole("c", c)?;
+    number::whole("x", x)?;
     let n = t.len();
+    require(
+        k <= MAX_DEGREE && n >= 2 * (k + 1) && c.len() >= n - (k + 1),
+        "k",
+        "19 or less, with 2k+2 knots or more and a coefficient for each spline",
+    )?;
     let k1 = k + 1;
     let nk1 = n - k1; // last valid 1-based interval index
     let tt = |i: usize| t[i - 1];
     let cc = |i: usize| c[i - 1];
 
-    let mut h = [0.0f64; 20];
+    let mut h = [0.0f64; MAX_DEGREE + 1];
     let mut out = Vec::with_capacity(x.len());
     for &arg in x {
         // find the knot interval l in [k1, nk1] (FITPACK's forward search;
@@ -113,5 +145,5 @@ pub fn splev(t: &[f64], c: &[f64], k: usize, x: &[f64]) -> Vec<f64> {
         }
         out.push(sp);
     }
-    out
+    Ok(out)
 }

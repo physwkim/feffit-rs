@@ -11,6 +11,8 @@
 //! `UnivariateSpline(s=0)` to ~5e-14 (in-range and in the extrapolation
 //! region) — see `tests/parity.rs::chi_cubic_*`.
 
+use crate::linear::{Outside, interp};
+
 /// Selects the resampling scheme, mirroring larch's `interp=` argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
@@ -20,29 +22,14 @@ pub enum Interp {
     Cubic,
 }
 
-/// Exact reproduction of `numpy.interp(xq, xp, fp)`:
-/// linear interpolation, clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`,
-/// and NaN at a NaN `xq`. `xp` must be sorted ascending (the feff.dat k grid is).
+/// `numpy.interp(xq, xp, fp)` to the last bit: linear between the points,
+/// clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`, and NaN at a
+/// NaN `xq` (also of a single point, where numpy gives its value).
+/// `xp` must be sorted ascending (the feff.dat k grid is).
+/// Where numpy raises, of arrays of unequal length the points both have are
+/// used, and of none the value is NaN.
 pub fn interp_linear(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let n = xp.len();
-    debug_assert_eq!(n, fp.len());
-    if n == 0 || xq.is_nan() {
-        return f64::NAN;
-    }
-    if xq <= xp[0] {
-        return fp[0];
-    }
-    if xq >= xp[n - 1] {
-        return fp[n - 1];
-    }
-    // first index with xp[i] >= xq
-    let i = xp.partition_point(|&v| v < xq);
-    if xp[i] == xq {
-        return fp[i];
-    }
-    let (x0, x1) = (xp[i - 1], xp[i]);
-    let (y0, y1) = (fp[i - 1], fp[i]);
-    y0 + (y1 - y0) * (xq - x0) / (x1 - x0)
+    interp(xq, xp, fp, Outside::Held)
 }
 
 /// Precomputed not-a-knot cubic spline over a strictly increasing `x` grid.
@@ -61,13 +48,14 @@ pub struct CubicSpline {
 }
 
 impl CubicSpline {
-    /// Build the spline from sample points. Requires `x.len() == y.len()`.
-    /// For fewer than 4 points it falls back to a natural spline / linear /
-    /// constant fit (the example grids always have many points).
-    pub fn new(x: &[f64], y: &[f64]) -> Self {
-        assert_eq!(x.len(), y.len(), "x and y length mismatch");
+    /// Build the spline from sample points; `None` unless `x` has 2 or more,
+    /// each above the last, and `y` as many. For fewer than 4 points it is a
+    /// natural spline, a line for 2 (the example grids always have many points).
+    pub fn new(x: &[f64], y: &[f64]) -> Option<Self> {
+        if !Self::fits(x, y) {
+            return None;
+        }
         let n = x.len();
-        assert!(n >= 2, "need at least 2 points");
 
         let h: Vec<f64> = (0..n - 1).map(|i| x[i + 1] - x[i]).collect();
 
@@ -88,13 +76,17 @@ impl CubicSpline {
             c[i] = m[i] / 2.0;
             d[i] = (m[i + 1] - m[i]) / (6.0 * h[i]);
         }
-        CubicSpline {
+        Some(CubicSpline {
             x: x.to_vec(),
             a,
             b,
             c,
             d,
-        }
+        })
+    }
+
+    pub(crate) fn fits(x: &[f64], y: &[f64]) -> bool {
+        x.len() >= 2 && x.len() == y.len() && x.windows(2).all(|w| w[0] < w[1])
     }
 
     /// Evaluate the spline at `t` (extrapolating beyond the data range); NaN
@@ -219,8 +211,18 @@ mod tests {
         let y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
         assert!(interp_linear(f64::NAN, &x, &y).is_nan());
         assert_eq!(interp_linear(1.0, &x, &y), y[2]);
-        let spline = CubicSpline::new(&x, &y);
+        let spline = CubicSpline::new(&x, &y).unwrap();
         assert!(spline.eval(f64::NAN).is_nan());
         assert!((spline.eval(1.0) - y[2]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_spline_needs_two_rising_points_and_a_value_for_each() {
+        let new = |x: &[f64], y: &[f64]| CubicSpline::new(x, y).map(|s| s.eval(1.5));
+        assert_eq!(new(&[1.0, 2.0], &[3.0, 5.0]), Some(4.0));
+        for x in [&[][..], &[1.0], &[1.0, 1.0], &[2.0, 1.0], &[1.0, f64::NAN]] {
+            assert_eq!(new(x, &[3.0, 5.0][..x.len()]), None, "{x:?}");
+        }
+        assert_eq!(new(&[1.0, 2.0], &[3.0]), None);
     }
 }

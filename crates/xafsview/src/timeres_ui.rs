@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use crate::chi_io::one_line;
+
 /// One time-resolved file's table row.
 struct TimeRow {
     /// The file's display name (its file name).
@@ -141,7 +143,7 @@ impl TimeResolvedWindow {
 
     /// "Pick files…": replace the table with a dialog-picked file series.
     fn pick_files(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+        if let Some(paths) = crate::desktop::FileDialog::new().pick_files() {
             self.set_files(&paths);
         }
     }
@@ -165,7 +167,7 @@ impl TimeResolvedWindow {
             format!("{n} file(s) listed.")
         } else {
             format!(
-                "{n} file(s) listed; {} without a readable \"Date and Time\" header (shown as —).",
+                "{n} file(s) listed; {} without a readable \"Date and Time\" header, so without hours.",
                 n - parsed
             )
         };
@@ -174,22 +176,41 @@ impl TimeResolvedWindow {
     /// MCP `time_resolved`: Clear, the file series, and Save as a single file,
     /// in that order; returns the status line and the table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::TimeResolvedArgs) -> Result<String, String> {
+        self.check_mcp(a)?;
         self.open = true;
         if a.clear == Some(true) {
             self.rows.clear();
             self.status.clear();
         }
         if let Some(files) = &a.files {
-            let paths: Vec<PathBuf> = files.iter().map(|f| crate::mcp::native_path(f)).collect();
+            let paths: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
             self.set_files(&paths);
         }
+        let table = self.table_text();
         if let Some(save) = &a.save {
-            if self.rows.is_empty() {
-                return Err("no files listed — give `files` first".to_owned());
-            }
-            self.save_to(&crate::mcp::native_path(save))?;
+            self.save_to(save).map_err(|e| format!("{e}\n{table}"))?;
         }
-        Ok(format!("{}\n{}", self.status, self.table_text()))
+        Ok(format!("{}\n{table}", self.status))
+    }
+
+    /// Every argument of a `time_resolved` call checked, the window left as
+    /// it is: a save needs the rows the call leaves, one per file.
+    fn check_mcp(&self, a: &crate::mcp::TimeResolvedArgs) -> Result<(), String> {
+        if let Some(f) = a.files.iter().flatten().find(|f| !f.is_file()) {
+            return Err(format!("{} is not a file", f.display()));
+        }
+        let rows = match (&a.files, a.clear == Some(true)) {
+            (Some(files), _) => files.len(),
+            (None, true) => 0,
+            (None, false) => self.rows.len(),
+        };
+        if a.save.is_some() && rows == 0 {
+            return Err("no files listed — give `files` first".to_owned());
+        }
+        if let Some(p) = &a.save {
+            p.check_save()?;
+        }
+        Ok(())
     }
 
     /// The rows with their times rebased to hours from the first scan that has a
@@ -211,7 +232,7 @@ impl TimeResolvedWindow {
 
     /// "Save as a single file": write the table to a dialog-chosen text file.
     fn save_single_file(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::desktop::FileDialog::new()
             .set_file_name("measured_time.txt")
             .save_file()
         {
@@ -223,7 +244,7 @@ impl TimeResolvedWindow {
     /// Write the table to `path`, reporting the outcome on the status line and
     /// returning it.
     fn save_to(&mut self, path: &Path) -> Result<String, String> {
-        let result = std::fs::write(path, self.table_text())
+        let result = crate::outputs::write_named(path, &self.table_text())
             .map(|()| format!("Saved {} row(s) to {}.", self.rows.len(), path.display()))
             .map_err(|e| format!("Save failed: {e}"));
         self.status = match &result {
@@ -236,15 +257,18 @@ impl TimeResolvedWindow {
     /// file with its rebased start / finish hours (`n/a` without a timestamp).
     fn table_text(&self) -> String {
         let mut s = String::new();
-        s.push_str("# Extract XAS measured time — hours from the first scan\n");
-        let _ = writeln!(s, "# {:<24}{:>18}{:>18}", "file", "start_hr", "finish_hr");
+        s.push_str(
+            "# Extract XAS measured time — hours from the first scan; n/a where a file has no time\n",
+        );
+        let _ = writeln!(s, "# {:<24} {:>17} {:>17}", "file", "start_hr", "finish_hr");
         for (name, t) in self.displayed() {
+            let name = one_line(&name);
             match t {
                 Some((start, finish)) => {
-                    let _ = writeln!(s, "  {name:<24}{start:>18.6}{finish:>18.6}");
+                    let _ = writeln!(s, "  {name:<24} {start:>17.6} {finish:>17.6}");
                 }
                 None => {
-                    let _ = writeln!(s, "  {name:<24}{:>18}{:>18}", "n/a", "n/a");
+                    let _ = writeln!(s, "  {name:<24} {:>17} {:>17}", "n/a", "n/a");
                 }
             }
         }
@@ -431,9 +455,9 @@ mod tests {
         let out = dir.join("measured_time.txt");
         let mut w = TimeResolvedWindow::default();
         let a = crate::mcp::TimeResolvedArgs {
-            files: Some(vec![p.display().to_string()]),
+            files: Some(vec![p.display().to_string().into()]),
             clear: None,
-            save: Some(out.display().to_string()),
+            save: Some(out.display().to_string().into()),
         };
         let text = w.apply_mcp(&a).unwrap();
         assert!(text.starts_with("Saved 1 row(s) to "), "{text}");
@@ -450,7 +474,7 @@ mod tests {
         let s = crate::mcp::TimeResolvedArgs {
             files: None,
             clear: None,
-            save: Some(out.display().to_string()),
+            save: Some(out.display().to_string().into()),
         };
         assert!(w.apply_mcp(&s).unwrap_err().contains("no files listed"));
         let _ = std::fs::remove_dir_all(&dir);

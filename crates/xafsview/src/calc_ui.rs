@@ -12,9 +12,24 @@
 //! no [`rsplot`] handle.
 
 use eframe::egui;
+use feffit::digits::statistic;
+use feffit::xasdata::process::align::AlignWith;
 use xraydb::{CrossSectionKind, XrayDb};
 
+use crate::group_tools::{Said, e0_line};
+use crate::limit::{Limit, free};
 use crate::plot::RED;
+use crate::session::{Found, Groups, Session, Stamp};
+use crate::widgets::when_some;
+
+/// Both calculators' photon energy (eV).
+pub(crate) const ENERGY: Limit<f64> = Limit::new("energy", 100.0..=800_000.0);
+pub(crate) const FRAC: Limit<f64> = Limit::new("frac", 0.0..=1.0);
+pub(crate) const LENGTH: Limit<f64> = Limit::new("length_cm", 0.01..=200.0);
+pub(crate) const SENSITIVITY: Limit<f64> = Limit::new("sensitivity", 1e-12..=1.0);
+pub(crate) const AREA: Limit<f64> = Limit::new("area_cm2", 0.001..=100.0);
+pub(crate) const ABSORBANCE: Limit<f64> = Limit::new("absorbance", 0.01..=20.0);
+pub(crate) const K: Limit<f64> = Limit::new("k", 0.0..=1000.0);
 
 /// Element symbols indexed by `Z - 1` (Z = 1..=118).
 #[rustfmt::skip]
@@ -142,7 +157,7 @@ impl PeriodicTableWindow {
         let d = self.atom_data_of(z);
         ui.heading(format!("{} — {}  (Z = {z})", d.symbol, d.name));
         ui.monospace(format!("molar mass : {:.4} g/mol", d.mass));
-        ui.monospace(format!("density    : {:.4} g/cm³", d.density));
+        ui.monospace(format!("density    : {} g/cm³", statistic(d.density, 4)));
 
         ui.separator();
         ui.strong("Absorption edges");
@@ -157,7 +172,7 @@ impl PeriodicTableWindow {
                     for (label, e) in edges {
                         ui.monospace(label);
                         ui.monospace(format!("{:.2}", e.energy));
-                        ui.monospace(format!("{:.4}", e.fluorescence_yield));
+                        ui.monospace(statistic(e.fluorescence_yield, 4));
                         ui.monospace(format!("{:.3}", e.jump_ratio));
                         ui.end_row();
                     }
@@ -219,25 +234,31 @@ impl PeriodicTableWindow {
     /// MCP `periodic_table`: click `element` (a symbol or an atomic number)
     /// when given, then the atom-data panel of the selection as text.
     pub fn apply_mcp(&mut self, element: Option<&str>) -> Result<String, String> {
+        let picked = element.map(parse_element).transpose()?;
         self.open = true;
-        if let Some(e) = element {
-            self.selected = Some(parse_element(e)?);
+        if picked.is_some() {
+            self.selected = picked;
         }
         let Some(z) = self.selected else {
             return Ok("no element selected".to_owned());
         };
         let d = self.atom_data_of(z);
         let mut s = format!(
-            "{} — {}  (Z = {z})\nmolar mass : {:.4} g/mol\ndensity    : {:.4} g/cm³\n",
-            d.symbol, d.name, d.mass, d.density
+            "{} — {}  (Z = {z})\nmolar mass : {:.4} g/mol\ndensity    : {} g/cm³\n",
+            d.symbol,
+            d.name,
+            d.mass,
+            statistic(d.density, 4)
         );
         s.push_str("absorption edges (edge, energy eV, fluorescence yield, jump):\n");
         match &d.edges {
             Ok(edges) => {
                 for (label, e) in edges {
                     s.push_str(&format!(
-                        "  {label:<4} {:>10.2} {:>8.4} {:>7.3}\n",
-                        e.energy, e.fluorescence_yield, e.jump_ratio
+                        "  {label:<4} {:>10.2} {:>8} {:>7.3}\n",
+                        e.energy,
+                        statistic(e.fluorescence_yield, 4),
+                        e.jump_ratio
                     ));
                 }
             }
@@ -291,6 +312,19 @@ struct GasRow {
     frac: f64,
 }
 
+/// What the fluxes are computed from.
+#[derive(PartialEq)]
+struct IonChamber {
+    /// The gases of the mix, with their fractions.
+    gases: Vec<(&'static str, f64)>,
+    energy: f64,
+    length_cm: f64,
+    volts: f64,
+    sensitivity: f64,
+    with_compton: bool,
+    both_carriers: bool,
+}
+
 /// Ion-chamber / gas-absorption flux calculator.
 pub struct IonChamberWindow {
     pub open: bool,
@@ -302,7 +336,7 @@ pub struct IonChamberWindow {
     sensitivity: f64,
     with_compton: bool,
     both_carriers: bool,
-    result: Option<Result<xraydb::IonChamberFluxes, String>>,
+    result: Said<IonChamber, Result<xraydb::IonChamberFluxes, String>>,
 }
 
 impl Default for IonChamberWindow {
@@ -343,7 +377,7 @@ impl Default for IonChamberWindow {
             sensitivity: 1e-6,
             with_compton: true,
             both_carriers: true,
-            result: None,
+            result: Said::default(),
         }
     }
 }
@@ -373,9 +407,7 @@ impl IonChamberWindow {
                 ui.checkbox(&mut g.on, g.name);
                 ui.add_enabled(
                     g.on,
-                    egui::DragValue::new(&mut g.frac)
-                        .speed(0.05)
-                        .range(0.0..=1.0),
+                    crate::widgets::bounded(&mut g.frac, FRAC.range).speed(0.05),
                 )
                 .on_hover_text(format!("{} fraction", g.name));
                 ui.end_row();
@@ -386,30 +418,22 @@ impl IonChamberWindow {
         egui::Grid::new("ic_params").num_columns(2).show(ui, |ui| {
             crate::widgets::uniform_num_fields(ui);
             let name = ui.label("energy (eV)");
-            ui.add(
-                egui::DragValue::new(&mut self.energy)
-                    .speed(10.0)
-                    .range(100.0..=800_000.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.energy, ENERGY.range).speed(10.0))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("length (cm)");
-            ui.add(
-                egui::DragValue::new(&mut self.length_cm)
-                    .speed(0.5)
-                    .range(0.01..=200.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.length_cm, LENGTH.range).speed(0.5))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("voltage (V)");
-            ui.add(egui::DragValue::new(&mut self.volts).speed(0.05))
+            ui.add(crate::widgets::number(&mut self.volts).speed(0.05))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("sensitivity (A/V)");
+            let step = 0.01 * self.sensitivity;
             ui.add(
-                egui::DragValue::new(&mut self.sensitivity)
-                    .speed(1e-8)
-                    .range(1e-12..=1.0)
+                crate::widgets::bounded(&mut self.sensitivity, SENSITIVITY.range)
+                    .speed(step)
                     .custom_formatter(|n, _| format!("{n:.2e}")),
             )
             .labelled_by(name.id);
@@ -422,7 +446,7 @@ impl IonChamberWindow {
         if ui.button("Compute fluxes").clicked() {
             self.compute();
         }
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(f)) => {
                 egui::Grid::new("ic_out").striped(true).show(ui, |ui| {
                     ui.label("incident");
@@ -451,68 +475,83 @@ impl IonChamberWindow {
         }
     }
 
-    fn compute(&mut self) {
-        let gases: Vec<(&str, f64)> = self
-            .gases
-            .iter()
-            .filter(|g| g.on && g.frac > 0.0)
-            .map(|g| (g.name, g.frac))
-            .collect();
-        if gases.is_empty() {
-            self.result = Some(Err("select at least one gas".to_owned()));
-            return;
+    fn now(&self) -> IonChamber {
+        let mixed = self.gases.iter().filter(|g| g.on && g.frac > 0.0);
+        IonChamber {
+            gases: mixed.map(|g| (g.name, g.frac)).collect(),
+            energy: self.energy,
+            length_cm: self.length_cm,
+            volts: self.volts,
+            sensitivity: self.sensitivity,
+            with_compton: self.with_compton,
+            both_carriers: self.both_carriers,
         }
-        self.result = Some(
+    }
+
+    fn compute(&mut self) {
+        let c = self.now();
+        let fluxes = if c.gases.is_empty() {
+            Err("select at least one gas".to_owned())
+        } else {
             self.db
                 .ionchamber_fluxes(
-                    &gases,
-                    self.volts,
-                    self.length_cm,
-                    self.energy,
-                    self.sensitivity,
-                    self.with_compton,
-                    self.both_carriers,
+                    &c.gases,
+                    c.volts,
+                    c.length_cm,
+                    c.energy,
+                    c.sensitivity,
+                    c.with_compton,
+                    c.both_carriers,
                 )
-                .map_err(|e| e.to_string()),
-        );
+                .map_err(|e| e.to_string())
+        };
+        self.result = Said::new(c, fluxes);
     }
 
     /// MCP `ion_chamber`: the gas mix and parameter fields (range-checked like
     /// the widgets), then "Compute fluxes" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::IonChamberArgs) -> Result<String, String> {
-        self.open = true;
-        if let Some(mix) = &a.gases {
-            for g in mix {
-                if !self.gases.iter().any(|row| row.name == g.name) {
-                    return Err(format!(
-                        "unknown gas {:?}; one of helium, nitrogen, argon, krypton, xenon",
-                        g.name
-                    ));
-                }
-                if !(0.0..=1.0).contains(&g.frac) {
-                    return Err(format!("gas {} fraction {} outside 0..=1", g.name, g.frac));
-                }
+        let mut mix = Vec::new();
+        for g in a.gases.iter().flatten() {
+            if !self.gases.iter().any(|row| row.name == g.name) {
+                return Err(format!(
+                    "unknown gas {:?}; one of helium, nitrogen, argon, krypton, xenon",
+                    g.name
+                ));
             }
+            let frac = FRAC
+                .check(&g.frac)
+                .map_err(|e| format!("gas {}: {e}", g.name))?;
+            if mix.iter().any(|(name, _)| *name == &g.name) {
+                return Err(format!("gas {} is listed twice", g.name));
+            }
+            mix.push((&g.name, frac));
+        }
+        let energy = ENERGY.check_opt(&a.energy)?;
+        let length_cm = LENGTH.check_opt(&a.length_cm)?;
+        let sensitivity = SENSITIVITY.check_opt(&a.sensitivity)?;
+        self.open = true;
+        if a.gases.is_some() {
             for row in &mut self.gases {
-                match mix.iter().find(|g| g.name == row.name) {
-                    Some(g) => {
+                match mix.iter().find(|(name, _)| *name == row.name) {
+                    Some((_, frac)) => {
                         row.on = true;
-                        row.frac = g.frac;
+                        row.frac = *frac;
                     }
                     None => row.on = false,
                 }
             }
         }
-        if let Some(v) = check(a.energy, 100.0, 800_000.0, "energy")? {
+        if let Some(v) = energy {
             self.energy = v;
         }
-        if let Some(v) = check(a.length_cm, 0.01, 200.0, "length_cm")? {
+        if let Some(v) = length_cm {
             self.length_cm = v;
         }
-        if let Some(v) = a.volts {
+        if let Some(v) = free(&a.volts, "the voltage field takes any number") {
             self.volts = v;
         }
-        if let Some(v) = check(a.sensitivity, 1e-12, 1.0, "sensitivity")? {
+        if let Some(v) = sensitivity {
             self.sensitivity = v;
         }
         if let Some(v) = a.with_compton {
@@ -526,10 +565,10 @@ impl IonChamberWindow {
             .gases
             .iter()
             .filter(|g| g.on)
-            .map(|g| format!("{} {:.3}", g.name, g.frac))
+            .map(|g| format!("{} {}", g.name, g.frac))
             .collect();
         let setup = format!(
-            "gases: {}; energy {} eV; length {} cm; {} V; sensitivity {:.2e} A/V; compton {}; both carriers {}",
+            "gases: {}; energy {} eV; length {} cm; {} V; sensitivity {:e} A/V; compton {}; both carriers {}",
             gases.join(", "),
             self.energy,
             self.length_cm,
@@ -538,7 +577,7 @@ impl IonChamberWindow {
             self.with_compton,
             self.both_carriers
         );
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(f)) => Ok(format!(
                 "{setup}\nincident    {:.4e} Hz\ntransmitted {:.4e} Hz\nphoto       {:.4e} Hz\nincoherent  {:.4e} Hz\ncoherent    {:.4e} Hz",
                 f.incident, f.transmitted, f.photo, f.incoherent, f.coherent
@@ -549,18 +588,9 @@ impl IonChamberWindow {
     }
 }
 
-/// Range check for an optional MCP value, reported as the field name.
-fn check<T: PartialOrd + std::fmt::Display + Copy>(
-    v: Option<T>,
-    lo: T,
-    hi: T,
-    name: &str,
-) -> Result<Option<T>, String> {
-    match v {
-        Some(x) if x < lo || x > hi => Err(format!("{name} {x} outside {lo}..={hi}")),
-        other => Ok(other),
-    }
-}
+/// What the weight of a sample is computed from: the formula, the energy, the
+/// area and the absorbance.
+type Pellet = (String, f64, f64, f64);
 
 /// Sample powder-weight calculator: grams of a compound to reach a target
 /// absorbance over a given area.
@@ -571,7 +601,16 @@ pub struct PowderWindow {
     energy: f64,
     area_cm2: f64,
     absorbance: f64,
-    result: Option<Result<(f64, f64), String>>,
+    result: Said<Pellet, Result<PowderWeight, String>>,
+}
+
+/// What [`powder_weight`] finds.
+struct PowderWeight {
+    mass_mg: f64,
+    /// Mass attenuation μ/ρ [cm²/g].
+    mu_mass: f64,
+    /// [mg/cm²]
+    areal_density: f64,
 }
 
 impl Default for PowderWindow {
@@ -583,7 +622,7 @@ impl Default for PowderWindow {
             energy: 7200.0,
             area_cm2: 1.327, // 13 mm diameter pellet
             absorbance: 2.5,
-            result: None,
+            result: Said::default(),
         }
     }
 }
@@ -614,28 +653,16 @@ impl PowderWindow {
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("energy (eV)");
-            ui.add(
-                egui::DragValue::new(&mut self.energy)
-                    .speed(10.0)
-                    .range(100.0..=800_000.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.energy, ENERGY.range).speed(10.0))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("area (cm²)");
-            ui.add(
-                egui::DragValue::new(&mut self.area_cm2)
-                    .speed(0.05)
-                    .range(0.001..=100.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.area_cm2, AREA.range).speed(0.05))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("target μx (absorbance)");
-            ui.add(
-                egui::DragValue::new(&mut self.absorbance)
-                    .speed(0.05)
-                    .range(0.01..=20.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.absorbance, ABSORBANCE.range).speed(0.05))
+                .labelled_by(name.id);
             ui.end_row();
         });
         ui.weak("μx is the total absorbance (≈2.5 for transmission samples).");
@@ -644,17 +671,17 @@ impl PowderWindow {
         if ui.button("Compute weight").clicked() {
             self.compute();
         }
-        match &self.result {
-            Some(Ok((mass_mg, mu_mass))) => {
+        match self.result.get(&self.now()) {
+            Some(Ok(w)) => {
                 egui::Grid::new("pw_out").striped(true).show(ui, |ui| {
                     ui.label("μ/ρ at energy");
-                    ui.monospace(format!("{mu_mass:.3} cm²/g"));
+                    ui.monospace(format!("{} cm²/g", statistic(w.mu_mass, 3)));
                     ui.end_row();
                     ui.label("sample mass");
-                    ui.monospace(format!("{mass_mg:.3} mg"));
+                    ui.monospace(format!("{} mg", statistic(w.mass_mg, 3)));
                     ui.end_row();
                     ui.label("areal density");
-                    ui.monospace(format!("{:.4} mg/cm²", mass_mg / self.area_cm2));
+                    ui.monospace(format!("{} mg/cm²", statistic(w.areal_density, 4)));
                     ui.end_row();
                 });
             }
@@ -667,30 +694,41 @@ impl PowderWindow {
         }
     }
 
-    fn compute(&mut self) {
-        self.result = Some(powder_weight(
-            &self.db,
-            &self.formula,
+    fn now(&self) -> Pellet {
+        (
+            self.formula.clone(),
             self.energy,
             self.area_cm2,
             self.absorbance,
-        ));
+        )
+    }
+
+    fn compute(&mut self) {
+        let of = self.now();
+        let weight = powder_weight(&self.db, &of.0, of.1, of.2, of.3);
+        self.result = Said::new(of, weight);
     }
 
     /// MCP `powder`: the fields (range-checked like the widgets), then
     /// "Compute weight" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::PowderArgs) -> Result<String, String> {
+        let energy = ENERGY.check_opt(&a.energy)?;
+        let area_cm2 = AREA.check_opt(&a.area_cm2)?;
+        let absorbance = ABSORBANCE.check_opt(&a.absorbance)?;
+        if let Some(f) = &a.formula {
+            parse_formula(&self.db, f)?;
+        }
         self.open = true;
         if let Some(f) = &a.formula {
             self.formula = f.trim().to_owned();
         }
-        if let Some(v) = check(a.energy, 100.0, 800_000.0, "energy")? {
+        if let Some(v) = energy {
             self.energy = v;
         }
-        if let Some(v) = check(a.area_cm2, 0.001, 100.0, "area_cm2")? {
+        if let Some(v) = area_cm2 {
             self.area_cm2 = v;
         }
-        if let Some(v) = check(a.absorbance, 0.01, 20.0, "absorbance")? {
+        if let Some(v) = absorbance {
             self.absorbance = v;
         }
         self.compute();
@@ -698,10 +736,12 @@ impl PowderWindow {
             "{} at {} eV, area {} cm², target μx {}",
             self.formula, self.energy, self.area_cm2, self.absorbance
         );
-        match &self.result {
-            Some(Ok((mass_mg, mu_mass))) => Ok(format!(
-                "{setup}\nμ/ρ at energy  {mu_mass:.3} cm²/g\nsample mass    {mass_mg:.3} mg\nareal density  {:.4} mg/cm²",
-                mass_mg / self.area_cm2
+        match self.result.get(&self.now()) {
+            Some(Ok(w)) => Ok(format!(
+                "{setup}\nμ/ρ at energy  {} cm²/g\nsample mass    {} mg\nareal density  {} mg/cm²",
+                statistic(w.mu_mass, 3),
+                statistic(w.mass_mg, 3),
+                statistic(w.areal_density, 4)
             )),
             Some(Err(e)) => Err(format!("{setup}\n{e}")),
             None => Err(setup),
@@ -709,7 +749,23 @@ impl PowderWindow {
     }
 }
 
-/// Sample mass `(mass_mg, μ/ρ)` to reach `absorbance` over `area_cm2` for a
+/// A chemical formula's elements and amounts, sorted by symbol; refused
+/// when it does not parse or names no element.
+pub(crate) fn parse_formula(db: &XrayDb, formula: &str) -> Result<Vec<(String, f64)>, String> {
+    let parsed = xraydb::chemparser::chemparse(formula.trim())
+        .map_err(|e| format!("formula {formula:?}: {e}"))?;
+    let mut out = Vec::new();
+    for (el, n) in parsed {
+        let sym = db
+            .symbol(&el)
+            .map_err(|_| format!("formula {formula:?}: no element {el:?}"))?;
+        out.push((sym.to_owned(), n));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// The sample mass to reach `absorbance` over `area_cm2` for a
 /// compound at `energy`. `material_mu` at unit density gives the mass
 /// attenuation μ/ρ [cm²/g]; then `absorbance = (μ/ρ)·(mass/area)`.
 fn powder_weight(
@@ -718,40 +774,61 @@ fn powder_weight(
     energy: f64,
     area_cm2: f64,
     absorbance: f64,
-) -> Result<(f64, f64), String> {
+) -> Result<PowderWeight, String> {
     let mu_mass = match db.material_mu(formula, 1.0, &[energy], CrossSectionKind::Total) {
         Ok(v) if !v.is_empty() && v[0] > 0.0 => v[0],
         Ok(_) => return Err("zero attenuation at this energy".to_owned()),
         Err(e) => return Err(e.to_string()),
     };
-    let mass_g = absorbance * area_cm2 / mu_mass;
-    Ok((mass_g * 1000.0, mu_mass))
+    let areal_density = absorbance / mu_mass * 1000.0;
+    Ok(PowderWeight {
+        mass_mg: areal_density * area_cm2,
+        mu_mass,
+        areal_density,
+    })
 }
 
 /// **k ↔ E conversion** (the original XAFSView Tools menu item): convert between
 /// photoelectron wavenumber `k` [Å⁻¹] and photon energy `E` \[eV\] about an
 /// absorption-edge energy `E₀`, using larch's `KTOE` (`E − E₀ = KTOE·k²`, with
 /// [`feffit::feffdat::ktoe`]/[`feffit::feffdat::etok`]). Handy for locating a glitch or Bragg
-/// peak seen in one space while working in the other. `E₀` is seeded from the
-/// active group's edge energy when the window opens and can be overridden.
+/// peak seen in one space while working in the other. `E₀` is that of the group
+/// active as the window opens, until another is given.
 pub struct KeConvertWindow {
     pub open: bool,
-    /// Edge energy `E₀` \[eV\].
-    e0: f64,
-    /// Whether `E₀` has been seeded from the active group since the last open.
-    seeded: bool,
+    edge: Edge,
+    edge_of: EdgeOf,
     /// Absolute photon energy \[eV\] for the E→k direction.
     energy: f64,
     /// Photoelectron wavenumber [Å⁻¹] for the k→E direction.
     k: f64,
 }
 
+/// An edge energy to convert about.
+#[derive(Default)]
+struct Edge {
+    /// `E₀` \[eV\].
+    e0: f64,
+    /// What is wrong with it, by the name of the group it was taken from.
+    note: Option<String>,
+}
+
+/// Where [`KeConvertWindow`] takes its [`Edge`] from next.
+enum EdgeOf {
+    /// The group active as the window opens.
+    Next,
+    /// This group, once it has changed and has an `E₀`.
+    Group(Stamp),
+    /// Nowhere, until another is given.
+    Kept,
+}
+
 impl Default for KeConvertWindow {
     fn default() -> Self {
         Self {
             open: false,
-            e0: 0.0,
-            seeded: false,
+            edge: Edge::default(),
+            edge_of: EdgeOf::Next,
             energy: 0.0,
             k: 0.0,
         }
@@ -759,15 +836,13 @@ impl Default for KeConvertWindow {
 }
 
 impl KeConvertWindow {
-    /// Render the window. `group_e0` is the active group's edge energy; it seeds
-    /// `E₀` the first time the window opens (the user may then override it).
-    pub fn show(&mut self, ctx: &egui::Context, group_e0: Option<f64>) {
+    pub fn show(&mut self, ctx: &egui::Context, session: &Session) {
         if !self.open {
-            // Re-seed from the active group on the next open.
-            self.seeded = false;
+            self.edge_of = EdgeOf::Next;
             return;
         }
-        self.seed(group_e0);
+        self.follow(session);
+        let active = session.current_group().and_then(|g| g.e0);
 
         let mut open = self.open;
         crate::window::detached(
@@ -779,16 +854,24 @@ impl KeConvertWindow {
             |ui| {
                 ui.horizontal(|ui| {
                     let name = ui.label("Edge E₀ (eV)");
-                    ui.add(egui::DragValue::new(&mut self.e0).speed(0.1))
+                    let mut e0 = self.edge.e0;
+                    let field = ui
+                        .add(crate::widgets::number(&mut e0).speed(0.1))
                         .labelled_by(name.id);
-                    if let Some(e0) = group_e0
+                    if field.changed() {
+                        self.give(e0);
+                    }
+                    if let Some(e0) = active
                         && ui
                             .small_button("use group E₀")
                             .on_hover_text(format!("active group E₀ = {e0:.3} eV"))
                             .clicked()
                     {
-                        self.e0 = e0;
+                        self.take(&session.groups, session.current);
                     }
+                });
+                when_some(ui, self.edge.note.as_deref(), |ui, note| {
+                    ui.colored_label(ui.visuals().warn_fg_color, note)
                 });
                 ui.weak("E − E₀ = KTOE·k²   (KTOE = 3.809982 eV·Å²)");
                 ui.separator();
@@ -797,13 +880,13 @@ impl KeConvertWindow {
                 ui.horizontal(|ui| {
                     let name = ui.label("E");
                     ui.add(
-                        egui::DragValue::new(&mut self.energy)
+                        crate::widgets::number(&mut self.energy)
                             .speed(0.5)
                             .suffix(" eV"),
                     )
                     .labelled_by(name.id);
                     ui.label("⇒");
-                    if let Some(k) = k_from_energy(self.energy, self.e0) {
+                    if let Some(k) = k_from_energy(self.energy, self.edge.e0) {
                         ui.strong(format!("k = {k:.4} Å⁻¹"));
                     } else {
                         ui.strong("k = 0 Å⁻¹");
@@ -815,16 +898,15 @@ impl KeConvertWindow {
                 ui.horizontal(|ui| {
                     let name = ui.label("k");
                     ui.add(
-                        egui::DragValue::new(&mut self.k)
+                        crate::widgets::bounded(&mut self.k, K.range)
                             .speed(0.05)
-                            .range(0.0..=1000.0)
                             .suffix(" Å⁻¹"),
                     )
                     .labelled_by(name.id);
                     ui.label("⇒");
                     ui.strong(format!(
                         "E = {:.3} eV",
-                        self.e0 + feffit::feffdat::ktoe(self.k)
+                        self.edge.e0 + feffit::feffdat::ktoe(self.k)
                     ));
                 });
             },
@@ -834,50 +916,83 @@ impl KeConvertWindow {
 }
 
 impl KeConvertWindow {
-    /// Seed `E₀` (and an unset `E`) from the active group's edge energy once
-    /// per open; later calls keep the user's override.
-    fn seed(&mut self, group_e0: Option<f64>) {
-        if self.seeded {
-            return;
-        }
-        if let Some(e0) = group_e0 {
-            self.e0 = e0;
-            if self.energy <= 0.0 {
-                self.energy = e0;
+    /// Bring the edge up to the group it is taken from.
+    fn follow(&mut self, session: &Session) {
+        let groups = &session.groups;
+        match self.edge_of {
+            EdgeOf::Next => {
+                if !self.take(groups, session.current) {
+                    self.edge_of = EdgeOf::Kept;
+                } else if self.energy <= 0.0 {
+                    self.energy = self.edge.e0;
+                }
             }
+            EdgeOf::Group(of) => {
+                if let Found::Changed(i) = groups.find(of) {
+                    self.take(groups, Some(i));
+                }
+            }
+            EdgeOf::Kept => {}
         }
-        self.seeded = true;
     }
 
-    /// MCP `ke_convert`: seed as an open does, apply `E₀` / `E` / `k`, and
-    /// return both conversion rows as text. `group_e0` is the active group's
-    /// edge energy.
+    /// Take the edge from the group at `at`, unless it has no `E₀`.
+    fn take(&mut self, groups: &Groups, at: Option<usize>) -> bool {
+        let taken = at.and_then(|i| {
+            let g = groups.get(i)?;
+            let e0 = g.e0?;
+            let note = e0_line(g, AlignWith::Mu);
+            Some((Edge { e0, note }, groups.stamp(i)))
+        });
+        let Some((edge, of)) = taken else {
+            return false;
+        };
+        self.edge = edge;
+        self.edge_of = EdgeOf::Group(of);
+        true
+    }
+
+    fn give(&mut self, e0: f64) {
+        if e0 != self.edge.e0 {
+            self.edge = Edge { e0, note: None };
+        }
+        self.edge_of = EdgeOf::Kept;
+    }
+
+    /// MCP `ke_convert`: open as the menu does, apply `E₀` / `E` / `k`, and
+    /// return both conversion rows as text.
     pub fn apply_mcp(
         &mut self,
         a: &crate::mcp::KeConvertArgs,
-        group_e0: Option<f64>,
+        session: &Session,
     ) -> Result<String, String> {
-        self.open = true;
-        self.seed(group_e0);
-        if let Some(v) = a.e0 {
-            self.e0 = v;
+        let k = K.check_opt(&a.k)?;
+        if !self.open {
+            self.open = true;
+            self.edge_of = EdgeOf::Next;
         }
-        if let Some(v) = a.energy {
+        self.follow(session);
+        if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
+            self.give(v);
+        }
+        if let Some(v) = free(&a.energy, "the E field takes any energy") {
             self.energy = v;
         }
-        if let Some(v) = check(a.k, 0.0, 1000.0, "k")? {
+        if let Some(v) = k {
             self.k = v;
         }
-        let e_to_k = match k_from_energy(self.energy, self.e0) {
+        let e_to_k = match k_from_energy(self.energy, self.edge.e0) {
             Some(k) => format!("k = {k:.4} Å⁻¹"),
             None => "k = 0 Å⁻¹ (at/below edge)".to_owned(),
         };
+        let note = self.edge.note.iter().map(|note| format!("; {note}"));
         Ok(format!(
-            "E₀ = {:.3} eV\nE = {:.3} eV ⇒ {e_to_k}\nk = {:.4} Å⁻¹ ⇒ E = {:.3} eV",
-            self.e0,
+            "E₀ = {} eV{}\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
+            self.edge.e0,
+            note.collect::<String>(),
             self.energy,
             self.k,
-            self.e0 + feffit::feffdat::ktoe(self.k)
+            self.edge.e0 + feffit::feffdat::ktoe(self.k)
         ))
     }
 }
@@ -893,6 +1008,7 @@ fn k_from_energy(energy: f64, e0: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feffit::xasdata::XasGroup;
 
     #[test]
     fn k_from_energy_matches_ktoe_inverse() {
@@ -966,9 +1082,9 @@ mod tests {
         let a = crate::mcp::IonChamberArgs {
             gases: Some(vec![crate::mcp::GasArg {
                 name: "argon".into(),
-                frac: 0.5,
+                frac: 0.5.into(),
             }]),
-            energy: Some(9000.0),
+            energy: Some(9000.0.into()),
             length_cm: None,
             volts: None,
             sensitivity: None,
@@ -976,13 +1092,13 @@ mod tests {
             both_carriers: None,
         };
         let text = w.apply_mcp(&a).unwrap();
-        assert!(text.starts_with("gases: argon 0.500;"), "{text}");
+        assert!(text.starts_with("gases: argon 0.5;"), "{text}");
         assert!(text.contains("incident"), "{text}");
-        assert!(matches!(w.result, Some(Ok(_))));
+        assert!(matches!(w.result.get(&w.now()), Some(Ok(_))));
         let bad = crate::mcp::IonChamberArgs {
             gases: Some(vec![crate::mcp::GasArg {
                 name: "neon".into(),
-                frac: 1.0,
+                frac: 1.0.into(),
             }]),
             energy: None,
             length_cm: None,
@@ -992,26 +1108,45 @@ mod tests {
             both_carriers: None,
         };
         assert!(w.apply_mcp(&bad).unwrap_err().contains("unknown gas"));
+        let gas = |frac: f64| crate::mcp::GasArg {
+            name: "argon".into(),
+            frac: frac.into(),
+        };
+        let twice = crate::mcp::IonChamberArgs {
+            gases: Some(vec![gas(0.3), gas(0.7)]),
+            ..bad
+        };
+        let why = w.apply_mcp(&twice).unwrap_err();
+        assert_eq!(why, "gas argon is listed twice");
+        let none = crate::mcp::IonChamberArgs {
+            gases: None,
+            ..twice
+        };
+        assert_eq!(w.apply_mcp(&none).unwrap(), text);
     }
 
     #[test]
     fn ke_convert_mcp_seeds_from_the_group_then_keeps_an_override() {
         let mut w = KeConvertWindow::default();
+        let mut session = Session::default();
+        let mut g = XasGroup::from_mu("pt", vec![1.0, 2.0], vec![0.1, 0.2]);
+        g.e0 = Some(11564.3);
+        session.add_group(g);
         let a = crate::mcp::KeConvertArgs {
             e0: None,
-            energy: Some(11664.3),
-            k: Some(5.1232),
+            energy: Some(11664.3.into()),
+            k: Some(5.1232.into()),
         };
-        let text = w.apply_mcp(&a, Some(11564.3)).unwrap();
-        assert!(text.starts_with("E₀ = 11564.300 eV"), "{text}");
+        let text = w.apply_mcp(&a, &session).unwrap();
+        assert!(text.starts_with("E₀ = 11564.3 eV"), "{text}");
         assert!(text.contains("k = 5.1232 Å⁻¹"), "{text}");
         let b = crate::mcp::KeConvertArgs {
-            e0: Some(8979.0),
+            e0: Some(8979.0.into()),
             energy: None,
             k: None,
         };
-        let text = w.apply_mcp(&b, Some(11564.3)).unwrap();
-        assert!(text.starts_with("E₀ = 8979.000 eV"), "{text}");
+        let text = w.apply_mcp(&b, &session).unwrap();
+        assert!(text.starts_with("E₀ = 8979 eV"), "{text}");
     }
 
     #[test]
@@ -1019,9 +1154,14 @@ mod tests {
         // mass = absorbance·area/(μ/ρ): doubling the target absorbance doubles
         // the mass, and μ/ρ is positive for a real compound at an XAS energy.
         let db = XrayDb::new();
-        let (m1, mu) = powder_weight(&db, "Fe2O3", 7200.0, 1.0, 1.0).unwrap();
+        let mass = |absorbance| powder_weight(&db, "Fe2O3", 7200.0, 1.0, absorbance).unwrap();
+        let PowderWeight {
+            mass_mg: m1,
+            mu_mass: mu,
+            ..
+        } = mass(1.0);
         assert!(mu > 0.0, "μ/ρ should be positive");
-        let (m2, _) = powder_weight(&db, "Fe2O3", 7200.0, 1.0, 2.0).unwrap();
+        let m2 = mass(2.0).mass_mg;
         assert!(
             (m2 - 2.0 * m1).abs() < 1e-9 * m2.max(1.0),
             "mass should scale with absorbance"

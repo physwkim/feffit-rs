@@ -57,15 +57,16 @@ fn feffrun_to_feffit_recovers_known_path_params() {
     // Sanity: Cu fcc first shell — single-scattering, 12-fold, reff ≈ 2.55 Å.
     let probe = FeffPath::from_path(&first).unwrap();
     assert_eq!(
-        probe.feffdat.nleg, 2,
+        probe.feffdat().nleg,
+        2,
         "first path should be single-scattering"
     );
     assert!(
-        (probe.feffdat.reff - 2.55).abs() < 0.05,
+        (probe.feffdat().reff - 2.55).abs() < 0.05,
         "reff {} not ~2.55 Å",
-        probe.feffdat.reff
+        probe.feffdat().reff
     );
-    let degen = probe.feffdat.degen;
+    let degen = probe.feffdat().degen;
 
     // 2. Synthetic data: χ(k) of this path at KNOWN parameters.
     const TRUE_S02: f64 = 0.9;
@@ -81,7 +82,8 @@ fn feffrun_to_feffit_recovers_known_path_params() {
         std::slice::from_mut(&mut truth),
         &KGrid::default_step(),
         Interp::Cubic,
-    );
+    )
+    .unwrap();
 
     // 3. Fit: same path, s02 = `amp`, σ² = `sig2`, starting away from truth.
     let fit_path = FeffPath::from_path(&first).unwrap();
@@ -105,7 +107,8 @@ fn feffrun_to_feffit_recovers_known_path_params() {
         Window::Hanning, // R window
         0.0,             // rbkg (unused: fit in k-space)
         FitSpace::K,     // fit space
-    );
+    )
+    .unwrap();
 
     let dataset = DataSet::new(data_k, data_chi, vec![fit_path], transform);
     let mut fds = vec![FitDataSet {

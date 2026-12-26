@@ -37,7 +37,7 @@ env:
 jobs:
   checks:
     runs-on: macos-latest # Apple Silicon (arm64), matching the arm64 feff10 prebuilt
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v5
@@ -64,7 +64,7 @@ jobs:
         # other two gates (see rust.yml).
         env:
           FEFF8L_DIR: ${{ github.workspace }}/crates/xafsview/assets/feff8l/darwin64
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --no-fail-fast
 
       - name: Doctests
         run: cargo test --doc --workspace

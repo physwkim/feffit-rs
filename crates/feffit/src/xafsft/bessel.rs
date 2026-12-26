@@ -66,11 +66,28 @@ fn chbevl(x: f64, coeffs: &[f64]) -> f64 {
 pub fn i0(x: f64) -> f64 {
     let x = x.abs();
     if x <= 8.0 {
-        let y = (x / 2.0) - 2.0;
-        x.exp() * chbevl(y, &A)
+        x.exp() * below_8(x)
     } else {
-        x.exp() * chbevl(32.0 / x - 2.0, &B) / x.sqrt()
+        x.exp() * above_8(x) / x.sqrt()
     }
+}
+
+/// `I0(x)/exp(|x|)`, which stays finite where [`i0`] is past the largest number.
+pub(crate) fn i0_scaled(x: f64) -> f64 {
+    let x = x.abs();
+    if x <= 8.0 {
+        below_8(x)
+    } else {
+        above_8(x) / x.sqrt()
+    }
+}
+
+fn below_8(x: f64) -> f64 {
+    chbevl((x / 2.0) - 2.0, &A)
+}
+
+fn above_8(x: f64) -> f64 {
+    chbevl(32.0 / x - 2.0, &B)
 }
 
 #[cfg(test)]

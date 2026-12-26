@@ -1,0 +1,12 @@
+# Demeter's align template (larch), Cu foil against a shifted copy
+e0_std 8977.58
+e0_dat 8975.33
+esh 2.25578270035538
+scale 1.20533380501189
+delta_esh 0.00352045833878434
+esh_smooth 2.25022599643355
+scale_smooth 1.20493642801547
+delta_esh_smooth 0.000871751241171652
+esh_short 2.25025452764183
+scale_short 1.20466482979924
+delta_esh_short 0.00131326706319642

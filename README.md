@@ -45,31 +45,35 @@ porting spec, and the section numbers below follow it.
 cargo run -p xafsview --release
 ```
 
-Path fitting (the Feff tab) needs the FEFF8L `feff8l_*` executables on `PATH` (or
-`FEFF8L_DIR`), as above; data reduction, plotting, and the calculators are
-self-contained.
+The Feff tab runs FEFF10 in-process by default; its FEFF8L choice runs the
+`feff8l_*` executables in `FEFF8L_DIR` when it is set, else the bundled ones,
+else those on `PATH`.
+Data reduction, plotting, and the calculators are self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).
 
-**Tabs** — Autobk (import + pre-edge/normalize + AUTOBK), Feffit (path fitting),
-Feffit_txt (fit report), Atoms (crystal → `feff.inp`), Feff (edit `feff.inp` /
-run FEFF8L), Folders (working directories), About.
+**Tabs** — Folders (working directories), Autobk (import + pre-edge/normalize +
+AUTOBK), Feffit (path fitting), Fit report, Atoms (crystal → `feff.inp`), Feff
+(edit `feff.inp` / run FEFF10 or FEFF8L). Past the tabs, *Plot Data…* opens the
+multi-group overlay window (stacking, same height, average, 5-point
+smoothing, multiple-peak catching). The Autobk tab's *Open New file*
+stages raw scans and builds their μ(E), *Edit μ(E)* deglitches / trims /
+smooths, and *Multiple AUTOBK* reduces every loaded group with one parameter
+set; the Feffit tab's *Batch…* runs one fit setup per group, with Save Items.
 
 **Menu bar**
 
-- **File** — open a data file; quit.
-- **Multiple_data** — *Plot Data* multi-group overlay window (stacking, average,
-  5-point smoothing, NEXAFS normalize options, multiple-peak catching);
-  *Multiple AUTOBK* (reduce every loaded group with one parameter set); *Make
-  μ(E) from files* (batch column-import → numbered `.xmu`); *Feffit batch* (one
-  fit config per group, with Save Items).
-- **Smoothing** — *Edit μ(E)*: deglitch / trim / smooth.
+- **File** — open or save an Athena project (`.prj`).
 - **Periodic table** — element + atom-data browser.
-- **Tools** — wavelet transform |W(k,R)|; LCF; PCA; XANES tools (peak / cursors /
-  arctangent subtraction); MBACK / NEXAFS normalization; ion-chamber / gas
-  absorption; powder weight; k ↔ E conversion; Extract XAS measured time
-  (time-resolved); Plot Sites (3D scattering-cluster viewer).
-- **Change BG** — toggle dark / light theme.
+- **Tools** — Edit μ(E); ion-chamber / gas absorption; powder weight; XANES tools
+  (peak / cursors / arctangent subtraction); MBACK / NEXAFS normalization;
+  Athena's group tools: merge, align / calibrate, difference / log-ratio,
+  self-absorption, rebin, data type, set E0, peak fit, data watcher and group
+  values; wavelet transform |W(k,R)|; k ↔ E conversion; LCF; PCA; Extract XAS
+  measured time (time-resolved); in-situ map (scan series); Plot Sites (3D
+  scattering-cluster viewer).
+- **Settings** — font size; dark / light theme; the MCP server.
+- **Help** — About.
 
 Each pop-up is a real OS window (an egui immediate viewport), so it can be moved
 independently of the main window.
@@ -90,7 +94,7 @@ independently of the main window.
 | Uncertainty propagation onto constraint + path parameters (forward-mode AD, `stderr = sqrt(gᵀ C g)`) | done | AD gradients vs central finite differences (≈ 1e-10); propagated stderrs vs **larch** `eval_stderr`/`uncertainties` on the Cu fit (≈ 1e-4 rel, lmdif ULP drift) |
 | Debye-Waller σ² models (`sigma2_eins`, `sigma2_debye`) + `rmass`/atomic masses, callable in path expressions | done | `rmass`/`sigma2_eins`/`sigma2_debye` vs **larch** (eins) and its pure-Python `sigms.f` port (debye, since the Feff6 C lib is x86_64-only) — bit-exact; end-to-end `sigma2_eins` fit + uncertainty vs **larch** (≈ 1e-9) |
 | List-valued k-weights (`kweight=[1,2,3]`: per-k-weight residuals concatenated) | done | vs **larch** `feffit()` on the two-path Cu fit with `kweight=[1,2,3]`: `ndata` = 3× single (n_idp unchanged); best-fit values/uncertainties/statistics match to lmdif ULP drift (values ≈ 1e-7, stderr ≈ 1e-4) |
-| Parameter bounds (min/max, lmfit Minuit internal↔external transform) | done | vs **larch** `feffit()` on the two-path Cu fit with `amp`/`sig2_1`/`sig2_2` bounded (interior solution): the fit runs on internal coords so `nfev` is exact (31), best-fit values match to lmdif ULP drift, and the gradient-scaled (`cov_ext = g⊗g·cov_int`) uncertainties match (≈ 1e-4 rel) |
+| Parameter bounds (min/max, lmfit Minuit internal↔external transform) | done | vs **larch** `feffit()` on the two-path Cu fit with `amp`/`sig2_1`/`sig2_2` bounded (interior solution): the fit runs on internal coords so `nfev` is exact (31), best-fit values match to lmdif ULP drift, and the gradient-scaled (`cov_ext = g⊗g·cov_int`) uncertainties match (≈ 1e-4 rel). A start on a bound is also searched from inside the range, which lmfit does not do, and the smaller misfit is kept |
 | Multi-dataset simultaneous fit (`feffit(&mut [FitDataSet])`: residual concatenated, `n_idp` summed, shared globals couple datasets) | done | vs **larch** `feffit(params, [ds0, ds1])` on a two-dataset Cu fit (one path each, shared `amp`/`del_e0`/`alpha`, per-dataset σ²): `ndata` = 208 = 2×104, `n_idp` ≈ 2×13.223, `nfev` exact (31); best-fit values/uncertainties match to lmdif ULP drift |
 | Fit output arrays (`DataSet::save_outputs`/`_xafsft`: data/model/per-path χ(R) + χ(q), `chir_re`/`im`/`mag`/`pha` + `chiq_*`) | done | vs **larch** `feffit(..., path_outputs=True)` on the two-path Cu fit: data χ(R)/χ(q) (fixed FFT of the data) to round-off (≈ 1e-15 rel), model + per-path arrays to ≈ 1e-12 |
 | Background refinement (`refine_bkg`: cubic B-spline background as extra `bkg*` fit variables) + FITPACK `splev`/knot vector | done | `splev` vs **scipy** `interpolate.splev` (≈ 1e-16, incl. extrapolation); end-to-end vs **larch** `feffit(refine_bkg=True)` on the two-path Cu fit (`nspline`=12): `nfev` exact (91), `nvarys`=17, `ndata`=192, knots bit-exact, the 12 `bkg*` coefficients + all values/uncertainties match to lmdif ULP drift |
@@ -114,7 +118,8 @@ crates/feffit/         # the whole EXAFS engine as ONE library (formerly 9 crate
   src/feffrun/         # FEFF8L subprocess / in-process FEFF10 (feature `feff10`): feff.inp -> feffNNNN.dat
   src/feffinp/         # crystal cell -> feff.inp + parse feff.inp (feature `spacegroup`)
   src/xasproc/         # larch.xafs reduction: pre_edge/normalize, AUTOBK, rebin, deconvolve, LCF/PCA, MBACK
-  src/xasdata/         # XAS session model: XasGroup, Session/Folders, beamline I/O, batch drivers
+  src/xasdata/         # XAS session model: XasGroup, Session/Folders, beamline I/O, batch drivers,
+                       #   Athena projects and Athena's processing tools (process/)
   tests/               # parity tests, prefixed by source area (feffdat_*, xasproc_*, lm_*, …)
   scripts/             # larch/scipy reference generators for the reduction parity tests
 crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
@@ -125,13 +130,18 @@ crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
   src/plot_data.rs     # Plot Data overlay window (stack/average/peak/normalize)
   src/atoms_ui.rs      # Atoms/Feff tabs + Plot Sites 3D cluster viewer
   src/calc_ui.rs       # Tools calculators: periodic table, gas absorption, powder, k<->E
-  src/{analysis,xanes,mback,wavelet,timeres}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, wavelet, time-resolved
+  src/{analysis,xanes,mback,timeres,insitu}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, time-resolved, in-situ map
+  src/wavelet.rs       # Tools window: wavelet transform |W(k,R)|
+  src/{merge,align,difference,selfabs,rebin,data_type,e0,peak_fit,group_values,watcher}_ui.rs
+                       # Athena's group tools and data watcher; group_tools.rs is what they share
+  src/edge.rs          # which absorber and edge a spectrum is of, for every window
 scripts/ref_chi.py     # numpy-only reference generator (also emits cubic when scipy present)
 scripts/ref_xftf.py    # scipy.fftpack/scipy.special reference for xafsft
 scripts/ref_feffit.py  # larch.xafs.feffit residual reference (needs xraylarch)
 scripts/ref_feffit_fit.py  # larch.xafs.feffit end-to-end fit reference
 scripts/ref_feffit_multikw.py # larch feffit reference for a kweight=[1,2,3] fit
 scripts/ref_feffit_bounds.py  # larch feffit reference for a bounded-variable fit
+scripts/ref_feffit_held.py    # larch feffit reference for fits that end with a value on its bound
 scripts/ref_feffit_multidataset.py # larch feffit reference for a 2-dataset simultaneous fit
 scripts/ref_feffit_outputs.py # larch feffit save_outputs (chi(R)/chi(q)) reference
 scripts/ref_feffit_bkg.py     # larch feffit reference for a refine_bkg fit

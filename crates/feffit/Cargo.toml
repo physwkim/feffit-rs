@@ -12,13 +12,17 @@ num-complex = { workspace = true }
 rustfft = { workspace = true }
 rayon = { workspace = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Without `float_roundtrip` a number can be read one last digit off the one
+# written, and is then another E0.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rusty-fitpack = "0.1.2"
 nalgebra = "0.35"
 # Lenient text decoding for beamline files. Korean-facility raw files (and a
 # Korean-typed feff.inp TITLE) carry CP949/EUC-KR header text that plain UTF-8
 # reads reject; `textio` falls back to EUC-KR so such files still load.
 encoding_rs = "0.8"
+# Athena saves its projects (`.prj`) gzip-compressed.
+flate2 = "1.1.9"
 # Optional pure-Rust space-group symmetry expansion (asymmetric unit + space
 # group → full cell) used by the `feffinp` module's Atoms support, behind the
 # `spacegroup` feature.
@@ -36,11 +40,13 @@ spacegroup = ["dep:crystallographic-group"]
 # Test protocol (`--list`, `--exact`, `--skip`, nextest's per-test processes)
 # for the one harness-less test binary below.
 libtest-mimic = "0.8.2"
+# The X-ray tables the self-absorption tests read, as XAFSView reads them.
+xraydb = { workspace = true }
 
 # The FEFF10 end-to-end tests own their `main`: the stage-worker hook has to be
 # the first statement of the *test binary's* `main`, because feff10 re-executes
-# the current executable as a single-stage worker on Windows (libtest's `main`
-# would run the whole suite in that child instead of the stage).
+# the current executable as a single-stage worker (libtest's `main` would run
+# the whole suite in that child instead of the stage).
 [[test]]
 name = "feff10_pipeline"
 harness = false

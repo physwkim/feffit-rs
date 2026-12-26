@@ -98,7 +98,7 @@ fn find_e0_matches_larch() {
 fn polyfit_matches_numpy() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
-    let c = polyfit(&energy[100..140], &mu[100..140], 2);
+    let c = polyfit(&energy[100..140], &mu[100..140], 2).unwrap();
     for (k, (&g, &w)) in c.iter().zip(r.polyfit2.iter()).enumerate() {
         assert!(rel(g, w) < 1e-9, "polyfit coef[{k}] {g} vs {w}");
     }
@@ -117,4 +117,55 @@ fn smooth_matches_larch() {
             "smooth[{i}] {got} vs {want}"
         );
     }
+}
+
+/// With no padding the grid ends short of the data, on either side of 0
+/// (larch 2026.3).
+#[test]
+fn smooth_goes_on_past_an_unpadded_grid_as_larch_does() {
+    use SmoothForm::{Gaussian, Lorentzian};
+    let y = [1.0, 2.0, 4.0, 3.0, 1.0, 2.0];
+    let smoothed = |x: &[f64], sigma, npad, form| {
+        smooth(x, &y[..x.len()], sigma, 1.0, npad, form).expect("smooth")
+    };
+    let check = |got: Vec<f64>, want: &[f64]| {
+        let near = got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12);
+        assert!(near && got.len() == want.len(), "{got:?} vs {want:?}");
+    };
+    check(
+        smoothed(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.4], 0.2, 0, Gaussian),
+        &[
+            1.0000074532507928,
+            2.0000037266253963,
+            3.9999888201238107,
+            2.9999962733746033,
+            1.0000101151260758,
+            1.9999922273241726,
+        ],
+    );
+    let left = [-5.4, -4.0, -3.0, -2.0, -1.0, 0.3];
+    check(
+        smoothed(&left, 0.8, 0, Lorentzian),
+        &[
+            1.8088049850552719,
+            2.2946121973281555,
+            2.9530917166225747,
+            2.5858415240676558,
+            1.8023265498489907,
+            1.8000855351851595,
+        ],
+    );
+    check(
+        smoothed(&left, 0.8, 1, Lorentzian),
+        &[
+            1.5790173522323072,
+            2.176265714547215,
+            2.873801759434389,
+            2.5404996378424816,
+            1.7991095923710159,
+            1.8664483619250063,
+        ],
+    );
+    check(smoothed(&[5.2, 5.6], 0.2, 0, Gaussian), &[1.0, 1.0]);
+    assert!(smoothed(&[0.0, 2.0, 1.0, 3.0, 5.4], 0.2, 0, Gaussian)[4].is_nan());
 }
