@@ -67,6 +67,10 @@ fn in_turn<T>(sweep: impl FnOnce() -> T) -> impl FnOnce() -> T {
     }
 }
 
+/// A tool that has not answered by then never will. FEFF runs one at a time, and
+/// up to four apps of a sweep wait in line for it.
+const LONGEST_ANSWER: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Step frames until the background job has been applied and the last frame
 /// wants no other. The first step delivers a queued click, which is what
 /// starts the job.
@@ -7301,7 +7305,7 @@ mod output_files {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let ctx = h.ctx.clone();
         h.state_mut().handle_mcp_request(request(tx), &ctx);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + LONGEST_ANSWER;
         loop {
             h.step();
             match rx.try_recv() {
@@ -22335,7 +22339,7 @@ impl ToolBench {
     /// there are.
     fn call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
         let ctx = self.h.ctx.clone();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + LONGEST_ANSWER;
         self.h.state_mut().status.clear();
         let answer = self.client.call(tool, args, |req| match req {
             Some(req) => self.h.state_mut().handle_mcp_request(req, &ctx),
@@ -22344,9 +22348,7 @@ impl ToolBench {
                     std::time::Instant::now() < deadline,
                     "{tool} {args}: no answer"
                 );
-                if self.h.state().jobs.busy() {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
                 self.h.step();
             }
         });
