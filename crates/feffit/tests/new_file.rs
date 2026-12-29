@@ -77,6 +77,8 @@ fn of_two_new_files_for_one_name_the_second_is_refused() {
     // Another name is not in its way.
     beside(&folder.0.join("b.txt")).unwrap();
     first.take_place().unwrap();
+    // Windows lets nobody read a file that another has locked.
+    drop(first);
     assert_eq!(fs::read_to_string(&target).unwrap(), "first");
     assert_eq!(folder.names(), ["a.txt"]);
 }
@@ -94,6 +96,7 @@ fn what_a_stopped_program_left_goes_with_the_next_new_file() {
     let new = beside(&target).unwrap();
     new.write(b"whole").unwrap();
     new.take_place().unwrap();
+    drop(new);
     assert_eq!(folder.names(), ["a.txt"]);
     assert_eq!(fs::read_to_string(&target).unwrap(), "whole");
 }

@@ -1395,7 +1395,12 @@ fn a_file_changed_during_the_writing_is_not_replaced() {
         fs::remove_file(&path).unwrap();
         fs::rename(&other, &path).unwrap();
     };
-    let changes: [&dyn Fn(); 2] = [&replace, &|| change_a_byte(&path)];
+    let mut changes: Vec<&dyn Fn()> = vec![&replace];
+    // Windows lets nobody write to a file that the save has locked.
+    let change = || change_a_byte(&path);
+    if !cfg!(windows) {
+        changes.push(&change);
+    }
     for happens in changes {
         write(&other, &everything()).unwrap();
         let (state, _) = write_over(&path, &small(), None).unwrap();
