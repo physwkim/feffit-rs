@@ -1823,6 +1823,11 @@ mod tests {
         let of_another = "# data  : theirs\r\n# chi: from theirs.dat\r\n";
         theirs.write(of_another.as_bytes()).unwrap();
         theirs.take_place().unwrap();
+        let mut failed = failed;
+        if cfg!(windows) {
+            // Nobody can read there whose it is until it is given back.
+            failed[0] = "cur.chi: another file has this name already";
+        }
         assert_eq!(typed().failed, failed, "a set is not whole with one of it");
         drop(theirs);
         assert_eq!(write(), dir.join("cu_2k.chi"));
