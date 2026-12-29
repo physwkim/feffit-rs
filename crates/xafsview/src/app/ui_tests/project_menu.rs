@@ -84,6 +84,14 @@ impl User {
         assert!(crate::desktop::SAVE_TO.take().is_none());
     }
 
+    /// A file in a folder that is not there, and why it cannot be written.
+    fn in_no_folder(&self) -> (PathBuf, String) {
+        let folder = self.dir.join("no");
+        let path = folder.join("a.h5");
+        let why = format!("{}: no folder {}", path.display(), folder.display());
+        (path, why)
+    }
+
     fn open(&mut self, name: &str) {
         crate::desktop::PICKED.set(Some(self.dir.join(name)));
         self.click("Open project (.h5)…");
@@ -292,6 +300,11 @@ fn what_the_groups_opened_say_of_themselves_is_told() {
     user.gone();
 }
 
+/// How the system says that a file is not there.
+fn missing() -> String {
+    std::io::Error::from_raw_os_error(2).to_string()
+}
+
 #[test]
 fn a_refused_file_leaves_the_session_as_it_was() {
     let mut user = User::new("menurefused");
@@ -319,7 +332,7 @@ fn a_refused_file_leaves_the_session_as_it_was() {
     user.wait();
 
     for (name, why) in [
-        ("gone.h5", "No such file"),
+        ("gone.h5", &*missing()),
         ("folder.h5", "not a file."),
         ("cu.dat", "not an XAFSView project: "),
         ("later.h5", "/project/later: is not known to this program."),
@@ -344,13 +357,14 @@ fn a_save_that_fails_leaves_the_file_and_the_session_with_its_own() {
     user.wait();
     user.add();
     std::fs::create_dir(user.dir.join("folder.h5")).unwrap();
-    let dir = user.dir.display().to_string();
-    for (name, why) in [
-        ("folder.h5", format!("{dir}/folder.h5: this is a folder")),
-        ("no/a.h5", format!("{dir}/no/a.h5: no folder {dir}/no")),
+    let folder = user.dir.join("folder.h5");
+    let (inside, no_folder) = user.in_no_folder();
+    for (path, why) in [
+        (&folder, format!("{}: this is a folder", folder.display())),
+        (&inside, no_folder),
     ] {
-        user.save_as(name);
-        let name = name.trim_start_matches("no/");
+        user.save_as(path.to_str().unwrap());
+        let name = path.file_name().unwrap().display();
         assert_eq!(user.told(), format!("{name}: not saved: {why}."));
     }
 
@@ -810,23 +824,20 @@ fn the_tool_project_says_why_nothing_was_written_or_read() {
     }
     assert_eq!((user.log(), user.files()), (before, vec![]));
 
-    let dir = user.dir.display().to_string();
-    for (name, opens, why) in [
-        (
-            "no/a.h5",
-            false,
-            format!("{dir}/no/a.h5: no folder {dir}/no"),
-        ),
-        ("gone.h5", true, "No such file".to_owned()),
-        ("cu.dat", true, "not an XAFSView project: ".to_owned()),
+    let (inside, no_folder) = user.in_no_folder();
+    for (path, opens, why) in [
+        (inside, false, &*no_folder),
+        ("gone.h5".into(), true, &missing()),
+        ("cu.dat".into(), true, "not an XAFSView project: "),
     ] {
+        let name = path.to_str().unwrap();
         let answer = match opens {
             true => user.call_open_dropping(name),
             false => user.call_save(name),
         };
         user.wait();
         let told = answer.text().unwrap_err();
-        let name = name.trim_start_matches("no/");
+        let name = path.file_name().unwrap().display();
         let not_done = if opens { "not opened" } else { "not saved" };
         assert!(
             told.starts_with(&format!("{name}: {not_done}: {why}")),

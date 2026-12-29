@@ -10384,7 +10384,7 @@ mod output_files {
     fn an_only_ft_run_leaves_an_earlier_fit_whole() {
         let dir = sweep_folder("onlyft");
         let mut h = app_on(&dir, "project", fitted);
-        let out = dir.join("project/Feffit");
+        let out = dir.join("project").join("Feffit");
         let kmax = |h: &mut Harness<'static, XafsViewApp>, kmax: f64| {
             h.state_mut().feffit.ft_mut().kmax = kmax;
         };
@@ -17183,14 +17183,14 @@ mod held_results {
     /// file has of a window, which holds them itself.
     fn holders(of: &str, what: fn(&str) -> &str) -> BTreeSet<String> {
         let found = outputs::found_outside("session.rs", &[of]);
-        let held = found.iter().filter(|at| !at.contains("/saved.rs:"));
-        let found = held.map(|at| {
-            let (path, line) = at.split_once(':').unwrap();
+        let found = found.iter().map(|at| {
+            let (path, line) = at.split_once(".rs:").unwrap();
             let line = line.split_once(": ").unwrap().1;
-            let file = path.rsplit('/').next().unwrap();
-            format!("{file} {}", what(line))
+            (path.rsplit(['/', '\\']).next().unwrap(), line)
         });
-        found.collect()
+        let held = found.filter(|(file, _)| *file != "saved");
+        held.map(|(file, line)| format!("{file}.rs {}", what(line)))
+            .collect()
     }
 
     #[test]

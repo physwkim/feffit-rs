@@ -1,7 +1,7 @@
 //! The recovery file: what a program that was stopped leaves to the next.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -180,7 +180,7 @@ fn work_in_no_file_is_offered_at_the_next_start() {
 
 /// What becomes of the project after its session was kept, and why that has no
 /// file then.
-type Meanwhile = (fn(&mut User), &'static str);
+type Meanwhile<'a> = (fn(&mut User), &'a str);
 
 #[test]
 fn recovered_work_has_its_file_again_only_where_that_is_as_it_was() {
@@ -193,7 +193,7 @@ fn recovered_work_has_its_file_again_only_where_that_is_as_it_was() {
             ),
             (
                 |user| fs::remove_file(user.dir.join("a.h5")).unwrap(),
-                "No such file",
+                &missing(),
             ),
             (
                 |user| put_files(&user.dir, &[("a.h5", "damaged")]),
@@ -963,6 +963,7 @@ fn work_taken_back_during_a_save_is_kept() {
 #[test]
 fn recovered_work_is_that_of_the_project_saved_last() {
     with_room(|| {
+        let at = |name| format!("{MAIN_SEPARATOR}{name}");
         for (whole, gathered_during) in [(true, true), (false, false)] {
             let mut user = User::at_work("reclast");
             user.save_as("a.h5");
@@ -984,14 +985,14 @@ fn recovered_work_is_that_of_the_project_saved_last() {
             user.saves();
             user.rest();
             let of_a = work().map(|work| feffit::project::open(work).unwrap().0);
-            let of_a = of_a.is_some_and(|root| format!("{root:?}").contains("/a.h5"));
+            let of_a = of_a.is_some_and(|root| format!("{root:?}").contains(&*at("a.h5")));
             assert!(!of_a, "{whole}");
             user.key();
             user.after(130);
 
             let mut user = user.killed();
             let offered = user.offered();
-            assert!(offered[0].ends_with("/b.h5"), "{offered:?}");
+            assert!(offered[0].ends_with(&*at("b.h5")), "{offered:?}");
             user.choose("Open");
             user.wait();
             user.save();
