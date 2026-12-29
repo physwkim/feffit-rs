@@ -56,7 +56,7 @@ class Client:
 env = dict(os.environ)
 if sys.platform == "win32":
     # Only what every Windows has, so that a library left out of the package is missed.
-    env["PATH"] = os.path.join(env["SystemRoot"], "System32")
+    env["PATH"] = os.path.join(env["SYSTEMROOT"], "System32")
 os.makedirs(PICTURES, exist_ok=True)
 app = subprocess.Popen([EXE, "--mcp", str(PORT)], env=env)
 try:
