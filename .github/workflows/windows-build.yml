@@ -121,6 +121,20 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # The runner has a desktop, so the packaged exe is started there and used
+      # from loading a spectrum to a fit. A zip that does not start is not attached.
+      - name: Start the packaged exe
+        shell: pwsh
+        run: python scripts/start_packaged.py dist/xafsview.exe pictures
+
+      - name: Upload the pictures of the started exe
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: xafsview-windows-pictures
+          path: pictures/
+          if-no-files-found: ignore
+
       - name: Attach zip to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
