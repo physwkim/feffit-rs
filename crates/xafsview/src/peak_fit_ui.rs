@@ -376,7 +376,7 @@ impl PeakFitWindow {
                     .resizable(true)
                     .default_size(380.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll().show(ui, |ui| {
+                        crate::window::panel_scroll(ui).show(ui, |ui| {
                             self.controls(ui, groups, checked);
                         });
                     });

@@ -527,7 +527,7 @@ impl LcfWindow {
                     .resizable(true)
                     .default_size(280.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll()
+                        crate::window::panel_scroll(ui)
                             .show(ui, |ui| self.controls(ui, groups, checked));
                     });
                 crate::window::fill_with_footer(
@@ -1347,7 +1347,7 @@ impl PcaWindow {
                     .resizable(true)
                     .default_size(280.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll().show(ui, |ui| self.controls(ui, groups));
+                        crate::window::panel_scroll(ui).show(ui, |ui| self.controls(ui, groups));
                     });
                 crate::window::fill_with_footer(
                     ui,

@@ -246,7 +246,7 @@ impl AlignWindow {
                     .resizable(true)
                     .default_size(300.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll()
+                        crate::window::panel_scroll(ui)
                             .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
                     });
                 crate::window::fill_with_footer(

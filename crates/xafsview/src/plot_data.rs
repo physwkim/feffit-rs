@@ -520,7 +520,7 @@ impl PlotDataWindow {
                     .resizable(true)
                     .default_size(300.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll().show(ui, |ui| {
+                        crate::window::panel_scroll(ui).show(ui, |ui| {
                             self.controls_column(ui, groups);
                         });
                     });

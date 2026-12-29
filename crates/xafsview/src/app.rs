@@ -4368,7 +4368,7 @@ impl XafsViewApp {
                     ui.add_space(2.0);
                 });
                 egui::CentralPanel::default().show(ui, |ui| {
-                    crate::window::panel_scroll().show(ui, |ui| {
+                    crate::window::panel_scroll(ui).show(ui, |ui| {
                         let n_groups = self.session.groups.len();
                         // The pinned row rendered first; don't let a None from the
                         // scrolling form overwrite its click.
@@ -5549,7 +5549,7 @@ impl XafsViewApp {
                     ui.add_space(2.0);
                 });
                 egui::CentralPanel::default().show(ui, |ui| {
-                    crate::window::panel_scroll().show(ui, |ui| {
+                    crate::window::panel_scroll(ui).show(ui, |ui| {
                         ui.heading("Autobk");
 
                         // --- Data: active group, per-group info, loading mode ---

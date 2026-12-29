@@ -131,8 +131,12 @@ pub fn fixed_viewport_scroll(height: f32) -> egui::ScrollArea {
 /// a long group name in a `horizontal` — pushed the panel out a little more
 /// every frame. Scrolling on both axes keeps the content inside the width the
 /// user set: text still wraps at that width, and a row that cannot wrap
-/// scrolls instead of widening the panel.
-pub fn panel_scroll() -> egui::ScrollArea {
+/// scrolls instead of widening the panel. A widget as wide as the panel ends on
+/// a whole pixel: the width it is given does too, or there is a bar for the
+/// part of a pixel it is over.
+pub fn panel_scroll(ui: &mut egui::Ui) -> egui::ScrollArea {
+    let pixel = ui.pixels_per_point().recip();
+    ui.set_max_width((ui.available_width() / pixel).floor() * pixel);
     egui::ScrollArea::both().auto_shrink(false)
 }
 
@@ -264,6 +268,32 @@ mod tests {
         };
         assert_eq!(frame(), (true, false), "the first frame");
         assert_eq!(frame(), (true, true), "the next one");
+    }
+
+    #[test]
+    fn widgets_as_wide_as_the_panel_need_no_bar() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.2);
+        let frame = |width: f32| {
+            let mut over = Vec::new();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_max_width(width);
+                let all = panel_scroll(ui).show(ui, |ui| {
+                    ui.separator();
+                    ui.group(|ui| ui.take_available_width());
+                    let mut text = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
+                });
+                over.push(all.content_size.x - all.inner_rect.width());
+            });
+            out.textures_delta.clear();
+            over
+        };
+        frame(300.0);
+        for tenths in 3000..3020 {
+            let over = frame(tenths as f32 / 10.0);
+            assert!(over.iter().all(|over| *over <= 0.0), "{tenths} {over:?}");
+        }
     }
 
     #[test]

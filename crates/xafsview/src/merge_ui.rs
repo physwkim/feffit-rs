@@ -164,7 +164,7 @@ impl MergeWindow {
                 .resizable(true)
                 .default_size(290.0)
                 .show(ui, |ui| {
-                    crate::window::panel_scroll().show(ui, |ui| {
+                    crate::window::panel_scroll(ui).show(ui, |ui| {
                         if self.controls(ui, groups) {
                             out.extend(self.merge(groups, fallback).ok().map(|(g, _)| g));
                         }

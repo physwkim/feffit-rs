@@ -101,7 +101,7 @@ impl RebinWindow {
                 .resizable(true)
                 .default_size(280.0)
                 .show(ui, |ui| {
-                    crate::window::panel_scroll().show(ui, |ui| {
+                    crate::window::panel_scroll(ui).show(ui, |ui| {
                         out = self.controls(ui, groups, checked, fallback);
                     });
                 });

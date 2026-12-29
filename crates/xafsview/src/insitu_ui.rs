@@ -1077,7 +1077,7 @@ impl InsituWindow {
                     .resizable(true)
                     .default_size(300.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll()
+                        crate::window::panel_scroll(ui)
                             .show(ui, |ui| action = self.controls(ui, groups));
                     });
                 egui::CentralPanel::default().show(ui, |ui| self.map_pane(ui, groups));
