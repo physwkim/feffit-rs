@@ -120,7 +120,8 @@ impl NewFile {
     ) -> io::Result<fs::File> {
         for _ in 0..10 {
             match options.open(path) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // Of a folder there Windows says that access is denied.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists || path.is_dir() => {
                     NewFile::clear(path, patience, is_left)?
                 }
                 made => return made,
