@@ -26,6 +26,9 @@ versioned independently.
 
 - A side panel no longer shows a horizontal scroll bar when everything in it
   fits.
+- The whole Tools menu shows in the window at its default size; its last
+  entries were below the window's edge. In a lower window a long menu
+  scrolls.
 
 ## [0.5.0] - 2026-12-29
 
