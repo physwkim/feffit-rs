@@ -2,7 +2,7 @@
 //! them, read from its sources.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The name of the parameters that say how long the data are.
 const POINTS: &str = "points spread";
@@ -12,22 +12,18 @@ const POINTS: &str = "points spread";
 type Parts = Vec<(String, String)>;
 
 struct Sources {
-    functions: Vec<(String, Parts)>,
-    types: BTreeMap<String, Parts>,
-    /// The structs with fields a caller cannot reach.
-    with_private: BTreeSet<String>,
+    /// `(file, name, parameters)`.
+    functions: Vec<(PathBuf, String, Parts)>,
+    /// Of each name, with the file: more than one type can have it.
+    types: BTreeMap<String, Vec<(PathBuf, Parts)>>,
+    /// Each public field of a struct with fields a caller cannot reach.
+    beside_private: BTreeSet<String>,
 }
 
 /// Each public field of a struct that has private ones too, under its type's
 /// name.
 pub fn public_beside_private() -> BTreeSet<String> {
-    let sources = Sources::read();
-    sources
-        .with_private
-        .iter()
-        .flat_map(|of| &sources.types[of])
-        .map(|(field, _)| field.clone())
-        .collect()
+    Sources::read().beside_private
 }
 
 /// Each public function that changes in place the `of`s it is given.
@@ -38,8 +34,8 @@ pub fn changing(of: &str) -> BTreeSet<String> {
     let changing = sources
         .functions
         .iter()
-        .filter(|(_, p)| p.iter().any(changes));
-    changing.map(|(function, _)| function.clone()).collect()
+        .filter(|(_, _, p)| p.iter().any(changes));
+    changing.map(|(_, function, _)| function.clone()).collect()
 }
 
 /// Each public function given numbers or arrays of them, with their names: a
@@ -47,15 +43,15 @@ pub fn changing(of: &str) -> BTreeSet<String> {
 /// taken to hold none, and those of `data` only arrays, `Type.` for them all.
 pub fn numbers(filled: &[&str], data: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
     let sources = Sources::read();
-    let mut found = BTreeMap::new();
-    for (function, params) in &sources.functions {
+    let mut found = BTreeMap::<String, BTreeSet<String>>::new();
+    for (file, function, params) in &sources.functions {
         let mut names = BTreeSet::new();
         for (name, of) in params {
             let within = &mut filled.to_vec();
-            sources.numbers_of(name, of, data, within, &mut names);
+            sources.numbers_of(file, name, of, data, within, &mut names);
         }
         if !names.is_empty() {
-            found.insert(function.clone(), names);
+            found.entry(function.clone()).or_default().extend(names);
         }
     }
     found
@@ -84,7 +80,7 @@ impl Sources {
         let mut read = Sources {
             functions: Vec::new(),
             types: BTreeMap::new(),
-            with_private: BTreeSet::new(),
+            beside_private: BTreeSet::new(),
         };
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = dirs.pop() {
@@ -97,14 +93,14 @@ impl Sources {
                     continue;
                 }
                 let text = code_of(&std::fs::read_to_string(&path).unwrap());
-                read.types(&text);
-                read.functions(&text);
+                read.types(&path, &text);
+                read.functions(&path, &text);
             }
         }
         read
     }
 
-    fn functions(&mut self, text: &str) {
+    fn functions(&mut self, file: &Path, text: &str) {
         let mut owner: Option<String> = None;
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
@@ -138,11 +134,29 @@ impl Sources {
                 ),
                 None => ("self".to_owned(), owner.clone().unwrap_or_default()),
             });
-            self.functions.push((name, params.collect()));
+            let function = (file.to_owned(), name, params.collect());
+            self.functions.push(function);
         }
     }
 
-    fn types(&mut self, text: &str) {
+    fn has(&mut self, of: &str, file: &Path, parts: Parts) {
+        let named = self.types.entry(of.to_owned()).or_default();
+        named.push((file.to_owned(), parts));
+    }
+
+    /// What the type `of` that the `file` names is made of. Where several have
+    /// that name it is the one nearest in the tree of modules, or each of those.
+    fn made_of(&self, of: &str, file: &Path) -> impl Iterator<Item = &(PathBuf, Parts)> {
+        let near = |(at, _): &(PathBuf, Parts)| {
+            let both = at.components().zip(file.components());
+            both.take_while(|(a, b)| a == b).count()
+        };
+        let named = self.types.get(of).map_or(&[][..], |named| named);
+        let nearest = named.iter().map(near).max();
+        named.iter().filter(move |t| Some(near(t)) == nearest)
+    }
+
+    fn types(&mut self, file: &Path, text: &str) {
         for item in text.split("\npub struct ").skip(1) {
             let head = item.lines().next().unwrap();
             if head.ends_with('{') {
@@ -153,14 +167,17 @@ impl Sources {
                         f.starts_with(char::is_alphabetic) && !f.starts_with("pub ")
                     })
                 };
-                if fields.clone().any(private) {
-                    self.with_private.insert(of.to_owned());
-                }
+                let some_private = fields.clone().any(private);
                 let fields = fields.filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "));
                 let parts = fields.map(|(field, t)| {
                     (format!("{of}.{field}"), t.trim_end_matches(',').to_owned())
                 });
-                self.types.insert(of.to_owned(), parts.collect());
+                let parts: Parts = parts.collect();
+                if some_private {
+                    let fields = parts.iter().map(|(field, _)| field.clone());
+                    self.beside_private.extend(fields);
+                }
+                self.has(of, file, parts);
             }
         }
         for item in text.split("\npub enum ").skip(1) {
@@ -183,12 +200,13 @@ impl Sources {
                     }
                 }
             }
-            self.types.insert(of.to_owned(), parts);
+            self.has(of, file, parts);
         }
     }
 
     fn numbers_of<'a>(
         &'a self,
+        file: &Path,
         name: &str,
         of: &'a str,
         data: &[&str],
@@ -218,18 +236,18 @@ impl Sources {
             if data.contains(&word) {
                 names.insert(POINTS.to_owned());
                 names.insert(format!("{word}."));
-            } else if let Some(parts) = self.types.get(word)
-                && !within.contains(&word)
-            {
+            } else if !within.contains(&word) {
                 within.push(word);
-                for (part, of) in parts {
+                let made_of = self.made_of(word, file);
+                let parts = made_of.flat_map(|(at, parts)| parts.iter().map(move |p| (at, p)));
+                for (at, (part, of)) in parts {
                     let bare = part.contains("::") && !part.contains('.');
                     let field = if bare && name.contains('.') {
                         name
                     } else {
                         part
                     };
-                    self.numbers_of(field, of, data, within, names);
+                    self.numbers_of(at, field, of, data, within, names);
                 }
                 within.pop();
             }
