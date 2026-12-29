@@ -9073,7 +9073,7 @@ mod output_files {
             for (tool, ready, run, asked) in tools {
                 let thread = std::thread::Builder::new().name(tool.clone());
                 let name = tool.clone();
-                let sweep = move || sweep(&name, ready, run, asked);
+                let sweep = in_turn(move || sweep(&name, ready, run, asked));
                 runs.push((tool, thread.spawn_scoped(scope, sweep).unwrap()));
             }
             (runs.into_iter())
@@ -16757,7 +16757,7 @@ mod held_results {
         let found: Vec<String> = std::thread::scope(|s| {
             let kept = CASES.iter().filter_map(|case| Some((case, case.stays?)));
             let runs: Vec<_> = kept
-                .map(|(case, stays)| s.spawn(move || sweep_events(case, stays)))
+                .map(|(case, stays)| s.spawn(in_turn(move || sweep_events(case, stays))))
                 .collect();
             runs.into_iter().flat_map(found_by).collect()
         });
