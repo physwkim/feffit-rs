@@ -43,6 +43,12 @@ fn put_files(dir: &std::path::Path, files: &[(&str, &str)]) {
     }
 }
 
+fn set_date(file: &std::path::Path, date: std::time::SystemTime) {
+    // Windows changes it only through a file opened for writing.
+    let file = std::fs::File::options().write(true).open(file);
+    file.unwrap().set_modified(date).unwrap();
+}
+
 fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
     h.get_by_label(label).click();
     h.run();

@@ -2017,11 +2017,11 @@ fn a_file_is_there_as_it_was_whoever_touched_it() {
     let mut user = User::new("asktouched");
     user.save_as("a.h5");
     user.wait();
-    let file = std::fs::File::open(user.dir.join("a.h5")).unwrap();
-    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let file = user.dir.join("a.h5");
+    set_date(&file, std::time::UNIX_EPOCH);
     user.open("a.h5");
     assert_eq!(user.told(), "a.h5: opened 1 group(s).");
-    file.set_modified(std::time::SystemTime::now()).unwrap();
+    set_date(&file, std::time::SystemTime::now());
     assert!(!user.close());
     user.gone();
 }
