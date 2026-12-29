@@ -53,6 +53,7 @@ class Client:
         return result["content"]
 
 
+sys.stdout.reconfigure(encoding="utf-8")
 env = dict(os.environ)
 if sys.platform == "win32":
     # Only what every Windows has, so that a library left out of the package is missed.
