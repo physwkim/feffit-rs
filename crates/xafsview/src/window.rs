@@ -151,6 +151,12 @@ pub fn detached_panels(
     if !*open {
         return;
     }
+    // eframe puts the main window on screen after its first frame, on top of
+    // any window made during it.
+    if ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) == 0 {
+        ctx.request_repaint();
+        return;
+    }
     let state_id = open_state_id(id_source);
     let generation = open_generation(ctx, state_id);
     let viewport_id = viewport_id(id_source, generation);
@@ -243,6 +249,21 @@ mod tests {
         });
         out.textures_delta.clear();
         g
+    }
+
+    #[test]
+    fn no_window_is_made_before_the_main_one_is_on_screen() {
+        let ctx = egui::Context::default();
+        let frame = || {
+            let (mut open, mut shown) = (true, false);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                detached_panels(ui.ctx(), "w", "W", &mut open, [100.0; 2], |_| shown = true);
+            });
+            out.textures_delta.clear();
+            (open, shown)
+        };
+        assert_eq!(frame(), (true, false), "the first frame");
+        assert_eq!(frame(), (true, true), "the next one");
     }
 
     #[test]
