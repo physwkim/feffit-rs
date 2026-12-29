@@ -7,6 +7,8 @@ versioned independently.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - **In-situ map in 3D**: a 2D map / 3D surface switch over the map draws the
@@ -1276,7 +1278,8 @@ Earlier releases predate this changelog; see the GitHub release notes.
 
 See the GitHub release notes.
 
-[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.4.1...HEAD
+[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.5.0...HEAD
+[0.5.0]: https://github.com/physwkim/feffit-rs/compare/0.4.1...0.5.0
 [0.4.1]: https://github.com/physwkim/feffit-rs/compare/0.4.0...0.4.1
 [0.4.0]: https://github.com/physwkim/feffit-rs/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/physwkim/feffit-rs/compare/0.2.0...0.3.0
