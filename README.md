@@ -45,21 +45,24 @@ porting spec, and the section numbers below follow it.
 cargo run -p xafsview --release
 ```
 
-The Feff tab runs FEFF10 in-process by default; its FEFF8L choice runs the
+The Feff step runs FEFF10 in-process by default; its FEFF8L choice runs the
 `feff8l_*` executables in `FEFF8L_DIR` when it is set, else the bundled ones,
 else those on `PATH`.
 Data reduction, plotting, and the calculators are self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).
 
-**Tabs** — Folders (working directories), Autobk (import + pre-edge/normalize +
-AUTOBK), Feffit (path fitting), Fit report, Atoms (crystal → `feff.inp`), Feff
-(edit `feff.inp` / run FEFF10 or FEFF8L). Past the tabs, *Plot Data…* opens the
-multi-group overlay window (stacking, same height, average, 5-point
-smoothing, multiple-peak catching). The Autobk tab's *Open New file*
+**Steps** — the main window lists the work in order down its left side: Folders
+(working directories), Data (import), Normalize (E0, pre-edge/normalize),
+Background (AUTOBK), FT, Atoms (crystal → `feff.inp`), Feff (edit `feff.inp` /
+run FEFF10 or FEFF8L), Paths and Fit (path fitting). The graph is in the middle,
+the values of the step in front at its right, and the fit's result and report in
+a drawer under it. Above the graph, *Plot Data…* opens the multi-group overlay
+window (stacking, same height, average, 5-point smoothing, multiple-peak
+catching). *Open New file*, on the steps from Data to FT,
 stages raw scans and builds their μ(E), *Edit μ(E)* deglitches / trims /
 smooths, and *Multiple AUTOBK* reduces every loaded group with one parameter
-set; the Feffit tab's *Batch…* runs one fit setup per group, with Save Items.
+set; the Fit step's *Batch…* runs one fit setup per group, with Save Items.
 
 **Menu bar**
 
@@ -124,12 +127,13 @@ crates/feffit/         # the whole EXAFS engine as ONE library (formerly 9 crate
   tests/               # parity tests, prefixed by source area (feffdat_*, xasproc_*, lm_*, …)
   scripts/             # larch/scipy reference generators for the reduction parity tests
 crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
-  src/app.rs           # app shell: tabs, menu bar, shared plot, window wiring
-  src/reduce_ui.rs     # Autobk tab: import + pre-edge/normalize + AUTOBK
-  src/feffit_ui.rs     # Feffit tab: path list, variables, fit + report
+  src/app.rs           # app shell: menu bar, shared plot, window wiring
+  src/app/steps.rs     # main window: step list, graph, the step's values, result drawer
+  src/reduce_ui.rs     # Normalize, Background and FT steps
+  src/feffit_ui.rs     # Paths and Fit steps: path list, variables, fit + report
   src/feffit_batch.rs  # per-group batch fits + Save Items
   src/plot_data.rs     # Plot Data overlay window (stack/average/peak/normalize)
-  src/atoms_ui.rs      # Atoms/Feff tabs + Plot Sites 3D cluster viewer
+  src/atoms_ui.rs      # Atoms/Feff steps + Plot Sites 3D cluster viewer
   src/calc_ui.rs       # Tools calculators: periodic table, gas absorption, powder, k<->E
   src/{analysis,xanes,mback,timeres,insitu}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, time-resolved, in-situ map
   src/wavelet.rs       # Tools window: wavelet transform |W(k,R)|
