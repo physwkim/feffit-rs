@@ -18,24 +18,54 @@ XAFSView 0.5.0 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
     ```
 
 - FEFF 계산기는 두 가지입니다. **FEFF10**은 프로그램 안에 내장되어 있어 기본값이고,
-  **FEFF8L**은 함께 배포되는 외부 실행 파일을 호출합니다. Feff 탭에서 고릅니다.
+  **FEFF8L**은 함께 배포되는 외부 실행 파일을 호출합니다. Feff 단계에서 고릅니다.
 
 ## 2. 화면 구성
 
-![메인 창](images/xv-main-folders.png)
+![메인 창](images/xv-main.png)
+
+메인 창은 작업 순서대로 놓여 있습니다. 왼쪽 목록에서 단계를 고르면 가운데에
+그래프가, 오른쪽에 그 단계의 값이 나옵니다.
 
 - **메뉴**: File(프로젝트 열기·저장, Athena 프로젝트 열기·저장, NXxas로
   내보내기, 모든 결과의 텍스트 저장), Periodic table(주기율표), Tools(도구
   모음), Settings(글꼴·테마·MCP), Help(About).
-- **탭**: Folders → Autobk → Feffit → Fit report → Atoms → Feff. 왼쪽부터
-  일상적인 작업 순서입니다. 오른쪽의 **Plot Data…** 버튼은 파일 겹쳐 보기 창을
-  엽니다.
+- **위쪽 줄**: 현재 group을 고르는 드롭다운과 **Data…** 버튼. 어느 단계에서나
+  같은 자리에 있습니다. **Data…** 창에서 group을 지우거나 순서를 바꾸고, group마다
+  **Run 체크**를 켜고 끕니다. 체크는 일괄 작업(Edit μ(E)의 "Remove in N checked
+  groups", 피팅의 Batch)의 대상을 정합니다. **Plot Data…** 버튼은 파일 겹쳐 보기
+  창을 엽니다.
+- **단계**(왼쪽): 위에서 아래로 일상적인 작업 순서입니다. 순서를 지키지 않고
+  아무 단계나 골라도 됩니다.
+
+  | 단계 | 하는 일 |
+  | --- | --- |
+  | 1 Folders | 작업 폴더 |
+  | 2 Data | 데이터 열기, 이름, 출력 파일 이름 |
+  | 3 Normalize | E₀, edge step, pre-edge·normalization 범위 |
+  | 4 Background | 배경 스플라인, clamp, Theory 표준 |
+  | 5 FT | 푸리에 변환 창과 역변환 창, 분석 창 |
+  | 6 Atoms | 결정 구조로 `feff.inp` 만들기 |
+  | 7 Feff | FEFF 실행 |
+  | 8 Paths | 산란 경로와 경로별 파라미터 |
+  | 9 Fit | 피팅 변수, 범위, 실행 |
+
+  단계 이름 옆의 표시는 현재 group의 상태입니다. ✓는 그 단계의 결과가 있다는
+  뜻이고, 숫자는 불러온 group 수(Data)나 쓰는 경로 수/전체 경로 수(Paths)입니다.
+  ⚠에 마우스를 올리면 확인할 내용이 나옵니다.
+- **그래프**(가운데): Folders부터 FT까지는 데이터와 배경 제거 결과, Paths와
+  Fit에서는 데이터와 피팅을 그립니다. Atoms와 Feff에서는 그래프 자리에
+  `feff.inp`가 나옵니다.
+- **값**(오른쪽): 고른 단계의 입력 칸. 경계를 끌어 너비를 바꾸고, **⏵**로 접어
+  그래프를 넓게 봅니다. **⏴**로 다시 폅니다.
+- **Result / Report**(그래프 아래): 누르면 피팅 결과표와 전체 보고서가 열리고,
+  한 번 더 누르면 닫힙니다. 단계를 바꿔도 열린 채로 있습니다.
 - **상태 표시줄**(맨 아래): 마지막 작업 결과와 불러온 group 수. **Log** 버튼으로
   전체 기록을 봅니다.
 - 팝업 창(Plot Data, In-situ map, Edit μ(E) 등)은 모두 독립된 OS 창이라 메인 창
   밖으로 옮겨 놓고 쓸 수 있습니다.
 
-## 3. 작업 폴더 (Folders 탭)
+## 3. 작업 폴더 (Folders 단계)
 
 **Sub base folder**에서 프로젝트 폴더 하나를 고르면 그 아래에 `Data`, `Autobk`,
 `Feffit`, `Atoms`, `Results` 다섯 폴더가 만들어지고 각 작업 폴더로 지정됩니다.
@@ -58,12 +88,12 @@ Autobk나 Feffit 폴더가 비어 있으면 Data 폴더에, 그것도 비어 있
 처음 설정(Settings → Keep the work as → **HDF5 project**)에서는 처리나 피팅이
 끝나도 결과 파일을 저절로 쓰지 않으며, 폴더를 정하지 않아도 됩니다. **Text
 files**나 **Both**를 고르면 끝날 때마다 저장하고, **File → Write text files**로는
-설정과 상관없이 모든 group의 파일을 한꺼번에 저장합니다. Atoms·Feff 탭의 파일과
+설정과 상관없이 모든 group의 파일을 한꺼번에 저장합니다. Atoms·Feff 단계의 파일과
 저장 단추로 쓰는 파일은 늘 저장됩니다.
 
 ## 4. 데이터 열기와 μ(E) 만들기
 
-Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
+Data 단계에서 **Open New file**을 누르면 아래 창이 뜹니다.
 
 ![Open data 창](images/xv-open-data.png)
 
@@ -118,10 +148,10 @@ auto이면 파일마다 숫자와 열 이름을 보고 단위를 정하며, 괄�
 - **File → Add groups from project…**: 다른 프로젝트 파일의 group만 지금
   세션에 더합니다. 피팅이나 창의 내용은 가져오지 않습니다.
 
-파일에는 모든 group의 스펙트럼과 처리 설정·결과, Feffit 탭의 경로·변수, 각
-group의 마지막 피팅 결과와 그때 쓴 설정, Atoms·Feff 탭과 feff.inp, LCF·PCA·피크
+파일에는 모든 group의 스펙트럼과 처리 설정·결과, Paths·Fit 단계의 경로·변수, 각
+group의 마지막 피팅 결과와 그때 쓴 설정, Atoms·Feff 단계와 feff.inp, LCF·PCA·피크
 피팅·MBACK·Data watcher·Plot Data 창, wavelet 설정과 in-situ 맵이 들어갑니다.
-wavelet 맵과 그래프에 보이는 범위, 어떤 group도 만들지 않은 탭·창의 설정, 작업
+wavelet 맵과 그래프에 보이는 범위, 어떤 group도 만들지 않은 단계·창의 설정, 작업
 폴더는 들어가지 않습니다.
 
 저장은 누른 순간의 상태로 하며, 쓰는 동안 계속 작업해도 됩니다. 쓰는 중에 다시
@@ -203,7 +233,7 @@ MCP로는 도구 `project`가 같은 일을 합니다(`save`, `open`, `add`,
   차수(0~2)로, Slight·Strong 같은 clamp 이름은 Athena의 값(3, 24 등)으로
   읽고, Athena는 clamp를 늘 다섯 점에 걸므로 nclamp는 5가 됩니다. 배경
   표준(background standard)이 프로젝트 안의 다른 레코드이면 그 레코드의
-  χ(k)를 먼저 구해 배경 제거에 쓰고, Autobk 탭의 Theory 칸에 나타납니다. 표준으로
+  χ(k)를 먼저 구해 배경 제거에 쓰고, Background 단계의 Theory 칸에 나타납니다. 표준으로
   쓰인 group에 또 다른 배경 표준이 있으면 그 표준은 쓰지 않고 계산하므로 χ(k)가
   저장할 때와 달라질 수 있고, 그런 group은 모두 Log에 이름이 적힙니다.
   XANES 레코드는 Athena처럼 정규화까지만 하고(배경 표준은 그 group을 μ(E)로
@@ -273,24 +303,19 @@ measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나�
 있는 파일은 비어 있거나 XAFSView가 만든 NXxas 파일일 때만 바꿉니다. MCP로는
 도구 `nxxas`가 같은 일을 합니다.
 
-## 5. 배경 제거 (Autobk 탭)
+## 5. 정규화와 배경 제거 (Normalize·Background·FT 단계)
 
-![Autobk 탭 위쪽](images/xv-autobk-top.png)
+![Normalize 단계](images/xv-normalize.png)
 
-- **Data** 묶음: 현재 group을 고르는 드롭다운과 **Data…** 버튼. Data 창에서
-  group을 지우거나 순서를 바꾸고, group마다 **Run 체크**를 켜고 끕니다. 체크는
-  일괄 작업(Edit μ(E)의 "Remove in N checked groups", Feffit의 Batch)의
-  대상을 정합니다.
-- **Autobk parameters**: 위 두 칸은 배경, 아래 두 칸은 푸리에 변환입니다.
-  - 왼쪽 위: E₀(auto 또는 직접 입력), edge step(step: auto면 정규화가 맞춘
-    값, 끄면 고정값), Rbkg, pre-edge/normalization 범위(auto 또는
-    Pre1·Pre2·Nor1·Nor2·Nnorm).
-  - **Spline**: 배경 스플라인을 맞추는 k 범위(spline kmin, spline kmax.
-    spline kmax를 auto로 두면 그룹마다 데이터가 끝나는 k까지),
-    dk, kweight, window와 양 끝 clamp(clamp lo, clamp hi), clamp를 거는 점의
-    수(nclamp, Athena는 5).
-  - **FT**: 푸리에 변환 창(kmin, kmax, dk, kweight, Window).
-  - **Back FT**: 역변환 창(rmin, rmax, dr, R window).
+- **Normalize**: E₀(auto 또는 직접 입력), edge step(step: auto면 정규화가 맞춘
+  값, 끄면 고정값), pre-edge/normalization 범위(auto 또는
+  Pre1·Pre2·Nor1·Nor2·Nnorm).
+- **Background**: Rbkg와 배경 스플라인을 맞추는 k 범위(spline kmin, spline kmax.
+  spline kmax를 auto로 두면 그룹마다 데이터가 끝나는 k까지), dk, kweight, window와
+  양 끝 clamp(clamp lo, clamp hi), clamp를 거는 점의 수(nclamp, Athena는 5),
+  Theory 표준.
+- **FT**: 푸리에 변환 창(kmin, kmax, dk, kweight, Window)과 역변환 창(rmin, rmax,
+  dr, R window).
 
   스플라인 범위와 FT 창은 따로입니다. FT 창을 옮겨도 배경과 χ(k)는 그대로이고
   χ(R)만 바뀝니다.
@@ -303,9 +328,10 @@ measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나�
   씁니다.
 - auto를 끄면 칸은 그 group에 정해 둔 값에서 시작하고, 정해 둔 값이 없으면
   처리할 때 찾은 값에서 시작합니다. pre-edge나 normalization 범위가 통째로
-  데이터 밖이면 가장 가까운 끝의 점들로 맞추고, 그렇게 했다고 이 탭에 나옵니다.
+  데이터 밖이면 가장 가까운 끝의 점들로 맞추고, 그렇게 했다고 Normalize
+  단계에 나옵니다.
 - 직접 입력한 E₀가 그 group의 데이터 밖이면, Larch처럼 μ(E)에서 찾은 E₀로
-  계산합니다. 입력한 값은 칸에 남고, 입력한 E₀와 실제로 쓴 E₀가 이 탭과 Log에
+  계산합니다. 입력한 값은 칸에 남고, 입력한 E₀와 실제로 쓴 E₀가 Normalize 단계와 Log에
   group 이름과 함께 나옵니다.
 - Theory 표준의 k 범위가 배경의 k 범위보다 짧으면, Larch·Athena처럼 표준이 없는
   구간은 표준의 끝 값으로 계산합니다. 현재 group이 그렇게 처리된 것이면 Theory 칸
@@ -315,12 +341,14 @@ measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나�
   불러오지 않으며, 쓰던 표준이 그대로 남습니다.
 - χ(k)만 든 group은 FT와 Back FT 칸만 쓰입니다. E₀·normalization·Spline·Theory
   칸은 꺼지고 그 까닭이 위에 적힙니다.
+아래쪽 단추는 Data부터 FT까지 같은 자리에 있습니다.
+
 - **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산합니다. 설정이 Text
   files나 Both이면 `*k.chi`, `*r.chi`, `*.bkg`를 Autobk 폴더에 저장합니다.
 - **Multiple AUTOBK**: 불러온 모든 group을 지금 파라미터로 일괄 처리합니다. 두
   단추 모두 χ(k)만 든 group은 그 χ(k)를 푸리에 변환만 합니다.
 
-그래프는 **Graph type**으로 바꿉니다. `XMU + BKG`(μ(E)와 배경), `*K.CHI`(kʷχ(k)),
+그래프는 그래프 위의 **Graph type**으로 바꿉니다. `XMU + BKG`(μ(E)와 배경), `*K.CHI`(kʷχ(k)),
 `*R.CHI`(|χ(R)|), `*Q.CHI`, 미분 그래프, `Normalize`(정규화 μ(E)).
 
 ![μ(E)와 배경](images/xv-autobk-mu.png)
@@ -344,7 +372,7 @@ measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나�
 
 ## 6. 글리치 제거·자르기·스무딩 (Edit μ(E))
 
-Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
+아래쪽 **Edit μ(E)** 버튼(Data–FT 단계) 또는 Tools 메뉴로 엽니다.
 
 ![Edit μ(E) 창](images/xv-edit-mu.png)
 
@@ -361,7 +389,7 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
 
 ## 7. 파일 겹쳐 보기 (Plot Data)
 
-탭 줄 오른쪽의 **Plot Data…**로 엽니다. 디스크의 결과 파일을 골라 겹쳐 그리는
+위쪽 줄의 **Plot Data…**로 엽니다. 디스크의 결과 파일을 골라 겹쳐 그리는
 창입니다.
 
 ![Plot Data 창](images/xv-plot-data.png)
@@ -394,26 +422,28 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
 **Reset view**는 처음 시점으로 돌아가고, **View** 메뉴는 Front / Back / Top /
 Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 
-## 8. EXAFS 피팅 (Feffit 탭)
+## 8. EXAFS 피팅 (Paths·Fit 단계)
 
 준비물은 두 가지입니다. 배경 제거가 끝난 group의 χ(k), 그리고 FEFF가 만든 산란
 경로 파일 `feffNNNN.dat`(9장 참고).
 
-![Feffit 탭](images/xv-feffit.png)
+![Paths 단계](images/xv-paths.png)
 
-1. **Transform**: 피팅에 쓸 k 창(kmin, kmax, dk, kweight, 창 함수)과 R 범위(rmin,
-   rmax, dr), fit space(k / R / q)를 정합니다.
-2. **Paths › Add feff path…**로 경로 파일을 추가합니다. 체크 상자로 피팅에
-   넣을 경로를 고릅니다. 목록의 파일 이름 뒤에 경로 번호가 나옵니다.
-3. 경로 하나를 고르면 아래에 **Per-path parameters**(N, σ², third, fourth)와
+1. **Paths** 단계의 **Add feff path…**로 경로 파일을 추가합니다. 체크 상자로
+   피팅에 넣을 경로를 고릅니다. 목록의 파일 이름 뒤에 경로 번호가 나옵니다.
+2. 경로 하나를 고르면 아래에 **Per-path parameters**(N, σ², third, fourth)와
    공통 **Wiring**이 나옵니다. 각 값은 `guess`(피팅 변수), `set`(고정),
    식(다른 변수로 표현) 중 하나입니다. 기본 연결은 진폭 = amp·N, E₀ 이동 =
    del_e0, ΔR = alpha·reff, σ²는 경로마다 따로 변수입니다.
+3. **Fit** 단계의 **Transform**에서 피팅에 쓸 k 창(kmin, kmax, dk, kweight, 창
+   함수)과 R 범위(rmin, rmax, dr), fit space(k / R / q)를 정합니다.
 4. **Fit** 드롭다운: `Fit`(최소제곱 피팅), `No fit`(현재 값으로 모델만 계산),
    `Only FT`(데이터만 변환).
 5. **Run**. 그래프에 data와 fit이 겹쳐 그려지고, 상태 표시줄에 χ²ᵣ, R-factor,
-   독립 변수 수가 나옵니다. 설정이 Text files나 Both이면 결과 파일은 Feffit 폴더에
+   독립 변수 수가 나옵니다. 그래프 아래 **Result**에 변수 값과 오차가 있습니다. 설정이 Text files나 Both이면 결과 파일은 Feffit 폴더에
    저장됩니다.
+
+![Fit 단계](images/xv-fit.png)
 
 **변수 범위**: **Global variables**와 **Per-path parameters**에서 `guess`인 값
 옆에는 칸이 두 개 더 있습니다. 앞 칸이 최솟값(min), 뒤 칸이 최댓값(max)이고,
@@ -426,15 +456,15 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 여지가 없어 Run이 오류로 멈춥니다.
 
 **group마다 마지막 피팅이 남습니다**: group마다 마지막으로 한 피팅이 그때 쓴
-경로·변수·범위와 함께 남고, 프로젝트 파일에도 모두 저장됩니다. Feffit 탭에서
+경로·변수·범위와 함께 남고, 프로젝트 파일에도 모두 저장됩니다. Fit 단계에서
 했든 Batch에서 했든 같습니다. 다시 피팅하면 새 결과로 바뀌고, group을 지우면
 함께 없어집니다. 다른 group을 고르면 그 group의 피팅이 나옵니다. 아직 피팅하지
-않은 group을 고르면 보던 피팅이 그대로 있고, 어느 group의 것인지 Results에
-나옵니다. 피팅이 실패하면 앞선 결과 대신 실패한 이유가 남습니다. 탭의 설정을
+않은 group을 고르면 보던 피팅이 그대로 있고, 어느 group의 것인지 Result에
+나옵니다. 피팅이 실패하면 앞선 결과 대신 실패한 이유가 남습니다. 설정을
 바꾸거나 `.inp`를 읽어도 결과는 남고, 다른 설정으로 한 것이라는 표시가 붙습니다.
-**Show all fits**는 마지막 Run에서 피팅한 group을 모두 겹쳐 그립니다.
+그래프 위의 **Show all fits**는 마지막 Run에서 피팅한 group을 모두 겹쳐 그립니다.
 
-전체 보고서는 **Fit report** 탭에 있습니다. 통계, 변수 값 ± 오차, 경로별
+전체 보고서는 그래프 아래 **Report**에 있습니다. 통계, 변수 값 ± 오차, 경로별
 파라미터 순서입니다. 경로 번호는 변수 이름 끝의 번호와 같고(`sig2`는 경로 2),
 번호마다 파일 이름이 함께 나옵니다.
 
@@ -451,22 +481,22 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 
 일괄 피팅의 항목 저장 파일에는 줄표 대신 NaN이 들어갑니다.
 
-![Fit report 탭](images/xv-fit-report.png)
+![Report](images/xv-fit-report.png)
 
-- **Save result**: 현재 Fit report 텍스트를 파일로 저장합니다. **Load result**는
+- **Save result**: 현재 보고서 텍스트를 파일로 저장합니다. **Load result**는
   저장해 둔 텍스트 파일을 팝업 창에 보여 줍니다(피팅 설정을 복원하지는
   않습니다). **Load inp**는 예전 feffit `.inp`를 읽습니다. 경로 파일은 `.inp` 옆에서
   먼저 찾고, 없으면 FEFF를 돌린 폴더(Atoms, `feff_2`, …)에서 찾습니다. 폴더마다
   내용이 다르면 어느 폴더의 것을 썼는지 알려 줍니다.
   경로 번호 0에 적은 값(`s02 0 amp`)은 그 값을 따로 적지 않은 모든 경로에
   들어갑니다. Demeter가 읽는 다른 이름과 구분 기호(`kw`, `ss2`, 빈칸, `=`,
-  `:`, 쉼표)도 같은 뜻으로 읽습니다. 탭에 담을 수 없는 모델(`next` 뒤의 두 번째
+  `:`, 쉼표)도 같은 뜻으로 읽습니다. XAFSView에 담을 수 없는 모델(`next` 뒤의 두 번째
   데이터, `include`, `local`, 정수가 아닌 경로 번호)이면 그 줄을 알리고 읽지
-  않으며, 이때 탭은 그대로 남습니다. 모델은 그대로 읽고 일부 줄만 읽지 못했으면
+  않으며, 이때 지금 설정은 그대로 남습니다. 모델은 그대로 읽고 일부 줄만 읽지 못했으면
   그 줄을 Log에 적습니다. 두 번 정의한 이름이나 모르는 함수처럼 피팅이 멈출
   줄도 읽을 때 미리 Log에 적습니다. `.inp` 파일 하나가 피팅 전체를 정합니다. `nofit` 줄이
   없으면 피팅하고, 피팅 공간이 없으면 R 공간에서 피팅합니다. 파일에 없는 k·R
-  범위, dk, dr, k-weight, 창은 탭의 값을 그대로 쓰고, 그 이름과 값을 Log에
+  범위, dk, dr, k-weight, 창은 지금 값을 그대로 쓰고, 그 이름과 값을 Log에
   적습니다.
 - **Send to Plot Data**: data·fit 곡선을 Plot Data 창으로 보냅니다. k와
   K+Q에서는 kʷ·χ(k), R에서는 |χ(R)|, Q에서는 |χ(q)|로 보냅니다. Plot Data의
@@ -485,25 +515,25 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
   있고, 저장한 파일의 머리글에는 피팅할 때의 처리 조건이 적힙니다. 새 데이터로
   보려면 다시 피팅하세요.
 
-## 9. FEFF 경로 만들기 (Atoms → Feff 탭)
+## 9. FEFF 경로 만들기 (Atoms·Feff 단계)
 
-![Atoms 탭](images/xv-atoms.png)
+![Atoms 단계](images/xv-atoms.png)
 
-**Atoms** 탭에 결정 구조를 넣습니다. 격자 상수(a, b, c, α, β, γ), 공간군 번호,
+**Atoms** 단계에 결정 구조를 넣습니다. 격자 상수(a, b, c, α, β, γ), 공간군 번호,
 비대칭 단위 원자(원소, 분율 좌표)와 흡수 원자(abs), 흡수단(K / L1 / L2 / L3),
 클러스터 크기. **Build feff.inp**를 누르면 대칭을 전개해 `feff.inp`를 만들고
-오른쪽에 미리 보여 줍니다.
+가운데에 미리 보여 줍니다.
 
-![Feff 탭](images/xv-feff.png)
+![Feff 단계](images/xv-feff.png)
 
-**Feff** 탭에서는 그 `feff.inp`를 고쳐 쓰거나(**Load…** / **Save…**) FEFF 버전을
+**Feff** 단계에서는 그 `feff.inp`를 고쳐 쓰거나(**Load…** / **Save…**) FEFF 버전을
 고른 뒤 **Run FEFF**를 누릅니다. 끝나면 `feffNNNN.dat` 경로 파일이 생기고, 이것을
-Feffit 탭의 **Add feff path…**로 불러옵니다. **View Structure**는 클러스터와
+Paths 단계의 **Add feff path…**로 불러옵니다. **View Structure**는 클러스터와
 경로를 3D로 보여 줍니다.
 
 ## 10. In-situ 맵 (스캔 시리즈)
 
-Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음에서 엽니다.
+Tools › **In-situ map (scan series)…** 또는 FT 단계의 Analysis 묶음에서 엽니다.
 시리즈 스캔을 한 번에 열어 group으로 만들고 배경 제거까지 끝낸 상태에서
 시작합니다.
 
@@ -557,7 +587,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Ion chamber / gas absorption | 이온 챔버 가스·압력에 따른 흡수율과 플럭스 |
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
-| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. Pre-edge와 정규화 범위는 그 스펙트럼을 Autobk 탭에서 정규화할 때 쓴 값을 그대로 씁니다. 고른 원소의 흡수단이 E₀에서 50 eV 넘게 떨어져 있으면 주황색으로 알려 줍니다. E₀에서 찾은 흡수단이 K나 L이 아니면(M5 등) 원소와 흡수단을 직접 정해야 실행할 수 있습니다. E₀에서 μ(E)나 f2가 올라가지 않거나, 아직 계산하지 않은 스펙트럼의 E₀가 데이터의 에너지 범위 밖이면 이유를 알려 주고 맞추지 않습니다 |
+| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. Pre-edge와 정규화 범위는 그 스펙트럼을 Normalize 단계에서 정규화할 때 쓴 값을 그대로 씁니다. 고른 원소의 흡수단이 E₀에서 50 eV 넘게 떨어져 있으면 주황색으로 알려 줍니다. E₀에서 찾은 흡수단이 K나 L이 아니면(M5 등) 원소와 흡수단을 직접 정해야 실행할 수 있습니다. E₀에서 μ(E)나 f2가 올라가지 않거나, 아직 계산하지 않은 스펙트럼의 E₀가 데이터의 에너지 범위 밖이면 이유를 알려 주고 맞추지 않습니다 |
 | Merge | 여러 스캔의 평균과 퍼짐 (Athena의 merge) |
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
@@ -601,7 +631,7 @@ PCA의 E range는 직접 고치기 전에는 첫 학습 스펙트럼의 E₀ −
 
 아래 여덟 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
 그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
-설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
+설정으로 계산되고, 그런 설정이 없으면 Normalize–FT 단계의 값을 씁니다.
 
 **Merge**는 체크한 스캔을 표준(첫 스캔, 바꿀 수 있음)의 에너지 격자에서
 평균합니다. μ(E), 정규화된 μ(E), χ(k) 가운데 하나를 고르고, 가중치는 Athena처럼
@@ -712,8 +742,8 @@ E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5
 | XANES | 정규화만 (χ(k) 없음) |
 | norm(E) | 이미 정규화된 데이터: μ(E)를 그대로 정규화 값으로 쓰고 edge step은 1, 배경은 제거 |
 
-종류가 μ(E)가 아닌 그룹은 그룹 목록에서 이름 옆에 종류가 나오고, Autobk 탭의
-매개변수 위에도 표시됩니다. XANES 그룹은 Autobk를 돌려도 정규화만 하고 χ 파일을
+종류가 μ(E)가 아닌 그룹은 그룹 목록에서 이름 옆에 종류가 나오고, Normalize와
+Background 단계의 매개변수 위에도 표시됩니다. XANES 그룹은 Autobk를 돌려도 정규화만 하고 χ 파일을
 쓰지 않습니다. 종류는 Athena 프로젝트의 is_xanes, is_nor로 저장되고 읽힙니다.
 병합과 자기흡수 보정으로 만든 그룹은 원래 그룹(병합에서는 표준)의 종류를 따릅니다.
 원래 그룹의 edge step을 고정했더라도 그 값은 μ(E)의 병합에만 쓰이고, 정규화한
@@ -723,9 +753,9 @@ E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5
 
 **Set E0**는 Athena처럼 E₀를 정합니다. 대상은 현재 그룹, 체크한 그룹, 모든 그룹
 가운데 고르고, 방법은 아래 다섯 가운데 고릅니다. **Set**을 누르면 각 그룹이 새
-E₀와 자기 설정으로 다시 계산되고, 현재 그룹이면 Autobk 탭의 Eo 칸에 새 값이
+E₀와 자기 설정으로 다시 계산되고, 현재 그룹이면 Normalize 단계의 Eo 칸에 새 값이
 들어갑니다(auto는 꺼집니다). E₀를 정할 수 없는 그룹은 그대로 남고 이름과 까닭이
-나옵니다. Autobk 탭에서 **Eo** 글자(auto를 끈 경우 값 칸도)를 오른쪽 클릭하면 같은
+나옵니다. Normalize 단계에서 **Eo** 글자(auto를 끈 경우 값 칸도)를 오른쪽 클릭하면 같은
 메뉴로 현재 그룹의 E₀를 정할 수 있습니다.
 
 | 방법 | 계산 |
@@ -785,8 +815,8 @@ Pearson7의 exponent는 0.5보다 크고 100 이하입니다. 시작 값이 이 
 
 **Data watcher**는 Athena처럼 측정 중인 폴더를 지켜보다가 끝난 스캔을 하나씩
 불러옵니다. 먼저 Open data로 같은 시리즈의 스캔 하나를 열어 열(column)을 정해
-두어야 하며, 감시로 불러오는 파일은 모두 그 열 설정으로 읽고 Autobk
-탭의 값으로 처리합니다. 설정이 Text files나 Both이면 Open data와 같이 .xmu, χ
+두어야 하며, 감시로 불러오는 파일은 모두 그 열 설정으로 읽고
+Normalize–FT 단계의 값으로 처리합니다. 설정이 Text files나 Both이면 Open data와 같이 .xmu, χ
 파일도 씁니다.
 
 **Folder**와 **File pattern**으로 볼 파일을 정합니다. **File basename**은
@@ -907,7 +937,7 @@ Text files나 Both 설정에서 저절로, 또는 **File → Write text files**�
 같은 이름의 group이 여럿이면 두 번째부터 이름 뒤에 `_2`, `_3`이 붙습니다.
 폴더에 같은 이름의 다른 파일이 있어도 덮어쓰지 않고 이름 뒤에 번호를 붙입니다.
 빈 파일은 없는 것으로 보고 그 이름을 씁니다.
-같은 원본의 같은 group이 전에 저장한 파일만 새 결과로 바뀝니다. Autobk 탭의
+같은 원본의 같은 group이 전에 저장한 파일만 새 결과로 바뀝니다. Data 단계의
 **Output file**에 이름을 직접 적으면 XAFSView가 쓴 파일은 다른 group의 것이라도
 바꿔 쓰고, 그 밖의 파일이나 지금 열려 있는 group의 원본이면 저장하지 않고
 알려 줍니다.
