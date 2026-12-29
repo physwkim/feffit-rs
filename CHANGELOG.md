@@ -7,6 +7,26 @@ versioned independently.
 
 ## [Unreleased]
 
+### Changed
+
+- **The main window goes by steps**: the tabs across the top are now a list
+  down the left side, in the order of the work: Folders, Data, Normalize,
+  Background, FT, Atoms, Feff, Paths, Fit. The graph stays in the middle
+  and the values of the step in front are at its right, in a panel that
+  folds away. A mark at each step says whether the current group has its
+  result, or that something in it is to be looked at. The fit's result and
+  its report are in a drawer under the graph, on any step. The current
+  group and *Data…* are over the graph on every step.
+- The MCP tool `set_tab` takes the names of the steps, and "Result" and
+  "Report" for the drawer; it still takes "Autobk", "Feffit" and
+  "Fit report". It and the tools that switch the window answer with
+  `step = "…"` in place of `tab = "…"`.
+
+### Fixed
+
+- A side panel no longer shows a horizontal scroll bar when everything in it
+  fits.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
