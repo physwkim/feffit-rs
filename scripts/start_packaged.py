@@ -90,10 +90,10 @@ try:
         picture = next(part for part in client.tool("screenshot") if part["type"] == "image")
         with open(f"{PICTURES}/{n:02}-{step}.png", "wb") as file:
             file.write(base64.b64decode(picture["data"]))
-    if sys.platform == "win32":
-        shot = dict(os.environ, PICTURE=os.path.join(PICTURES, "desktop.png"))
-        subprocess.run(["powershell", "-NoProfile", "-Command", DESKTOP], env=shot, check=True)
     if app.poll() is not None:
         sys.exit(f"the program ended with {app.returncode:#x}")
 finally:
+    if sys.platform == "win32":
+        shot = dict(os.environ, PICTURE=os.path.join(PICTURES, "desktop.png"))
+        subprocess.run(["powershell", "-NoProfile", "-Command", DESKTOP], env=shot)
     app.kill()
