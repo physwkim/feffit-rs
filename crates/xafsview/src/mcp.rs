@@ -428,8 +428,8 @@ pub struct GraphArgs {
     /// plot), "plot_data" (in its 2D view, see its `view`), "xanes", "mback",
     /// "lcf", "pca", "merge", "align", "difference", "self_absorption",
     /// "rebin", "peak_fit", "group_values" or "insitu_map" (the profile plot
-    /// under the map). It must be on screen: the pop-up open, and for "main" the
-    /// Autobk or Feffit tab in front.
+    /// under the map). It must be on screen: the pop-up open, and for "main" any
+    /// step but Atoms and Feff in front.
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from
@@ -466,17 +466,19 @@ pub struct DeglitchArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetTabArgs {
-    /// Tab by its strip label (case-insensitive): "Folders", "Autobk",
-    /// "Feffit", "Fit report" (alias "Feffit_txt"), "Atoms", or "Feff".
+    /// Step by its label (case-insensitive): "Folders", "Data", "Normalize",
+    /// "Background" (alias "Autobk"), "FT", "Atoms", "Feff", "Paths" or "Fit"
+    /// (alias "Feffit"); or what the drawer under the graph is to show:
+    /// "Result" or "Report".
     pub tab: String,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RunFitArgs {
-    /// Fit mode for this run, set on the Feffit tab before running: "fit"
+    /// Fit mode for this run, set on the Fit step before running: "fit"
     /// (the full least-squares fit), "nofit" (evaluate the model without
     /// varying), or "only_ft" (Fourier transforms only, no model, a new
-    /// tab's); left out, the tab's.
+    /// step's); left out, the step's.
     pub mode: Option<String>,
 }
 
@@ -484,9 +486,9 @@ pub struct RunFitArgs {
 /// change, exactly as if edited in the GUI.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetParamsArgs {
-    /// AUTOBK / normalization / FT parameters (the Autobk tab).
+    /// AUTOBK / normalization / FT parameters (the steps from Data to FT).
     pub autobk: Option<AutobkPatch>,
-    /// Feffit fit configuration (the Feffit tab).
+    /// Feffit fit configuration (the Fit step).
     pub feffit: Option<FeffitPatch>,
 }
 
@@ -679,7 +681,7 @@ pub struct SetThemeArgs {
 pub struct PlotDataArgs {
     /// A button of the window: "add_groups" (Add loaded groups — overlay every
     /// session group as the graph item), "clear" (Clear All), "clear_fit"
-    /// (drop the sent Feffit fit), or "send_fit" (the Feffit tab's Send to Plot
+    /// (drop the sent Feffit fit), or "send_fit" (the Fit step's Send to Plot
     /// Data: the last fit's data + model in the Feffit graph's space, as
     /// kʷ·χ(k) for k and kq, |χ(R)| for r and |χ(q)| for q).
     pub action: Option<String>,
@@ -707,12 +709,12 @@ pub struct PlotDataArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct FeffitGraphArgs {
-    /// The Feffit tab's graph space: "k", "r", "q" or "kq" (K+Q overlay).
+    /// The fit graph's space: "k", "r", "q" or "kq" (K+Q overlay).
     pub space: Option<String>,
     /// The complex-χ component for R / q: "re", "im", "mag" (Am) or "pha" (Ph).
     pub part: Option<String>,
-    /// Overlay the fit of every group of the tab's last Run, not just the
-    /// current one's (the tab's "Show all fits" checkbox).
+    /// Overlay the fit of every group of the last Run, not just the
+    /// current one's (the graph's "Show all fits" checkbox).
     pub show_all_fits: Option<bool>,
     /// Show the draggable fit-range band — kmin/kmax on k / q, rmin/rmax on R
     /// (the "Show k/R range" checkbox); `graph` action "drag_window" then
@@ -1178,7 +1180,7 @@ pub struct AtomsArgs {
     /// Cluster radius (Å).
     #[schemars(transform = crate::atoms_ui::CLUSTER_SIZE.schema())]
     pub cluster_size: Option<Given<f64>>,
-    /// Index of the absorber among `sites` (0-based); left out, the tab's,
+    /// Index of the absorber among `sites` (0-based); left out, the step's,
     /// or the first site when the `sites` given are fewer.
     pub absorber: Option<Given<usize>>,
     /// The asymmetric unit — replaces the site table when given.
@@ -1187,14 +1189,14 @@ pub struct AtomsArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RunFeffArgs {
-    /// FEFF backend: "feff10" (in-process, a new tab's) or "feff8l"
-    /// (external); left out, the Feff tab's.
+    /// FEFF backend: "feff10" (in-process, a new session's) or "feff8l"
+    /// (external); left out, the Feff step's.
     pub backend: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct FoldersArgs {
-    /// Project root (the Folders tab's "Sub base folder"): an existing
+    /// Project root (the Folders step's "Sub base folder"): an existing
     /// directory. Creates / points the five working folders at
     /// `<sub base>/{Data, Autobk, Feffit, Atoms, Results}`, as Browse… does.
     /// Applied before the per-folder overrides below.
@@ -1219,7 +1221,7 @@ pub struct FoldersArgs {
     /// true writes, once the folders above are set, the files of every group
     /// there is, checked or not, as the File menu's "Write text files" does: the
     /// `.xmu` of each built from a scan, the χ files of each with a χ(R) and the
-    /// `.dat`/`.fit` files of the Feffit tab's last fits. It writes in every
+    /// `.dat`/`.fit` files of the Fit step's last fits. It writes in every
     /// `saving` mode.
     pub write_text_files: Option<bool>,
 }
@@ -1393,7 +1395,7 @@ pub struct FeffitBatchArgs {
     /// folder). Applied after the settings below.
     pub action: Option<String>,
     /// "Show all fits": overlay every batch fit on the Feffit graph. The
-    /// Feffit tab's own checkbox of that name is `feffit_graph`'s.
+    /// Fit step's own checkbox of that name is `feffit_graph`'s.
     pub show_all_fits: Option<bool>,
     /// Save-items selection — replaces the checked set: e0, delr, n, sigma2,
     /// third, fourth, ei, reff+delr.
@@ -1476,7 +1478,7 @@ pub struct ProjectArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct FeffitFileArgs {
-    /// Feffit tab file button: "save_result" (write the fit report to `path`),
+    /// Paths or Fit step file button: "save_result" (write the fit report to `path`),
     /// "load_result" (show a saved text file in the pop-up viewer) or
     /// "load_inp" (import a UWXAFS feffit.inp: FT windows, fit mode, variables
     /// and its paths, resolved next to the file, else in the last FEFF run's
@@ -1507,7 +1509,7 @@ pub struct SetPathArgs {
     pub init: Option<bool>,
     /// Include the path in the fit (its checkbox).
     pub enabled: Option<bool>,
-    /// Select the row, so its parameter block shows in the tab.
+    /// Select the row, so its parameter block shows on the Paths step.
     pub select: Option<bool>,
     /// Per-path parameter N (coordination factor; amplitude is amp·N).
     pub n: Option<PathLocalArg>,
@@ -1648,7 +1650,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Switch the Autobk tab's graph type (XMU + BKG, *K.CHI, *R.CHI, *Q.CHI, derivatives, Normalize), toggle the all-groups overlay, and/or `show_range` (the draggable k/R FT-window band) — what screenshot shows while the Autobk tab is in front (set_tab)."
+        description = "Switch the reduction graph's type (XMU + BKG, *K.CHI, *R.CHI, *Q.CHI, derivatives, Normalize), toggle the all-groups overlay, and/or `show_range` (the draggable k/R FT-window band) — what screenshot shows while a step from Folders to FT is in front (set_tab)."
     )]
     async fn set_graph(
         &self,
@@ -1659,7 +1661,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Zoom the main graph: set explicit x and/or y display limits, or reset:true to refit the view to the data. Reports the resulting limits. The Autobk or Feffit tab must be in front (set_tab)."
+        description = "Zoom the main graph: set explicit x and/or y display limits, or reset:true to refit the view to the data. Reports the resulting limits. A step with the main graph, every one but Atoms and Feff, must be in front (set_tab)."
     )]
     async fn set_zoom(
         &self,
@@ -1685,7 +1687,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Switch the main window's active tab (Folders, Autobk, Feffit, Fit report, Atoms, Feff) — what screenshot then shows."
+        description = "Put a step of the main window in front (Folders, Data, Normalize, Background, FT, Atoms, Feff, Paths, Fit), or open the drawer under the graph (Result, Report) — what screenshot then shows. The names of the tabs before the steps, Autobk and Feffit, are taken for Background and Fit."
     )]
     async fn set_tab(
         &self,
@@ -1718,7 +1720,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Run a Feffit fit against the χ(k) of each checked group (or the current one, with none checked) and return each group's fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (left out, the Feffit tab's), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
+        description = "Run a Feffit fit against the χ(k) of each checked group (or the current one, with none checked) and return each group's fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (left out, the Fit step's), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
     )]
     async fn run_fit(
         &self,
@@ -1822,7 +1824,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; toggle `show_all_fits` (the fits of every group of the tab's last Run) and/or `show_range` (the draggable fit-range band). What is left out stays as it is. The graph is on screen while the Feffit tab is in front (set_tab); send_fit uses this space, not the component."
+        description = "Select the fit graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; toggle `show_all_fits` (the fits of every group of the last Run) and/or `show_range` (the draggable fit-range band). What is left out stays as it is. The graph is on screen while the Paths or the Fit step is in front (set_tab); send_fit uses this space, not the component."
     )]
     async fn feffit_graph(
         &self,
@@ -2036,7 +2038,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Set the Atoms tab's cell (lattice, edge, space group, cluster size, absorber, sites — only the given fields change) and press Build feff.inp; the Feff tab then holds the input. Returns the build status."
+        description = "Set the Atoms step's cell (lattice, edge, space group, cluster size, absorber, sites — only the given fields change) and press Build feff.inp; the Feff step then holds the input. Returns the build status."
     )]
     async fn build_feff_inp(
         &self,
@@ -2050,7 +2052,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Press Run FEFF on the Feff tab's feff.inp with `backend` (left out, the one the tab shows) and wait for it; returns the work folder and the feffNNNN.dat files written."
+        description = "Press Run FEFF on the Feff step's feff.inp with `backend` (left out, the one the step shows) and wait for it; returns the work folder and the feffNNNN.dat files written."
     )]
     async fn run_feff(
         &self,
@@ -2090,7 +2092,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Folders tab: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder, choose whether the runs write text files (`saving`), and write those of all groups there are; returns the six paths and the saving mode."
+        description = "The Folders step: set the project Sub base folder (creates and points the Data / Autobk / Feffit / Atoms / Results folders) and/or override any single folder, choose whether the runs write text files (`saving`), and write those of all groups there are; returns the six paths and the saving mode."
     )]
     async fn folders(
         &self,
@@ -2206,7 +2208,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Feffit — Batch window: Show all fits, the Save-items selection and path range, then Run all (fits every checked group with the Feffit tab's config; returns when done), Clear results, Save χ data+fit or Save items; returns the results table."
+        description = "The Feffit — Batch window: Show all fits, the Save-items selection and path range, then Run all (fits every checked group with the Fit step's config; returns when done), Clear results, Save χ data+fit or Save items; returns the results table."
     )]
     async fn feffit_batch(
         &self,
@@ -2222,7 +2224,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Autobk tab's Theory standard: load a FEFF chi.dat as the χ(k) standard that constrains the AUTOBK background, or clear it; returns the loaded standard and what of the file was not read. The calls that run AUTOBK name each group whose background goes beyond the standard's k."
+        description = "The Background step's Theory standard: load a FEFF chi.dat as the χ(k) standard that constrains the AUTOBK background, or clear it; returns the loaded standard and what of the file was not read. The calls that run AUTOBK name each group whose background goes beyond the standard's k."
     )]
     async fn theory(
         &self,
@@ -2255,7 +2257,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "File menu's project file (.h5), a session to go on with later: save writes the session as it is at the call, open puts the one of a file in place of the session, of which nothing is kept but the folders. A session with work that is in no file refuses that unless drop_unsaved is true, and always where no file can hold all of it; add puts the groups of a file, and nothing else of it, beside those there are. Unsaved work is kept for a program that is stopped: list_recovery names what others left, each to be opened, by recovery in place of path, or deleted. In the file: every group with its spectra, the settings it was reduced with and its results; the Feffit tab with its fits, and the batch's; the Atoms and Feff tabs and feff.inp; the LCF, PCA, peak fit, MBACK, Watcher and Plot Data windows; the wavelet settings and the in-situ map. Not in it: the wavelet map, the settings of the other tabs and windows that no group was made with, what the graphs show, and the folders. Answers once the file is written or read, with the number of groups, what could not be stored (the answer is then an error that names it) and what the opened groups say of themselves; an open waits for the saves asked for before it, and one asked for later takes its place."
+        description = "File menu's project file (.h5), a session to go on with later: save writes the session as it is at the call, open puts the one of a file in place of the session, of which nothing is kept but the folders. A session with work that is in no file refuses that unless drop_unsaved is true, and always where no file can hold all of it; add puts the groups of a file, and nothing else of it, beside those there are. Unsaved work is kept for a program that is stopped: list_recovery names what others left, each to be opened, by recovery in place of path, or deleted. In the file: every group with its spectra, the settings it was reduced with and its results; the paths, the variables and the fit settings with their fits, and the batch's; the Atoms and Feff steps and feff.inp; the LCF, PCA, peak fit, MBACK, Watcher and Plot Data windows; the wavelet settings and the in-situ map. Not in it: the wavelet map, the settings of the other steps and windows that no group was made with, what the graphs show, and the folders. Answers once the file is written or read, with the number of groups, what could not be stored (the answer is then an error that names it) and what the opened groups say of themselves; an open waits for the saves asked for before it, and one asked for later takes its place."
     )]
     async fn project(
         &self,
@@ -2266,7 +2268,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters (a group of χ(k) alone gets the FT only), writing each group's χ files unless the `saving` of folders is \"project\"; returns the summary when the job finishes."
+        description = "The Background step's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the current reduction parameters (a group of χ(k) alone gets the FT only), writing each group's χ files unless the `saving` of folders is \"project\"; returns the summary when the job finishes."
     )]
     async fn run_multi_autobk(&self) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunMultiAutobk { reply })
@@ -2274,7 +2276,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Feffit tab's file buttons with an explicit path: Save result (the fit report), Load result (a text file into the pop-up viewer) or Load inp (import a UWXAFS feffit.inp)."
+        description = "The Paths and Fit steps' file buttons with an explicit path: Save result (the fit report), Load result (a text file into the pop-up viewer) or Load inp (import a UWXAFS feffit.inp)."
     )]
     async fn feffit_file(
         &self,
@@ -2301,7 +2303,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. The runs (load_data, open_data, watcher, run_autobk, run_multi_autobk, run_fit) write their text files into the folders only where the `saving` of folders is \"text\" or \"both\"; the session is kept by project. The other tools drive the pop-up windows and the tabs without the mouse (a window's tool goes by the window's open_window name); graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments, or for what its action needs first (a group, a fit, a free job slot), changes nothing; an action that runs and fails keeps the settings the call made and says why."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. The runs (load_data, open_data, watcher, run_autobk, run_multi_autobk, run_fit) write their text files into the folders only where the `saving` of folders is \"text\" or \"both\"; the session is kept by project. The other tools drive the pop-up windows and the steps without the mouse (a window's tool goes by the window's open_window name); graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments, or for what its action needs first (a group, a fit, a free job slot), changes nothing; an action that runs and fails keeps the settings the call made and says why."
 )]
 impl ServerHandler for XafsMcp {}
 
@@ -2424,7 +2426,7 @@ async fn serve(
 /// A path an MCP argument names, in the platform's own spelling from the
 /// moment it is read. Clients hand over paths as they hold them — on Windows
 /// typically with forward slashes (`C:/data/x.dat`) — and that spelling would
-/// otherwise travel into the session verbatim: the Folders tab showed such a
+/// otherwise travel into the session verbatim: the Folders step showed such a
 /// Data folder with slashes. The trimmed string's parsed components are joined
 /// again with the native separator (`.` components dropped); on Unix this is
 /// the identity. An empty string is the empty path.

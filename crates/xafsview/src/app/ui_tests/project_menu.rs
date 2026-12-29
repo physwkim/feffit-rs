@@ -1395,7 +1395,7 @@ fn a_table_of_variables_alone_is_asked_about() {
     use egui::accesskit::Role;
     let mut user = User::new("askvariables");
     user.h.state_mut().remove_group(0);
-    user.h.state_mut().tab = Tab::Feffit;
+    user.h.state_mut().step = Step::Fit;
     user.step();
     let asked = |user: &mut User, held: &[&str]| {
         assert_eq!(user.close(), !held.is_empty());

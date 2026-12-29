@@ -1,12 +1,12 @@
-//! The application shell: window layout, the tab bar, the menu bar, and the
-//! shared `rsplot` plot. Individual tabs fill in their panels in later phases;
-//! Phase 0 wires the skeleton and makes the **Folders** tab functional.
+//! The application shell: window layout, the menu bar, the pop-up windows and
+//! the shared `rsplot` plot. The main window goes by steps, see [`steps`].
 
 mod graph;
 mod parts;
 mod project;
 mod project_file;
 mod recovery;
+mod steps;
 mod unsaved;
 
 use std::collections::HashMap;
@@ -18,16 +18,17 @@ use feffit::xasdata::{Folders, ReadError, ReduceError, ReduceParams, Stages, Xas
 use feffit::xasproc::mathutils::finite_span;
 use rsplot::widget::form;
 
+use self::steps::{Curves, Drawer, Step};
 use crate::align_ui::AlignWindow;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
-use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
+use crate::atoms_ui::{AtomsTab, FeffTab, PlotSitesWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
 use crate::clean_ui::{CleanAction, EditXmuState, NSIG, SIGMA};
 use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
-use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode, GroupFit, OutputFiles};
+use crate::feffit_ui::{FeffitPlot, FeffitUi, FitMode, GroupFit, OutputFiles};
 use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
@@ -42,7 +43,7 @@ use crate::outputs::{self, Owner, Places, Saving, ScanPlaces, Sources, Stem, Wri
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
-use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
+use crate::reduce_ui::{GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
 use crate::session::{Found, Held, Session, Stamp};
 use crate::status_log::LogEntry;
@@ -55,53 +56,7 @@ use crate::{feffit_ui, reduce_ui};
 use project_file::ProjectFile;
 use recovery::Recovery;
 
-/// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
-/// Phase 0 and are filled in by their respective phases.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    /// Working-directory configuration — the entry point of the analysis flow.
-    Folders,
-    /// Pre-edge / normalize / AUTOBK background removal (P1–P2).
-    Autobk,
-    /// FEFFIT path fitting (P4) — kept next to Autobk because reduce→fit is the
-    /// every-session path; the structure-building tabs that feed it (Atoms/Feff)
-    /// run less often and sit after it.
-    Feffit,
-    /// FEFFIT text/parameter view (P4).
-    FeffitTxt,
-    /// Crystal → feff.inp (P9) — only when FEFF paths must be (re)generated.
-    Atoms,
-    /// Edit feff.inp / run FEFF (P9) — only when FEFF paths must be (re)generated.
-    Feff,
-}
-
-impl Tab {
-    /// All tabs in strip order — the EXAFS analysis flow, left to right:
-    /// set up folders → reduce data → fit; the structure-building tabs
-    /// (Atoms/Feff), used only when FEFF paths must be regenerated, follow the fit.
-    const ALL: [Tab; 6] = [
-        Tab::Folders,
-        Tab::Autobk,
-        Tab::Feffit,
-        Tab::FeffitTxt,
-        Tab::Atoms,
-        Tab::Feff,
-    ];
-
-    /// The label shown on the tab button.
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Autobk => "Autobk",
-            Tab::Feffit => "Feffit",
-            Tab::FeffitTxt => "Fit report",
-            Tab::Atoms => "Atoms",
-            Tab::Feff => "Feff",
-            Tab::Folders => "Folders",
-        }
-    }
-}
-
-/// A folder of the Folders tab.
+/// A folder of the Folders step.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Folder {
     SubBase,
@@ -169,8 +124,8 @@ impl Folder {
     }
 }
 
-/// The eframe application: the data [`Session`], the active tab, and the shared
-/// plot (one `rsplot::Plot1D` reused across the plot-bearing tabs).
+/// The eframe application: the data [`Session`], the step in front, and the shared
+/// plot (one `rsplot::Plot1D` reused across the steps that have a graph).
 /// The pop-up an MCP `screenshot` targets: its detached-window id and MCP name.
 struct ShotWindow {
     id: &'static str,
@@ -179,7 +134,7 @@ struct ShotWindow {
 
 /// What an MCP reply compares of the main window.
 struct Shown {
-    tab: Tab,
+    step: Step,
     graph: GraphType,
     all_groups: bool,
     all_fits: bool,
@@ -215,7 +170,10 @@ const SHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct XafsViewApp {
     session: Session,
-    tab: Tab,
+    step: Step,
+    /// Whether the values of the step are shown beside its graph.
+    side_open: bool,
+    drawer: Option<Drawer>,
     plot: crate::plot::Plot,
     /// Open data's reading format (column → role mapping).
     import: ReadingFormat,
@@ -248,17 +206,17 @@ pub struct XafsViewApp {
     stack: f64,
     /// The size of the curves the offset is between.
     stack_unit: f64,
-    /// Why the curves of the Autobk tab's graph have gaps, one per group.
+    /// Why the curves of the reduction graph have gaps, one per group.
     gaps: Vec<String>,
-    /// FEFFIT tab state: paths, variables, transform, and the last fit of every
+    /// State of the Paths and the Fit step: paths, variables, transform, and the last fit of every
     /// group.
     feffit: FeffitUi,
-    /// Whether the fits of the last Feffit tab run are overlaid on the graph — the
-    /// Feffit-tab twin of [`show_all_groups`](Self::show_all_groups). A multi-group Run turns it on; a
+    /// Whether the fits of the last Fit step run are overlaid on the graph — the
+    /// fit graph's twin of [`show_all_groups`](Self::show_all_groups). A multi-group Run turns it on; a
     /// "Show all fits" checkbox by the Run button is its visible owner.
     feffit_show_all_fits: bool,
     /// The Feffit batch state (shown in the detached "Feffit — Batch" window,
-    /// opened from the Feffit tab's "Batch…" button): runs the tab's config
+    /// opened from the Fit step's "Batch…" button): runs that step's config
     /// against several checked groups, tabulates and saves the results.
     feffit_batch: FeffitBatch,
     /// The detached "Open data" loader: the in-app raw-scan browser + two-pane
@@ -280,7 +238,7 @@ pub struct XafsViewApp {
     ///
     /// [`widgets::select_group_list`]: crate::widgets::select_group_list
     data_check_anchor: Pick,
-    /// Whether the detached "Feffit — Batch" window is shown. The Feffit tab
+    /// Whether the detached "Feffit — Batch" window is shown. The Fit step
     /// keeps only a "Batch…" button (left controls); the batch panel itself —
     /// an occasional bulk op — opens on demand so the central plot keeps the
     /// full width instead of a permanent right panel.
@@ -326,9 +284,9 @@ pub struct XafsViewApp {
     time_resolved: TimeResolvedWindow,
     /// The In-situ map window (scan-series image, the BL10C IMAGE view).
     insitu: InsituWindow,
-    /// The Atoms tab state (crystal cell → feff.inp).
+    /// The Atoms step state (crystal cell → feff.inp).
     atoms_tab: AtomsTab,
-    /// The Feff tab state (edit feff.inp / run FEFF).
+    /// The Feff step state (edit feff.inp / run FEFF).
     feff_tab: FeffTab,
     /// Those of the sessions a project took the place of while FEFF ran.
     left_runs: Vec<FeffTab>,
@@ -336,12 +294,11 @@ pub struct XafsViewApp {
     plot_sites: PlotSitesWindow,
     /// The shared `feff.inp` text, written by Atoms and edited/run by Feff.
     feff_inp: String,
-    /// The path being typed in the Folders tab, until its field loses focus.
+    /// The path being typed in the Folders step, until its field loses focus.
     folder_draft: Option<(Folder, String)>,
     /// What the shared plot was last drawn for (see
-    /// [`redraw_graph`](Self::redraw_graph)).
-    last_tab: Tab,
-    drawn: Option<graph::DrawnFrom>,
+    /// [`redraw_graph`](Self::redraw_graph)); `None` on a step without it.
+    drawn: Option<(Curves, graph::DrawnFrom)>,
     /// The energies the last glitch search found on one group, marked while the
     /// shared plot shows that group on an energy axis.
     glitches: Held<Vec<f64>>,
@@ -381,7 +338,7 @@ pub struct XafsViewApp {
     /// the job's finisher ([`finish_feffit`](Self::finish_feffit) /
     /// [`finish_build_xmu`](Self::finish_build_xmu)) or the job-failure path.
     mcp_job_reply: Option<McpCall>,
-    /// A parked MCP `run_feff` reply: the Feff tab's run finishes on its own
+    /// A parked MCP `run_feff` reply: the Feff step's run finishes on its own
     /// thread and is drained each frame while this is set.
     mcp_feff_reply: Option<McpCall>,
     /// MCP `screenshot` replies awaiting their capture.
@@ -668,7 +625,9 @@ impl XafsViewApp {
             session: Session::new(),
             // Open on Folders — the flow entry point where the working
             // directories are set before any data is loaded.
-            tab: Tab::Folders,
+            step: Step::Folders,
+            side_open: true,
+            drawer: None,
             plot,
             import: ReadingFormat::default(),
             reduction: ReductionUi::default(),
@@ -716,7 +675,6 @@ impl XafsViewApp {
             plot_sites,
             feff_inp: String::new(),
             folder_draft: None,
-            last_tab: Tab::Atoms,
             drawn: None,
             glitches: Held::default(),
             about_open: false,
@@ -846,7 +804,7 @@ impl XafsViewApp {
             }
             None => {}
         }
-        // The Feff tab itself looks for the end of a run only while it is shown.
+        // The Feff step itself looks for the end of a run only while it is shown.
         if (self.feff_tab.running() || self.mcp_feff_reply.is_some())
             && let Some(result) = self.feff_tab.mcp_poll()
             && let Some(call) = self.mcp_feff_reply.take()
@@ -885,7 +843,7 @@ impl XafsViewApp {
                     if let Some(&first) = indices.first() {
                         self.session.current = Some(first);
                     }
-                    self.replot_active_tab();
+                    self.replot_active();
                     let mut sorted = indices;
                     sorted.sort_unstable();
                     format!(
@@ -943,25 +901,18 @@ impl XafsViewApp {
                 (reply, self.apply_mcp_deglitch(&nsig, apply))
             }
             mcp::McpRequest::SetTab { tab, reply } => {
-                // "Feffit_txt" stays accepted: the tab's label until the Fit
-                // report rename, so existing MCP drivers keep working.
-                let found = Tab::ALL
-                    .into_iter()
-                    .find(|t| t.label().eq_ignore_ascii_case(&tab))
-                    .or_else(|| {
-                        tab.eq_ignore_ascii_case("Feffit_txt")
-                            .then_some(Tab::FeffitTxt)
-                    });
-                let told = match found {
-                    Some(t) => {
-                        self.tab = t;
-                        shown = self.picked();
-                        Ok(format!("tab = {:?}", t.label()))
-                    }
-                    None => {
-                        let labels: Vec<&str> = Tab::ALL.iter().map(|t| t.label()).collect();
-                        Err(format!("unknown tab {tab:?}; one of {labels:?}"))
-                    }
+                let told = if let Some(step) = Step::named(&tab) {
+                    self.step = step;
+                    shown = self.picked();
+                    Ok(format!("step = {:?}", step.label()))
+                } else if let Some(drawer) = Drawer::named(&tab) {
+                    self.drawer = Some(drawer);
+                    Ok(format!("drawer = {:?}", drawer.label()))
+                } else {
+                    let labels: Vec<&str> = (Step::ALL.iter().map(|step| step.label()))
+                        .chain(Drawer::ALL.iter().map(|drawer| drawer.label()))
+                        .collect();
+                    Err(format!("unknown step {tab:?}; one of {labels:?}"))
                 };
                 (reply, told)
             }
@@ -1210,8 +1161,8 @@ impl XafsViewApp {
             mcp::McpRequest::BuildFeffInp { args, reply } => {
                 let built = self.atoms_tab.apply_mcp(&args, &mut self.feff_inp);
                 if built.is_ok() {
-                    // The Atoms tab hands off to the Feff tab on a build.
-                    self.tab = Tab::Feff;
+                    // The Atoms step hands off to the Feff step on a build.
+                    self.step = Step::Feff;
                 }
                 (reply, built)
             }
@@ -1225,7 +1176,7 @@ impl XafsViewApp {
                         self.session.folders.atoms_dir.as_deref(),
                     ) {
                         Ok(()) => {
-                            self.tab = Tab::Feff;
+                            self.step = Step::Feff;
                             self.mcp_feff_reply = Some(McpCall { reply, shown });
                             return;
                         }
@@ -1497,7 +1448,7 @@ impl XafsViewApp {
         self.dark_mode = dark;
     }
 
-    /// MCP `plot_data`: "send_fit" is the Feffit tab's Send to Plot Data (it
+    /// MCP `plot_data`: "send_fit" is the Fit step's Send to Plot Data (it
     /// needs the fit, so it lives here); everything else is the window's own
     /// ([`PlotDataWindow::apply_mcp`]).
     fn apply_mcp_plot_data(
@@ -1524,7 +1475,7 @@ impl XafsViewApp {
         Ok(done.join("; "))
     }
 
-    /// MCP `feffit_graph`: the Feffit tab's space / component selectors and
+    /// MCP `feffit_graph`: the Fit step's space / component selectors and
     /// graph checkboxes, then the replot their clicks trigger.
     fn apply_mcp_feffit_graph(&mut self, args: &mcp::FeffitGraphArgs) -> Result<String, String> {
         use crate::feffit_ui::{PlotPart, PlotSpace};
@@ -1559,14 +1510,14 @@ impl XafsViewApp {
         if let Some(show) = args.show_range {
             self.feffit.show_range = show;
         }
-        self.replot_active_tab();
+        self.replot_active();
         let (space, part) = self.feffit.plot_selection();
         let (xlabel, ylabel) = crate::feffit_ui::space_labels(space, part);
         Ok(format!(
             "feffit graph: {ylabel} vs {xlabel}; show all fits = {}; show k/R range = {}{}",
             self.feffit_show_all_fits,
             self.feffit.show_range,
-            self.behind_note(Tab::Feffit)
+            self.behind_note(Curves::Fit)
         ))
     }
 
@@ -1638,10 +1589,10 @@ impl XafsViewApp {
         ctx: &egui::Context,
     ) -> Result<&mut crate::plot::Plot, String> {
         if window == "main" {
-            if !matches!(self.tab, Tab::Autobk | Tab::Feffit) {
+            if self.step.curves().is_none() {
                 return Err(format!(
-                    "the {} tab has no graph; the main graph is in the Autobk and Feffit tabs — set_tab first",
-                    self.tab.label()
+                    "the {} step has no graph; every step but Atoms and Feff has the main graph — set_tab first",
+                    self.step.label()
                 ));
             }
         } else if mcp::GRAPH_WINDOWS.contains(&window) {
@@ -1679,7 +1630,7 @@ impl XafsViewApp {
         })
     }
 
-    /// MCP `folders`: the Folders tab — the Sub base pick (an existing folder,
+    /// MCP `folders`: the Folders step — the Sub base pick (an existing folder,
     /// as the typed-path rule requires) through [`apply_sub_base`], then the
     /// per-folder overrides ("" clears, as emptying a field does) and the
     /// Settings' saving mode; returns the six rows and the mode.
@@ -1725,7 +1676,7 @@ impl XafsViewApp {
         }
     }
 
-    /// The Folders tab's six rows as text, with the tab's "folder does not
+    /// The Folders step's six rows as text, with the tab's "folder does not
     /// exist yet" note, and the saving mode.
     fn folders_text(&self) -> String {
         let f = &self.session.folders;
@@ -1789,7 +1740,7 @@ impl XafsViewApp {
             changed = true;
         }
         if changed {
-            self.replot_active_tab();
+            self.replot_active();
         }
         Ok(self.data_text())
     }
@@ -2031,7 +1982,7 @@ impl XafsViewApp {
         })
     }
 
-    /// MCP `feffit_file`: the Feffit tab's Save result / Load result / Load inp
+    /// MCP `feffit_file`: the Fit step's Save result / Load result / Load inp
     /// with an explicit path instead of the dialog.
     fn apply_mcp_feffit_file(&mut self, a: &mcp::FeffitFileArgs) -> Result<String, String> {
         let path = a.path.to_path_buf();
@@ -2159,22 +2110,23 @@ impl XafsViewApp {
         if let Some(show) = args.show_range {
             self.reduction.show_range = show;
         }
-        self.replot_active_tab();
+        self.replot_active();
         Ok(format!(
             "graph = {:?}; show all groups = {}; show k/R range = {}{}",
             self.reduction.graph.label(),
             self.show_all_groups,
             self.reduction.show_range,
-            self.behind_note(Tab::Autobk)
+            self.behind_note(Curves::Reduction)
         ))
     }
 
     /// What the main window shows now, its graph drawn again if it has to be.
     fn shown(&mut self) -> Shown {
         self.redraw_graph();
-        let gaps = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
+        let reduction = self.step.curves() == Some(Curves::Reduction);
+        let gaps = reduction.then_some(&self.gaps[..]);
         Shown {
-            tab: self.tab,
+            step: self.step,
             graph: self.reduction.graph,
             all_groups: self.show_all_groups,
             all_fits: self.feffit_show_all_fits,
@@ -2196,14 +2148,14 @@ impl XafsViewApp {
         McpCall { reply, shown }
     }
 
-    /// Answer `call`, telling which tab and Autobk graph the main window has
+    /// Answer `call`, telling which step and Autobk graph the main window has
     /// switched to since it came, whether its graphs overlay every group, and
     /// the gaps of the Autobk graph in front that were not shown then.
     fn answer(&mut self, call: McpCall, told: Result<String, String>) {
         let (was, now) = (call.shown, self.shown());
         let mut to = Vec::new();
-        if now.tab != was.tab {
-            to.push(format!("tab = {:?}", now.tab.label()));
+        if now.step != was.step {
+            to.push(format!("step = {:?}", now.step.label()));
         }
         let mut autobk = Vec::new();
         if now.graph != was.graph {
@@ -2216,9 +2168,9 @@ impl XafsViewApp {
         if now.all_fits != was.all_fits {
             feffit.push(format!("show all fits = {}", now.all_fits));
         }
-        for (tab, on_graph) in [(Tab::Autobk, autobk), (Tab::Feffit, feffit)] {
+        for (curves, on_graph) in [(Curves::Reduction, autobk), (Curves::Fit, feffit)] {
             if !on_graph.is_empty() {
-                to.push(on_graph.join("; ") + &self.behind_note(tab));
+                to.push(on_graph.join("; ") + &self.behind_note(curves));
             }
         }
         let mut notes = String::new();
@@ -2234,16 +2186,16 @@ impl XafsViewApp {
         let _ = call.reply.send(told);
     }
 
-    /// What an MCP reply on the graph of `tab` ends with while another tab is
-    /// in front.
-    fn behind_note(&self, tab: Tab) -> String {
-        if self.tab == tab {
+    /// What an MCP reply on the graph of `curves` ends with while the step in
+    /// front shows no such graph.
+    fn behind_note(&self, curves: Curves) -> String {
+        if self.step.curves() == Some(curves) {
             return String::new();
         }
         format!(
-            "; not on screen: the {} tab is in front, set_tab {:?} shows this graph",
-            self.tab.label(),
-            tab.label()
+            "; not on screen: the {} step is in front, set_tab {:?} shows this graph",
+            self.step.label(),
+            curves.step().label()
         )
     }
 
@@ -2624,7 +2576,7 @@ impl XafsViewApp {
     /// Point the Folders "Data folder" at the folder a just-opened data file
     /// came from. This is where the file dialogs default and where AUTOBK/FEFFIT
     /// outputs land when no Work folder is set, so loading a file makes the
-    /// output location explicit in the Folders tab. A Work folder, if set, still
+    /// output location explicit on the Folders step. A Work folder, if set, still
     /// takes priority.
     fn set_data_dir_from(&mut self, path: &std::path::Path) {
         // An MCP client may name a file by where the program was started.
@@ -2980,7 +2932,7 @@ impl XafsViewApp {
 
     /// Load a FEFF `chi.dat` as the **Theory** standard — the `k_std`/`chi_std`
     /// constraint applied by AUTOBK so the background does not absorb real
-    /// first-shell amplitude. Entry point is the "Theory" row in the Autobk tab's
+    /// first-shell amplitude. Entry point is the "Theory" row on the Background step's
     /// Data box.
     fn open_theory_file(&mut self) {
         let mut dlg = crate::desktop::FileDialog::new().add_filter("FEFF chi.dat", &["dat"]);
@@ -3478,7 +3430,7 @@ impl XafsViewApp {
     fn chi_files(&self, g: &XasGroup) -> Result<[Option<String>; 4], String> {
         use crate::chi_io::{chik_string, complex5_string, xy_string};
         // The same provenance header as the FEFFIT outputs, with the FT this
-        // χ(R) came from: the group's, which the Autobk tab may no longer show.
+        // χ(R) came from: the group's, which the reduction steps may no longer show.
         let fallback = self.reduction.reduce_params();
         let ft = &g.settings(&fallback).ft;
         let header = crate::chi_io::provenance_header(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
@@ -3661,7 +3613,7 @@ impl XafsViewApp {
     }
 
     /// Run normalize → AUTOBK → FT on every loaded group with one shared set of
-    /// parameters (the Autobk tab's current settings) on a background job, then
+    /// parameters (the reduction steps' current settings) on a background job, then
     /// refresh the plots. The reduction runs on cloned groups off-thread (per
     /// group, in parallel, with progress ticks); [`finish_multi_autobk`] applies
     /// them back on the main thread.
@@ -3865,7 +3817,7 @@ impl XafsViewApp {
 
     /// Apply a finished batch-μ(E) job: report the per-file failures, write each
     /// built group's `.xmu`, append the groups to the session, write the χ
-    /// files of those the job also reduced, as the Autobk tab's Start would —
+    /// files of those the job also reduced, as the reduction steps' Start would —
     /// the manual promises them from this button too — and refresh the plots.
     fn finish_build_xmu(
         &mut self,
@@ -4210,10 +4162,10 @@ impl XafsViewApp {
             return Ok(format!("Auto deglitch: no candidates at {nsig}σ."));
         }
         // The markers are energies — show them on the E-space graph, which is
-        // the Autobk tab's (the Edit μ(E) window can be driven from any tab).
-        self.tab = Tab::Autobk;
+        // of the Autobk steps (the Edit μ(E) window can be driven from any).
+        self.show_curves(Curves::Reduction);
         self.reduction.graph = GraphType::MuBkg;
-        self.replot_active_tab();
+        self.replot_active();
         let shown: Vec<String> = energies.iter().take(6).map(|e| format!("{e:.1}")).collect();
         let more = if energies.len() > shown.len() {
             ", …"
@@ -4332,11 +4284,11 @@ impl XafsViewApp {
 
     /// Edit μ(E)'s "use clicked": the last clicked data point's energy, only
     /// when it is an energy of the group being edited — the shared plot must
-    /// be showing the Autobk tab's graph (the Feffit tab draws k/R/q on the
+    /// be showing the Autobk steps' graph (the Feffit steps draw k/R/q on the
     /// same plot) in an energy space, and the clicked curve must be the current
     /// group's, not another group's Show-all overlay.
     fn picked_energy(&self) -> Option<f64> {
-        if self.tab != Tab::Autobk || !self.reduction.graph.x_is_energy() {
+        if self.step.curves() != Some(Curves::Reduction) || !self.reduction.graph.x_is_energy() {
             return None;
         }
         let cur = self.session.current_stamp()?;
@@ -4346,119 +4298,9 @@ impl XafsViewApp {
         }
     }
 
-    /// The Feffit tab: fit controls on the left, the data-vs-model plot filling
-    /// the centre. The single editor *is* the batch configuration; "Batch…" opens
-    /// the batch in a detached window. Plot Data is its own detached window
-    /// (opened from the top bar / "Send to Plot Data"), independent of this graph.
-    fn feffit_tab(&mut self, ui: &mut egui::Ui) {
-        let mut feffit_action = None;
-        // Hide Log / Load result don't map to the engine and are omitted per the
-        // functional-only field rule; "Send to plot data" opens the group's Plot
-        // Data overlay.
-        egui::Panel::left("feffit_controls")
-            .resizable(true)
-            .default_size(380.0)
-            .show(ui, |ui| {
-                // The action rows, pinned below the scrolling form so the
-                // primary Run stays visible however long the form is (the
-                // Autobk tab pins its Start row the same way).
-                egui::Panel::bottom("feffit_actions").show(ui, |ui| {
-                    ui.add_space(4.0);
-                    feffit_action = self.feffit.action_row(ui);
-                    ui.add_space(2.0);
-                });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    crate::window::panel_scroll(ui).show(ui, |ui| {
-                        let n_groups = self.session.groups.len();
-                        // The pinned row rendered first; don't let a None from the
-                        // scrolling form overwrite its click.
-                        feffit_action = self
-                            .feffit
-                            .controls(
-                                ui,
-                                &mut self.feffit_show_all_fits,
-                                &self.session.groups,
-                                self.session.current,
-                            )
-                            .or(feffit_action.take());
-                        // Exit sits directly below the controls (그림 1-2-2-2), no gap.
-                        ui.add_space(6.0);
-                        // Run fits every checked group (shared with the Autobk tab); this
-                        // row shows and opens that selection.
-                        when_some(ui, (n_groups > 0).then_some(()), |ui, ()| {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button("Data…")
-                                    .on_hover_text(
-                                        "Choose which groups Run fits (shared with the Autobk tab)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.data_window_open = true;
-                                    self.data_window_reveal = true;
-                                }
-                                ui.weak(format!(
-                                    "{}/{n_groups} checked for Run",
-                                    self.session.selected.len()
-                                ));
-                            });
-                        });
-                        ui.horizontal(|ui| {
-                            // The batch — an occasional bulk op — opens in its own
-                            // window (data_manager-style) so the central plot keeps
-                            // the full width.
-                            if ui
-                                .button("Batch…")
-                                .on_hover_text(
-                                    "Run this fit setup against several checked groups, \
-                                 in a detached window",
-                                )
-                                .clicked()
-                            {
-                                self.feffit_batch_open = true;
-                            }
-                        });
-                    });
-                });
-            });
-        // Draggable FT-window band, the Feffit twin of the Autobk tab's band:
-        // kmin/kmax on the k / q graphs, rmin/rmax on the R graph. Shown only
-        // while "Show k/R range" is on (off by default). A finished edge drag
-        // writes the new bounds back onto the FT window (same as editing the
-        // kmin/kmax/rmin/rmax fields); the values apply on the next Run.
-        if self.feffit.show_range {
-            let (min, max) = self.feffit.range_window();
-            crate::plot::set_window(&mut self.plot, crate::plot::AxisWindow { min, max });
-        }
-        self.plot
-            .set_empty_hint("No fit yet — add Feff paths and press Run.");
-        egui::CentralPanel::default().show(ui, |ui| {
-            crate::plot::show(&mut self.plot, ui);
-        });
-        if self.feffit.show_range
-            && let Some(w) = crate::plot::take_window_drag(&mut self.plot)
-        {
-            self.feffit.set_range_window(w.min, w.max);
-        }
-
-        match feffit_action {
-            Some(FeffitAction::AddPath) => self.add_feff_path(),
-            Some(FeffitAction::Run) => self.run_feffit(),
-            Some(FeffitAction::Replot) => self.replot_active_tab(),
-            Some(FeffitAction::SendToPlotData) => match self.send_feffit_to_plot_data() {
-                Ok(msg) => self.status.info(msg),
-                Err(e) => self.status.error(e),
-            },
-            Some(FeffitAction::SaveResult) => self.save_feffit_result(),
-            Some(FeffitAction::LoadResult) => self.load_feffit_result(),
-            Some(FeffitAction::LoadInp) => self.load_feffit_inp(),
-            None => {}
-        }
-    }
-
     /// The detached "Feffit — Batch" window: the batch panel moved out of the
-    /// Feffit tab's right side (the tab keeps only a "Batch…" button). Runs the
-    /// Feffit tab's current config against the checked groups and tabulates /
+    /// Fit step's right side (the step keeps only a "Batch…" button). Runs the
+    /// Fit step's current config against the checked groups and tabulates /
     /// saves the results. Returns a [`BatchAction`] for app-owned disk writes.
     fn feffit_batch_window(&mut self, ctx: &egui::Context) -> Option<BatchAction> {
         if !self.feffit_batch_open {
@@ -4483,35 +4325,6 @@ impl XafsViewApp {
         );
         self.feffit_batch_open = keep_open;
         action
-    }
-
-    /// The Fit report tab (the original's Feffit_txt): a plain-text report of
-    /// the fit the Feffit tab shows.
-    fn feffit_txt_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Fit report");
-            ui.add_space(8.0);
-            let of = self.feffit.shown_fit().map(|fit| fit.label.as_str());
-            let of = of.map_or_else(String::new, |label| format!(" of {label}"));
-            ui.weak(format!("Text report of the last FEFFIT fit{of}"));
-        });
-        ui.separator();
-        let report = self.feffit.report_text();
-        if report.is_empty() {
-            ui.weak("Run a fit on the Feffit tab to see the report.");
-            if ui.button("Go to Feffit").clicked() {
-                self.tab = Tab::Feffit;
-            }
-            return;
-        }
-        egui::ScrollArea::both().show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut report.as_str())
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(28),
-            );
-        });
     }
 
     /// The About window (Help menu): program/version information.
@@ -4570,7 +4383,8 @@ impl XafsViewApp {
             .clone()
             .or_else(|| self.session.folders.data_dir.clone())
         else {
-            let outcome = Err("Set a Results folder (Folders tab) before saving items.".to_owned());
+            let outcome =
+                Err("Set a Results folder (Folders step) before saving items.".to_owned());
             self.report_outcome(&outcome);
             return outcome;
         };
@@ -4585,7 +4399,7 @@ impl XafsViewApp {
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
-    /// Fit the Feffit tab's current config against every group in the run set
+    /// Fit the Fit step's current config against every group in the run set
     /// ([`Session::run_targets`]: the checked groups, or the current group when
     /// nothing is checked), writing each group's `.dat`/`.fit` transforms. The
     /// fits run on a background job (the editor stays usable meanwhile);
@@ -4813,11 +4627,11 @@ impl XafsViewApp {
         } else {
             self.status.info(msg);
         }
-        self.replot_active_tab();
+        self.replot_active();
     }
 
     /// The batch panel's "Run all" on the background-job slot: fit each checked
-    /// group with the Feffit tab's current config on the worker
+    /// group with the Fit step's current config on the worker
     /// ([`feffit_batch::compute_runs`]), then keep the fits on the main thread
     /// (`set_runs` marks the graph overlay dirty; the app replots it).
     ///
@@ -4879,7 +4693,7 @@ impl XafsViewApp {
         started
     }
 
-    /// Label of the group the Feffit tab's detailed fit belongs to.
+    /// Label of the group the Fit step's detailed fit belongs to.
     fn feffit_fit_label(&self) -> Option<&str> {
         let idx = self.session.groups.place(self.feffit.shown()?)?;
         Some(self.session.groups[idx].label.as_str())
@@ -5025,7 +4839,7 @@ impl XafsViewApp {
     }
 
     /// Import a UWXAFS `feffit.inp`: parse it, apply its FT windows / fit mode /
-    /// user functions / variables to the Feffit tab, then load each path's
+    /// user functions / variables to the Fit step, then load each path's
     /// `feffNNNN.dat` (resolved relative to the `.inp`, falling back to the Atoms
     /// folder by file name) with its per-parameter expression overrides.
     fn load_feffit_inp(&mut self) {
@@ -5110,7 +4924,7 @@ impl XafsViewApp {
             }
         }
 
-        self.replot_active_tab();
+        self.replot_active();
         let unresolved = if applied.unresolved.is_empty() {
             String::new()
         } else {
@@ -5205,61 +5019,49 @@ impl XafsViewApp {
         (files, told.collect())
     }
 
-    /// The compact current-group selector in the Autobk sidebar: a combo to
-    /// switch the active spectrum inline (the most frequent action during
-    /// reduction) plus a "Data…" button that opens the full [`data_manager_window`]
-    /// (the loaded-group list + Add + Clear all). Returns `true` when the
-    /// selection changed (caller replots).
-    ///
-    /// [`data_manager_window`]: Self::data_manager_window
-    fn current_group_selector(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The combo that switches the current group, "Data…" for the full
+    /// [`data_manager_window`](Self::data_manager_window), and the runs' scope.
+    fn current_group_selector(&mut self, ui: &mut egui::Ui) {
         let n = self.session.groups.len();
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            let name = form::label(ui, INFO_LABEL_W, "Group");
-            let current = self.session.current;
-            let text = current
-                .and_then(|i| self.session.groups.get(i))
-                .map(|g| g.label.as_str())
-                .unwrap_or("— no data —");
-            let mut select = None;
-            egui::ComboBox::from_id_salt("current_group_combo")
-                .selected_text(text)
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    let groups = &self.session.groups;
-                    group_rows(ui, groups, 0..groups.len(), |ui, i| {
-                        let label = &groups[i].label;
-                        if ui.selectable_label(current == Some(i), label).clicked() {
-                            select = Some(i);
-                        }
-                    });
-                })
-                .response
-                .labelled_by(name.id);
-            if let Some(i) = select {
-                self.session.current = Some(i);
-                changed = true;
-            }
-            if ui
-                .button(format!("Data… ({n})"))
-                .on_hover_text("Open the data manager: add, remove, clear, or check groups for Run")
-                .clicked()
-            {
-                self.data_window_open = true;
-                self.data_window_reveal = true;
-            }
-        });
-        // The shared Run scope, so it is visible without opening the Data window.
-        // (The graph-display toggles — Show all groups / Stacking / Show background
-        // — moved to the Autobk tab's "Graph" box, mirroring the Feffit panel.)
+        let name = ui.label("Group");
+        let current = self.session.current;
+        let text = current
+            .and_then(|i| self.session.groups.get(i))
+            .map(|g| g.label.as_str())
+            .unwrap_or("— no data —");
+        let mut select = None;
+        egui::ComboBox::from_id_salt("current_group_combo")
+            .selected_text(text)
+            .width(GROUP_COMBO_W)
+            .truncate()
+            .show_ui(ui, |ui| {
+                let groups = &self.session.groups;
+                group_rows(ui, groups, 0..groups.len(), |ui, i| {
+                    let label = &groups[i].label;
+                    if ui.selectable_label(current == Some(i), label).clicked() {
+                        select = Some(i);
+                    }
+                });
+            })
+            .response
+            .labelled_by(name.id);
+        if select.is_some() {
+            self.session.current = select;
+        }
+        if ui
+            .button(format!("Data… ({n})"))
+            .on_hover_text("Open the data manager: add, remove, clear, or check groups for Run")
+            .clicked()
+        {
+            self.data_window_open = true;
+            self.data_window_reveal = true;
+        }
         when_some(ui, (n > 0).then_some(n), |ui, n| {
             ui.weak(format!(
                 "{}/{n} checked for Run",
                 self.session.selected.len()
             ));
         });
-        changed
     }
 
     /// The detached "Data" window: the loaded-group manager moved out of the
@@ -5470,423 +5272,67 @@ impl XafsViewApp {
         changed
     }
 
-    /// The Autobk tab: import + reduction controls on the left, plot on the right.
-    fn autobk_tab(&mut self, ui: &mut egui::Ui) {
-        let mut open_clicked = false;
-        let mut start_clicked = false;
-        let mut edit_clicked = false;
-        let mut multi_autobk_clicked = false;
-        let mut theory_pick = false;
-        let mut theory_clear = false;
-        let mut change = ControlsChange::default();
+    /// Set the E0 of the current group by `method`.
+    fn set_current_e0(&mut self, method: crate::e0_ui::Method) {
+        let fallback = self.settings();
+        let (changes, msg) = self.set_e0.set_current(
+            &self.session.groups,
+            self.session.current,
+            method,
+            &fallback,
+        );
+        if changes.is_empty() {
+            self.status.error(msg);
+        } else {
+            self.status.info(msg);
+        }
+        self.apply_group_changes(changes);
+    }
 
-        let has_mu = self
-            .session
-            .current_group()
-            .is_some_and(|g| !g.mu.is_empty());
-        let chi_only = self
-            .session
-            .current_group()
-            .is_some_and(|g| Stages::of(g) == Stages::Transform);
-        let data_file = self
-            .session
-            .current_group()
-            .and_then(|g| g.filename.as_ref())
-            .and_then(|p| p.file_name())
-            .map(|s| s.to_string_lossy().into_owned());
-        let theory_name = self.reduction.theory.as_ref().map(|t| t.name.clone());
-        let fields_of = self.session.current_stamp();
-        let before = self.reduction.reduce_params();
-
-        egui::Panel::left("autobk_controls")
-            .resizable(true)
-            // Wide enough for the two-column parameter form at its natural
-            // width: the panel no longer grows to fit it (see
-            // `window::panel_scroll`).
-            .default_size(460.0)
-            .show(ui, |ui| {
-                // The action row, pinned below the scrolling form so the
-                // primary Start stays visible however long the form is.
-                // Wrapped: at a narrow panel width the buttons flow onto a
-                // second row instead of clipping.
-                egui::Panel::bottom("autobk_actions").show(ui, |ui| {
-                    ui.add_space(4.0);
-                    use crate::widgets::{self, ROW_BTN};
-                    ui.horizontal_wrapped(|ui| {
-                        if widgets::action(ui, "Open New file", ROW_BTN)
-                            .on_hover_text(
-                                "Open the raw-scan loader: stage files, set columns, \
-                                 then Autobk Start builds μ(E) for each and reduces.",
-                            )
-                            .clicked()
-                        {
-                            open_clicked = true;
-                        }
-                        if widgets::primary(ui, "Autobk Start", ROW_BTN, fields_of.is_some())
-                            .clicked()
-                        {
-                            start_clicked = true;
-                        }
-                        if widgets::action_enabled(ui, "Edit μ(E)", ROW_BTN, has_mu).clicked() {
-                            edit_clicked = true;
-                        }
-                        // Batch reduce: normalize → AUTOBK → FT every loaded
-                        // group and save each χ(k)/χ(R) (moved here from the
-                        // former "Multiple_data" menu).
-                        let many = self.session.groups.len() > 1;
-                        if widgets::action_enabled(ui, "Multiple AUTOBK", ROW_BTN, many)
-                            .on_hover_text(if self.saving.runs_write() {
-                                "Reduce every loaded group and save each \
-                                 χ(k)/χ(R) file"
-                            } else {
-                                "Reduce every loaded group"
-                            })
-                            .clicked()
-                        {
-                            multi_autobk_clicked = true;
-                        }
-                    });
-                    ui.add_space(2.0);
-                });
-                egui::CentralPanel::default().show(ui, |ui| {
-                    crate::window::panel_scroll(ui).show(ui, |ui| {
-                        ui.heading("Autobk");
-
-                        // --- Data: active group, per-group info, loading mode ---
-                        // Compact current-group selector; the full loaded-group
-                        // manager (add / remove / clear) lives in the detached
-                        // "Data" window opened from here. A switch repopulates the
-                        // plot (deferred to `group_switched` below so the replot is
-                        // not called from inside the box closure).
-                        let mut group_switched = false;
-                        rsplot::widget::form::group(ui, |ui| {
-                            ui.strong("Data");
-                            group_switched = self.current_group_selector(ui);
-
-                            let mut renamed = None;
-                            // info rows: Title (group label) / Data File / Theory —
-                            // form rows with a fixed label column (QFormLayout
-                            // look): the field grows with the panel.
-                            ui.horizontal(|ui| {
-                                let name = form::label(ui, INFO_LABEL_W, "Title");
-                                match self.session.current_group() {
-                                    Some(g) => {
-                                        let mut label = g.label.clone();
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut label)
-                                                    .desired_width(ui.available_width()),
-                                            )
-                                            .labelled_by(name.id)
-                                            .changed()
-                                        {
-                                            renamed = Some(label);
-                                        }
-                                    }
-                                    None => {
-                                        ui.weak("— no data —");
-                                    }
-                                }
-                            });
-                            if let Some(label) = renamed
-                                && let Some(i) = self.session.current
-                            {
-                                self.session.rename(i, label);
-                            }
-                            ui.horizontal(|ui| {
-                                form::label(ui, INFO_LABEL_W, "Data File");
-                                match &data_file {
-                                    Some(name) => {
-                                        ui.monospace(name.as_str());
-                                    }
-                                    None => {
-                                        ui.weak("—");
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                let name = form::label(ui, INFO_LABEL_W, "Output file");
-                                let own = self.own_chi_stem();
-                                let writes = if self.saving.runs_write() {
-                                    "AUTOBK Start"
-                                } else {
-                                    "File > Write text files"
-                                };
-                                self.reduction
-                                    .output_file_ui(ui, own)
-                                    .labelled_by(name.id)
-                                    .on_hover_text(format!(
-                                        "{writes} writes <stem>k.chi (χ(k)) and \
-                                         <stem>r.chi (χ(R)) into the Autobk folder",
-                                    ));
-                            });
-                            self.unwritten_note(ui);
-                            ui.horizontal(|ui| {
-                                if chi_only {
-                                    ui.disable();
-                                }
-                                form::label(ui, INFO_LABEL_W, "Theory");
-                                if ui
-                                    .button("Load…")
-                                    .on_hover_text(
-                                        "FEFF chi.dat χ(k) standard that constrains \
-                                         the AUTOBK background (k_std/chi_std)",
-                                    )
-                                    .clicked()
-                                {
-                                    theory_pick = true;
-                                }
-                                match &theory_name {
-                                    Some(name) => {
-                                        ui.monospace(name.as_str());
-                                        if crate::widgets::delete_box(ui).clicked() {
-                                            theory_clear = true;
-                                        }
-                                    }
-                                    None => {
-                                        ui.weak("(none)");
-                                    }
-                                }
-                            });
-                            if let Some(g) = self.session.current_group() {
-                                let of_curves = [
-                                    g.standard_note(),
-                                    g.background_note(),
-                                    g.background_window_note(),
-                                    g.ft_window_note(),
-                                    g.back_ft_window_note(),
-                                ];
-                                for note in of_curves.into_iter().flatten() {
-                                    ui.colored_label(ui.visuals().warn_fg_color, note);
-                                }
-                            }
-                        }); // end Data box
-                        if group_switched {
-                            self.replot_active_tab();
-                        }
-
-                        // The reading-format column chooser moved out of here into
-                        // the detached "Open data" window (see `open_data_window`),
-                        // so "Open New file" opens an in-app browser + chooser
-                        // instead of an OS dialog + inline panel.
-
-                        // --- Autobk parameters (already wrapped in its own group) -
-                        let (groups, current) = (&self.session.groups, self.session.current);
-                        let panel = self.reduction.controls(ui, groups, current);
-                        change = ControlsChange {
-                            replot: change.replot || panel.replot,
-                            ..panel
-                        };
-
-                        // --- Graph: graph type + comparison-overlay display options
-                        // (Feffit's panel gathers its graph controls the same way).
-                        rsplot::widget::form::group(ui, |ui| {
-                            ui.strong("Graph");
-                            let n = self.session.groups.len();
-                            ui.horizontal(|ui| {
-                                let name = ui.label("Graph type");
-                                egui::ComboBox::from_id_salt("autobk_graph")
-                                    .selected_text(self.reduction.graph.label())
-                                    .show_ui(ui, |ui| {
-                                        for g in GraphType::ALL {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.reduction.graph,
-                                                    g,
-                                                    g.label(),
-                                                )
-                                                .clicked()
-                                            {
-                                                change.replot = true;
-                                            }
-                                        }
-                                    })
-                                    .response
-                                    .labelled_by(name.id);
-                            });
-                            when_some(ui, crate::plot::gaps_line(&self.gaps), |ui, gaps| {
-                                ui.colored_label(ui.visuals().warn_fg_color, gaps)
-                            });
-                            // Overlay every loaded group's curve for this graph type.
-                            let many = (n > 1).then_some(());
-                            when_some(ui, many, |ui, ()| {
-                                change.replot |= ui
-                                    .checkbox(&mut self.show_all_groups, "Show all groups")
-                                    .on_hover_text(
-                                        "Overlay every loaded group's curve for this \
-                                         graph type, not just the selected one",
-                                    )
-                                    .changed();
-                            });
-                            // Waterfall the overlays (Plot Data's "Stacking"); only
-                            // shown once the overlays are on screen, since it offsets
-                            // those curves.
-                            let overlays = many.filter(|()| self.show_all_groups);
-                            when_some(ui, overlays, |ui, ()| {
-                                change.replot |= ui
-                                    .add(
-                                        crate::widgets::signal_slider(
-                                            &mut self.stack,
-                                            STACK.range,
-                                            STACK_RAIL * self.stack_unit,
-                                        )
-                                        .text("Stacking"),
-                                    )
-                                    .on_hover_text(
-                                        "Vertically offset each comparison overlay so \
-                                         stacked curves don't overlap (the focused group \
-                                         stays at the baseline)",
-                                    )
-                                    .changed();
-                            });
-                            // The Autobk-computed background μ₀(E) is only drawn in
-                            // the μ(E)+background view, so its toggle is offered there.
-                            let bkg = self.reduction.graph == GraphType::MuBkg;
-                            when_some(ui, bkg.then_some(()), |ui, ()| {
-                                change.replot |= ui
-                                    .checkbox(&mut self.show_bkg, "Show background")
-                                    .on_hover_text(
-                                        "Hide the Autobk-computed background μ₀(E) to \
-                                         see only the raw μ(E) data files",
-                                    )
-                                    .changed();
-                            });
-                            // Reveal the draggable FT-window band on the kʷ·χ(k)
-                            // (kmin/kmax) and |χ(R)| (rmin/rmax) graphs — the only
-                            // two that draw it (see `active_window` below), so the
-                            // toggle is disabled elsewhere rather than silently
-                            // doing nothing.
-                            let band_graph =
-                                matches!(self.reduction.graph, GraphType::KChi | GraphType::ChiR);
-                            ui.add_enabled(
-                                band_graph,
-                                egui::Checkbox::new(
-                                    &mut self.reduction.show_range,
-                                    "Show k/R range",
-                                ),
-                            )
-                            .on_hover_text(
-                                "Drag the kmin/kmax (kʷ·χ(k) graph) or rmin/rmax \
-                                 (|χ(R)| graph) FT-window band to set the range",
-                            )
-                            .on_disabled_hover_text(
-                                "The FT-window band is drawn on the *K.CHI and *R.CHI \
-                                 graphs only",
-                            );
+    /// The error and status strip at the bottom of the window.
+    fn status_strip(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").show(ui, |ui| {
+            // Right-to-left so the Log button and group count claim their width
+            // first; the status line then truncates into whatever remains and
+            // cannot run under them on a narrow window.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The strip shows only the latest line; the Log window keeps
+                    // the whole session's messages (its error count stays on the
+                    // button so overwritten failures remain discoverable).
+                    let errors = self.status.error_count();
+                    let label = if errors > 0 {
+                        format!("Log ({errors} ⚠)")
+                    } else {
+                        "Log".to_owned()
+                    };
+                    if ui
+                        .button(label)
+                        .on_hover_text("open the session message log")
+                        .clicked()
+                    {
+                        self.status.open = true;
+                    }
+                    ui.weak(format!("{} group(s) loaded", self.session.groups.len()));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // What is under way shows its spinner + progress ahead
+                        // of the status line.
+                        let saving = (self.project_file.saving())
+                            .map(|path| format!("Saving {}…", file_name_of(path)));
+                        let job = self.jobs.status().map(|(label, done, total)| match total {
+                            0 => format!("{label}…"),
+                            total => format!("{label}: {done}/{total}"),
                         });
-
-                        // --- Analysis: openers for the windows that consume this
-                        // tab's products (χ(k) → wavelet; the reduced scan series →
-                        // in-situ map; the raw-file series → measured time), so the
-                        // next pipeline stage is reachable where its input appears.
-                        // The same entries stay in the Tools menu.
-                        rsplot::widget::form::group(ui, |ui| {
-                            ui.strong("Analysis");
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .button("Wavelet |W(k,R)|…")
-                                    .on_hover_text(
-                                        "Morlet wavelet transform of the current \
-                                         group's χ(k)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.wavelet.open = true;
-                                }
-                                if ui
-                                    .button("In-situ map…")
-                                    .on_hover_text(
-                                        "Scan-series heatmap (XANES μ(E) or RDF \
-                                         |χ(R)|) over the loaded groups",
-                                    )
-                                    .clicked()
-                                {
-                                    self.insitu.open = true;
-                                }
-                                if ui
-                                    .button("Measured time…")
-                                    .on_hover_text(
-                                        "Extract each scan's measured time from a \
-                                         raw-file series (time-resolved XAS)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.time_resolved.open = true;
-                                }
-                            });
-                        });
+                        for under_way in saving.into_iter().chain(job) {
+                            ui.spinner();
+                            ui.label(under_way);
+                            ui.separator();
+                        }
+                        ui.add(egui::Label::new(self.status.line()).truncate());
                     });
                 });
             });
-        // Draggable FT-window band over the curve, shown only while "Show k/R
-        // range" is on (off by default): the forward k-window (kmin/kmax) on the
-        // kʷ·χ(k) graph, the reverse R-window (rmin/rmax) on the |χ(R)| graph.
-        // With the toggle off, or on any other graph, no band — `set_window` is
-        // simply not called and `show` removes any stale band. The band tracks the cursor
-        // while an edge is dragged, but `take_window_drag` reports the new bounds
-        // only when the drag ends (button released), so the recompute runs once
-        // per drag.
-        let active_window = if self.reduction.show_range {
-            match self.reduction.graph {
-                GraphType::KChi => Some((self.reduction.kmin, self.reduction.kmax)),
-                GraphType::ChiR => Some((self.reduction.rmin, self.reduction.rmax)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some((min, max)) = active_window {
-            crate::plot::set_window(&mut self.plot, crate::plot::AxisWindow { min, max });
-        }
-        self.plot
-            .set_empty_hint("No data yet — load scans with Open New file, then Autobk Start.");
-        egui::CentralPanel::default().show(ui, |ui| {
-            crate::plot::show(&mut self.plot, ui);
         });
-        if let Some(w) = crate::plot::take_window_drag(&mut self.plot) {
-            self.reduction.set_range_window(w.min, w.max);
-        }
-        if theory_pick {
-            self.open_theory_file();
-        }
-        if theory_clear {
-            self.reduction.theory = None;
-        }
-        if let Some(of) = fields_of {
-            self.reduction.edited(ui.ctx(), of, before);
-        }
-
-        if open_clicked {
-            self.open_new_file(ui.ctx());
-        }
-        // "Autobk Start" is a run, which writes the χ files where the saving mode
-        // has it so; a finished change of its parameters is a live preview,
-        // without a file.
-        if start_clicked {
-            self.run_reduction();
-        }
-        self.end_finished_edit(ui.ctx());
-        if change.replot {
-            self.replot_active_tab();
-        }
-        if edit_clicked {
-            self.open_edit_xmu();
-        }
-        if multi_autobk_clicked {
-            self.run_multi_autobk();
-        }
-        if let Some(m) = change.set_e0 {
-            let fallback = self.settings();
-            let (changes, msg) =
-                self.set_e0
-                    .set_current(&self.session.groups, self.session.current, m, &fallback);
-            if changes.is_empty() {
-                self.status.error(msg);
-            } else {
-                self.status.info(msg);
-            }
-            self.apply_group_changes(changes);
-        }
     }
 
     /// The top menu bar (XAFSView's menus; most entries are stubs until their
@@ -5957,7 +5403,7 @@ impl XafsViewApp {
                     .add_enabled(any, egui::Button::new("Write text files"))
                     .on_hover_text(
                         "Write the .xmu, χ and .dat/.fit files of all groups there are, \
-                         whether checked or not, into the folders of the Folders tab.",
+                         whether checked or not, into the folders of the Folders step.",
                     )
                     .on_disabled_hover_text("Load data first.")
                     .clicked()
@@ -6154,7 +5600,7 @@ impl XafsViewApp {
                 }
             });
             if edit_clicked {
-                self.tab = Tab::Autobk;
+                self.show_curves(Curves::Reduction);
                 self.open_edit_xmu();
             }
         });
@@ -6218,44 +5664,24 @@ impl XafsViewApp {
         }
     }
 
-    /// The Folders tab: pick a project Sub base folder to create and fill the five
+    /// The Folders step: pick a project Sub base folder to create and fill the five
     /// working folders (Data / Autobk / Feffit / Atoms / Results); each is also
     /// editable individually.
-    fn folders_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            // `auto_shrink` off on the horizontal axis: otherwise the scroll area
-            // collapses its width to the content, which clamps the path fields'
-            // `desired_width` down to a sliver (the "folder name too small" bug).
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.heading("Folders");
-                    ui.label(
-                        "Pick a Sub base (project) folder: it creates and points the five \
-                         working folders at <sub base>/{Data, Autobk, Feffit, Atoms, Results}. \
-                         Each can still be changed individually below.",
-                    );
-                    self.unwritten_note(ui);
-                    ui.add_space(8.0);
-
-                    // Form rows: fixed label column, path field filling up to the
-                    // trailing Browse. Cap the row width so a maximized window
-                    // doesn't sprawl the fields.
-                    ui.scope(|ui| {
-                        ui.set_max_width(960.0);
-
-                        self.folder_row(ui, Folder::SubBase);
-
-                        ui.add_space(6.0);
-                        ui.weak("Working folders (auto-filled from the sub base; each editable):");
-                        ui.add_space(4.0);
-
-                        for folder in Folder::WORKING {
-                            self.folder_row(ui, folder);
-                        }
-                    });
-                });
-        });
+    fn folders_form(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            "Pick a Sub base (project) folder: it creates and points the five \
+             working folders at <sub base>/{Data, Autobk, Feffit, Atoms, Results}. \
+             Each can still be changed individually below.",
+        );
+        self.unwritten_note(ui);
+        ui.add_space(8.0);
+        self.folder_row(ui, Folder::SubBase);
+        ui.add_space(6.0);
+        ui.weak("Working folders (auto-filled from the sub base; each editable):");
+        ui.add_space(4.0);
+        for folder in Folder::WORKING {
+            self.folder_row(ui, folder);
+        }
     }
 
     /// One labelled folder row — fixed label column, a path field filling up to
@@ -6364,83 +5790,13 @@ impl eframe::App for XafsViewApp {
             return;
         }
         self.run_watcher(ui.ctx());
-        // What ends an edit without its tab being drawn: another tab, group or
+        // What ends an edit without its step being drawn: another step, group or
         // window. Before the fields follow the group that is current now.
         self.end_finished_edit(ui.ctx());
         self.follow_current();
 
         egui::Panel::top("menubar").show(ui, |ui| {
             self.menu_bar(ui);
-        });
-
-        // Horizontal tab strip directly under the menu bar, in analysis-flow
-        // order (Folders … Feff) rather than a vertical side list.
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                for tab in Tab::ALL {
-                    ui.selectable_value(&mut self.tab, tab, tab.label());
-                }
-                // Plot Data is a detached viewer, not a tab: set it off past a
-                // separator after the last tab, with the window-opening ellipsis,
-                // so it reads as a window opener rather than another tab.
-                ui.separator();
-                if ui
-                    .button("Plot Data…")
-                    .on_hover_text("Open the Plot Data file-overlay window")
-                    .clicked()
-                {
-                    self.plot_data.open();
-                }
-            });
-            ui.add_space(2.0);
-        });
-
-        self.redraw_graph();
-
-        // The common error/status strip, shown on every tab. At the bottom of
-        // the window — where users scan for status by convention.
-        egui::Panel::bottom("status").show(ui, |ui| {
-            // Right-to-left so the Log button and group count claim their width
-            // first; the status line then truncates into whatever remains and
-            // cannot run under them on a narrow window.
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // The strip shows only the latest line; the Log window keeps
-                    // the whole session's messages (its error count stays on the
-                    // button so overwritten failures remain discoverable).
-                    let errors = self.status.error_count();
-                    let label = if errors > 0 {
-                        format!("Log ({errors} ⚠)")
-                    } else {
-                        "Log".to_owned()
-                    };
-                    if ui
-                        .button(label)
-                        .on_hover_text("open the session message log")
-                        .clicked()
-                    {
-                        self.status.open = true;
-                    }
-                    ui.weak(format!("{} group(s) loaded", self.session.groups.len()));
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        // What is under way shows its spinner + progress ahead
-                        // of the status line.
-                        let saving = (self.project_file.saving())
-                            .map(|path| format!("Saving {}…", file_name_of(path)));
-                        let job = self.jobs.status().map(|(label, done, total)| match total {
-                            0 => format!("{label}…"),
-                            total => format!("{label}: {done}/{total}"),
-                        });
-                        for under_way in saving.into_iter().chain(job) {
-                            ui.spinner();
-                            ui.label(under_way);
-                            ui.separator();
-                        }
-                        ui.add(egui::Label::new(self.status.line()).truncate());
-                    });
-                });
-            });
         });
 
         // Keep the Plot Data window's folder defaults (file-picker start dir,
@@ -6450,37 +5806,13 @@ impl eframe::App for XafsViewApp {
             self.session.folders.data_dir.as_deref(),
         );
 
-        if self.tab != Tab::Folders {
-            self.end_folder_draft();
-        }
-        egui::CentralPanel::default().show(ui, |ui| match self.tab {
-            Tab::Folders => self.folders_panel(ui),
-            Tab::Autobk => self.autobk_tab(ui),
-            Tab::Feffit => self.feffit_tab(ui),
-            Tab::FeffitTxt => self.feffit_txt_tab(ui),
-            Tab::Atoms => match self.atoms_tab.ui(ui, &mut self.feff_inp) {
-                // Hand off to the Feff tab so the user can run the new input.
-                Some(AtomsAction::BuiltFeffInp) => self.tab = Tab::Feff,
-                None => {}
-            },
-            Tab::Feff => {
-                match self.feff_tab.ui(
-                    ui,
-                    &mut self.feff_inp,
-                    self.session.folders.atoms_dir.as_deref(),
-                ) {
-                    Some(FeffAction::ViewStructure) => self.plot_sites.open = true,
-                    Some(FeffAction::Report(outcome)) => self.report_outcome(&outcome),
-                    None => {}
-                }
-            }
-        });
+        self.steps_window(ui);
 
         // The About window (Help menu).
         self.about_window(ui.ctx());
 
         // The Edit-μ(E) window floats above the panels and is driven from the
-        // Autobk tab button / Tools menu. Seed its energy widgets for the
+        // Background step's button / Tools menu. Seed its energy widgets for the
         // group they will edit — a group switch while the window is open
         // re-seeds, so another scan's stale energies never target this one.
         if self.edit_xmu.open
@@ -6528,7 +5860,7 @@ impl eframe::App for XafsViewApp {
 
         // The detached Plot Data window (its own graph + control column, like the
         // original XAFSView) and its file-selection sub-window — both render here,
-        // independent of the active tab, and only when opened.
+        // independent of the step in front, and only when opened.
         self.plot_data.show_window(ui.ctx(), &self.session.groups);
         self.plot_data.file_picker(ui.ctx(), &mut self.status);
 
@@ -6541,7 +5873,7 @@ impl eframe::App for XafsViewApp {
         // here repopulates the plot.
         let ctx = ui.ctx().clone();
         if self.data_manager_window(&ctx) {
-            self.replot_active_tab();
+            self.replot_active();
         }
 
         // The detached "Open data" loader: the in-app raw-scan browser + two-pane
@@ -6550,7 +5882,7 @@ impl eframe::App for XafsViewApp {
         self.open_data_window(&ctx);
 
         // The detached "Feffit — Batch" window: the batch panel moved out of the
-        // Feffit tab's right side. Its disk-write actions are app-owned.
+        // Fit step's right side. Its disk-write actions are app-owned.
         // The outcomes are on the status line.
         match self.feffit_batch_window(&ctx) {
             Some(BatchAction::RunAll) => {
@@ -6566,7 +5898,7 @@ impl eframe::App for XafsViewApp {
         }
         // A batch run / clear / overlay-toggle rebuilds the Feffit graph overlay.
         if self.feffit_batch.take_graph_dirty() {
-            self.replot_active_tab();
+            self.replot_active();
         }
 
         // The LCF and PCA windows each overlay several groups onto one common
@@ -6630,7 +5962,7 @@ impl eframe::App for XafsViewApp {
         self.time_resolved.show(ui.ctx());
         // In-situ map: the scan-series image over the loaded groups (or a
         // legacy BL10C series file it opens itself). Re-reduce & build starts
-        // the Autobk-tab reduction job here (the window has no parameters of
+        // the steps' reduction job here (the window has no parameters of
         // its own); the armed flag makes finish_reduction rebuild the map. A
         // synchronous refusal keeps the window's map and status untouched.
         if let Some(InsituAction::ReduceAndBuild) = self.insitu.show(ui.ctx(), &self.session.groups)
@@ -6700,6 +6032,8 @@ fn about_text() -> String {
 /// Label-column width of the Autobk Data box rows (Group / Title / Data File /
 /// Output file / Theory share one aligned column).
 const INFO_LABEL_W: f32 = 80.0;
+/// Width of the strip's group combo; a longer label is cut short in it.
+const GROUP_COMBO_W: f32 = 260.0;
 
 /// Whether the x ranges of two curves overlap (touching counts). A curve with
 /// no finite x overlaps nothing.

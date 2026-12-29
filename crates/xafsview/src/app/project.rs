@@ -26,7 +26,7 @@ use crate::wavelet::WaveletWindow;
 
 const FEFFIT_TAB: &str = "feffit";
 
-/// The Feffit tab, which a file has whole or not at all.
+/// The Fit step, which a file has whole or not at all.
 struct FeffitTab {
     form: <FeffitUi as Part>::Saved,
     show_all: bool,
@@ -36,7 +36,7 @@ record! {
     struct FeffitTab: "NXcollection" { form: flat, show_all as "show_all_fits" }
 }
 
-/// The Feff tab, with the input it runs.
+/// The Feff step, with the input it runs.
 struct FeffWhole {
     input: String,
     tab: <FeffTab as Part>::Saved,
@@ -211,7 +211,9 @@ impl XafsViewApp {
             }
         }
         self.data_window_reveal = self.data_window_open;
-        self.tab = old.tab;
+        self.step = old.step;
+        self.side_open = old.side_open;
+        self.drawer = old.drawer;
         self.folder_draft = old.folder_draft;
         self.ui_scale = old.ui_scale;
         self.ui_scale_edited = old.ui_scale_edited;

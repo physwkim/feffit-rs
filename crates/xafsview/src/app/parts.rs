@@ -83,7 +83,9 @@ impl XafsViewApp {
             nxxas: _,
 
             // How the screen looks.
-            tab: _,
+            step: _,
+            side_open: _,
+            drawer: _,
             plot: _,
             show_all_groups: _,
             show_bkg: _,
@@ -100,7 +102,6 @@ impl XafsViewApp {
             own_chi_stems: _,
             stack_unit: _,
             gaps: _,
-            last_tab: _,
             drawn: _,
 
             // Of the program, whatever it has open.

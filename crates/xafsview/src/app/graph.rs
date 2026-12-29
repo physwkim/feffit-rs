@@ -1,11 +1,11 @@
-//! The graph the Autobk and Feffit tabs share. They draw different content
+//! The graph the reduction and the fit share. They draw different content
 //! into one plot, so what draws for one of them is private here: a change made
 //! while the other is shown can only redraw the one shown.
 
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::derivative_gaps;
 
-use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap};
+use super::{Curves, GLITCH_MARKER, XafsViewApp, spans_overlap};
 use crate::feffit_ui::{PlotPart, PlotSpace};
 use crate::reduce_ui::GraphType;
 use crate::session::Stamp;
@@ -43,11 +43,12 @@ fn gaps(g: &XasGroup, graph: GraphType) -> Option<String> {
 }
 
 impl XafsViewApp {
-    /// Draw the shared plot again when it shows another tab, or what it is
+    /// Draw the shared plot again for a step of other curves, or when what it is
     /// drawn from changed: what writes a group or a setting need not say so.
     pub(super) fn redraw_graph(&mut self) {
-        if self.tab != self.last_tab || self.drawn != Some(self.drawn_from()) {
-            self.replot_active_tab();
+        let now = self.step.curves().map(|curves| (curves, self.drawn_from()));
+        if self.drawn != now {
+            self.replot_active();
         }
     }
 
@@ -68,22 +69,22 @@ impl XafsViewApp {
         }
     }
 
-    /// Repopulate the shared plot for the tab showing it. Tabs without the
+    /// Repopulate the shared plot for the step showing it. Steps without the
     /// shared plot leave it alone: it is drawn when one with it is shown.
-    pub(super) fn replot_active_tab(&mut self) {
-        self.last_tab = self.tab;
-        self.drawn = Some(self.drawn_from());
-        match self.tab {
-            Tab::Autobk => self.replot_graph(),
-            Tab::Feffit => self.replot_feffit(),
-            Tab::Folders | Tab::FeffitTxt | Tab::Atoms | Tab::Feff => {}
+    pub(super) fn replot_active(&mut self) {
+        let curves = self.step.curves();
+        self.drawn = curves.map(|curves| (curves, self.drawn_from()));
+        match curves {
+            Some(Curves::Reduction) => self.replot_graph(),
+            Some(Curves::Fit) => self.replot_feffit(),
+            None => {}
         }
     }
 
     /// Mark the glitch candidates on the shared plot when it shows the group
     /// they were found on, and take the marks off when it does not.
     pub(super) fn mark_glitches(&mut self) {
-        let shown = self.tab == Tab::Autobk
+        let shown = self.step.curves() == Some(Curves::Reduction)
             && self.reduction.graph.x_is_energy()
             && self.glitches.of() == self.session.groups.stamps(self.session.current);
         let found = self.glitches.get(&self.session.groups);
@@ -94,7 +95,7 @@ impl XafsViewApp {
     /// Redraw the shared plot for the active group according to the selected
     /// [`GraphType`]. Curves that need a stage not yet computed are skipped.
     fn replot_graph(&mut self) {
-        // The Autobk tab's own graph: the current group's base curves, plus the
+        // The Autobk steps' own graph: the current group's base curves, plus the
         // other loaded groups overlaid after Multiple_data (the current group is
         // already drawn in full by `replot_graph_base`). Plot Data is a separate
         // window now and draws its loaded files onto its own graph.
@@ -191,7 +192,7 @@ impl XafsViewApp {
         self.stack_unit = signal_unit(extents);
     }
 
-    /// Draw the Autobk tab's own base curves for the selected graph type into the
+    /// Draw the reduction steps' own base curves for the selected graph type into the
     /// (already-cleared) shared plot. Called only by [`replot_graph`](Self::replot_graph), which then
     /// appends the Plot Data overlay.
     fn replot_graph_base(&mut self) {
@@ -354,7 +355,7 @@ impl XafsViewApp {
     /// Redraw the shared plot with the last fit's data vs model in the selected
     /// space/part.
     fn replot_feffit(&mut self) {
-        // The Feffit tab's own graph: the data-vs-model base curves of the fit on
+        // The Fit step's own graph: the data-vs-model base curves of the fit on
         // the screen, and those of the others over them. Plot Data is a separate
         // window now and draws its loaded files onto its own graph.
         self.plot.begin_declare();
@@ -395,7 +396,7 @@ impl XafsViewApp {
         }
     }
 
-    /// Draw the Feffit tab's own data-vs-model base curves into the
+    /// Draw the Fit step's own data-vs-model base curves into the
     /// shared plot. Called only by [`replot_feffit`](Self::replot_feffit), which
     /// then appends the Plot Data overlay.
     fn replot_feffit_base(&mut self) {

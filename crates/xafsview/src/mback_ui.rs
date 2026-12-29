@@ -97,7 +97,7 @@ impl Computed for MbackResult {
 pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
 
 /// Where a run's E0 and ranges are set.
-const SET: &str = "E0 and the ranges are set on the Autobk tab";
+const SET: &str = "E0 and the ranges are set on the Normalize step";
 
 /// The element and the edge, each `None` where neither given nor guessed.
 type Setting = (Option<u16>, Option<EdgeSel>);

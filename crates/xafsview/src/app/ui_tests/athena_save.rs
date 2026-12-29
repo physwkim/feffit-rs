@@ -162,7 +162,7 @@ fn cases(path: &std::path::Path) -> Vec<(&'static str, Calls, &'static str)> {
         (
             "cell",
             vec![("build_feff_inp", copper)],
-            "the cell of the Atoms tab, the feff.inp text",
+            "the cell of the Atoms step, the feff.inp text",
         ),
         (
             "curves",

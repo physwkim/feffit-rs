@@ -1,4 +1,4 @@
-//! Autobk-tab reduction controls: the edge and background-spline parameters
+//! The reduction controls of the steps: the edge and background-spline parameters
 //! over the FT and back-FT ones, plus the graph selector.
 //! [`ReductionUi`] holds the editable values and
 //! renders the parameter grid; the app turns its
@@ -167,7 +167,7 @@ pub struct ReductionUi {
     pub graph: GraphType,
     /// When set, draw a draggable FT-window band on the kʷ·χ(k) (kmin/kmax) and
     /// |χ(R)| (rmin/rmax) graphs so the range can be set on the graph. Off by
-    /// default; the Feffit tab carries the same toggle.
+    /// default; the Fit step carries the same toggle.
     pub show_range: bool,
     pre_norm: PreNorm,
     /// Pre-edge fit lower bound (eV, relative to E0) — original "Pre1".
@@ -323,6 +323,16 @@ impl ReductionUi {
                 true
             }
             None => false,
+        }
+    }
+
+    /// The bounds the band shows, where the graph has one and it is asked for.
+    pub fn range_window(&self) -> Option<(f64, f64)> {
+        match self.graph {
+            _ if !self.show_range => None,
+            GraphType::KChi => Some((self.kmin, self.kmax)),
+            GraphType::ChiR => Some((self.rmin, self.rmax)),
+            _ => None,
         }
     }
 
@@ -645,308 +655,304 @@ impl ReductionUi {
         self.nnorm = nnorm;
     }
 
-    /// Render the "Autobk parameters" grid plus the graph-type selector,
-    /// mirroring the original 3-column layout. While an "auto" is on, its
-    /// disabled fields show the values of the `current` group that unchecking
-    /// it copies into the manual fields ([`manual_of`](Self::manual_of)).
-    pub fn controls(
+    /// The edge and the normalization of the `current` group. While an "auto" is
+    /// on, its disabled fields show the values of the group that unchecking it
+    /// copies into the manual fields ([`manual_of`](Self::manual_of)). Returns
+    /// the way to set E0 that was picked.
+    pub fn normalize_form(
         &mut self,
         ui: &mut egui::Ui,
         groups: &Groups,
         current: Option<usize>,
-    ) -> ControlsChange {
+    ) -> Option<crate::e0_ui::Method> {
         let found = current.and_then(|i| groups.get(i));
-        let mut change = ControlsChange::default();
         let manual = self.manual_of(found);
-        let chi_only = found.is_some_and(|g| Stages::of(g) == Stages::Transform);
-        rsplot::widget::form::group(ui, |ui| {
-            ui.strong("Autobk parameters");
-            use feffit::xasdata::DataType;
-            let kind = found.map(|g| (g.data_type, g.normalized));
-            let skips = match kind {
-                _ if chi_only => Some("χ(k) only: FT and Back FT, no normalization or background"),
-                None | Some((DataType::Mu, false)) => None,
-                Some((DataType::Xanes, false)) => {
-                    Some("XANES: normalized only, no background (Tools ▸ Data type)")
-                }
-                Some((_, true)) => Some(
-                    "Normalized already: no pre-edge line, edge step 1 \
-                     (Tools ▸ Data type)",
-                ),
-            };
-            crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
-            self.e0_note.show(ui, groups, current, AlignWith::Mu);
-            crate::widgets::when_some(ui, found.and_then(range_note), |ui, note| {
-                ui.colored_label(ui.visuals().warn_fg_color, note)
-            });
-            ui.horizontal_top(|ui| {
-                if chi_only {
-                    ui.disable();
-                }
-                // column 1: edge energy + pre-edge / normalization ranges
-                egui::Grid::new("autobk_col1")
-                    .num_columns(2)
-                    .min_col_width(crate::widgets::NUM_FIELD_W)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        crate::widgets::uniform_num_fields(ui);
-                        let name = ui
-                            .add(egui::Label::new("Eo").sense(egui::Sense::click()))
-                            .on_hover_text("Right-click: set E0 as Athena does");
-                        let mut menus = vec![name];
-                        ui.horizontal(|ui| {
-                            let mut auto = self.e0_auto;
-                            if ui.checkbox(&mut auto, "auto").changed() {
-                                self.set_e0_auto(auto, &manual);
+        let mut set_e0 = None;
+        skipped(ui, found);
+        self.e0_note.show(ui, groups, current, AlignWith::Mu);
+        crate::widgets::when_some(ui, found.and_then(range_note), |ui, note| {
+            ui.colored_label(ui.visuals().warn_fg_color, note)
+        });
+        if chi_only(found) {
+            ui.disable();
+        }
+        egui::Grid::new("autobk_normalize")
+            .num_columns(2)
+            .min_col_width(crate::widgets::NUM_FIELD_W)
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| {
+                crate::widgets::uniform_num_fields(ui);
+                let name = ui
+                    .add(egui::Label::new("Eo").sense(egui::Sense::click()))
+                    .on_hover_text("Right-click: set E0 as Athena does");
+                let mut menus = vec![name];
+                ui.horizontal(|ui| {
+                    let mut auto = self.e0_auto;
+                    if ui.checkbox(&mut auto, "auto").changed() {
+                        self.set_e0_auto(auto, &manual);
+                    }
+                    if self.e0_auto {
+                        let mut shown = manual.pre.e0.unwrap_or(self.e0);
+                        ui.add_enabled(
+                            false,
+                            crate::widgets::number(&mut shown).speed(0.1).suffix(" eV"),
+                        );
+                    } else {
+                        menus.push(
+                            ui.add(
+                                crate::widgets::number(&mut self.e0)
+                                    .speed(0.1)
+                                    .suffix(" eV"),
+                            ),
+                        );
+                    }
+                });
+                for r in menus {
+                    r.context_menu(|ui| {
+                        for m in crate::e0_ui::Method::ALL {
+                            if ui.button(format!("Set E0 to {}", m.label())).clicked() {
+                                set_e0 = Some(m);
+                                ui.close();
                             }
-                            if self.e0_auto {
-                                let mut shown = manual.pre.e0.unwrap_or(self.e0);
-                                ui.add_enabled(
-                                    false,
-                                    crate::widgets::number(&mut shown).speed(0.1).suffix(" eV"),
-                                );
-                            } else {
-                                menus.push(
-                                    ui.add(
-                                        crate::widgets::number(&mut self.e0)
-                                            .speed(0.1)
-                                            .suffix(" eV"),
-                                    ),
-                                );
-                            }
-                        });
-                        for r in menus {
-                            r.context_menu(|ui| {
-                                for m in crate::e0_ui::Method::ALL {
-                                    if ui.button(format!("Set E0 to {}", m.label())).clicked() {
-                                        change.set_e0 = Some(m);
-                                        ui.close();
-                                    }
-                                }
-                            });
                         }
-                        ui.end_row();
+                    });
+                }
+                ui.end_row();
 
-                        let name = ui.label("step");
-                        ui.horizontal(|ui| {
-                            let mut auto = self.step_auto;
-                            if ui.checkbox(&mut auto, "auto").changed() {
-                                self.set_step_auto(auto, &manual);
-                            }
-                            if self.step_auto {
-                                let mut shown = manual.pre.step.unwrap_or(self.step);
-                                ui.add_enabled(
-                                    false,
-                                    crate::widgets::number(&mut shown)
-                                        .speed(0.001)
-                                        .custom_formatter(|v, decimals| {
-                                            let layout = format_with_decimals_in_range(v, decimals);
-                                            digits::found(v, v, layout)
-                                        }),
-                                )
-                                .labelled_by(name.id);
-                            } else {
-                                let mu = found.and_then(|g| extent(g.mu.iter().copied()));
-                                ui.add(
-                                    crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
-                                        .speed(0.001 * signal_unit(mu))
-                                        .custom_formatter(|v, decimals| {
-                                            digits::given(v, layout(v, decimals))
-                                        }),
-                                )
-                                .labelled_by(name.id);
-                            }
-                        });
-                        ui.end_row();
-
-                        let name = ui.label("Rbkg");
+                let name = ui.label("step");
+                ui.horizontal(|ui| {
+                    let mut auto = self.step_auto;
+                    if ui.checkbox(&mut auto, "auto").changed() {
+                        self.set_step_auto(auto, &manual);
+                    }
+                    if self.step_auto {
+                        let mut shown = manual.pre.step.unwrap_or(self.step);
+                        ui.add_enabled(
+                            false,
+                            crate::widgets::number(&mut shown)
+                                .speed(0.001)
+                                .custom_formatter(|v, decimals| {
+                                    let layout = format_with_decimals_in_range(v, decimals);
+                                    digits::found(v, v, layout)
+                                }),
+                        )
+                        .labelled_by(name.id);
+                    } else {
+                        let mu = found.and_then(|g| extent(g.mu.iter().copied()));
                         ui.add(
-                            crate::widgets::bounded(&mut self.rbkg, RBKG.range)
-                                .speed(0.01)
+                            crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
+                                .speed(0.001 * signal_unit(mu))
+                                .custom_formatter(|v, decimals| {
+                                    digits::given(v, layout(v, decimals))
+                                }),
+                        )
+                        .labelled_by(name.id);
+                    }
+                });
+                ui.end_row();
+
+                ui.label("ranges");
+                let mut auto = self.pre_norm == PreNorm::Auto;
+                if ui.checkbox(&mut auto, "auto pre/norm").changed() {
+                    self.set_pre_norm_auto(auto, &manual);
+                }
+                ui.end_row();
+
+                let (mut ranges, mut nnorm) = self.shown_ranges(&manual);
+                let mut changed = false;
+                for (label, value) in ["Pre1", "Pre2", "Nor1", "Nor2"]
+                    .into_iter()
+                    .zip(&mut ranges)
+                {
+                    let name = ui.label(label);
+                    let number = crate::widgets::number(value).speed(1.0).suffix(" eV");
+                    let r = ui.add_enabled(!auto, number).labelled_by(name.id);
+                    changed |= r.changed();
+                    ui.end_row();
+                }
+
+                let name = ui.label("Nnorm");
+                let number = crate::widgets::bounded(&mut nnorm, NNORM.range);
+                let r = ui
+                    .add_enabled(!auto, number)
+                    .labelled_by(name.id)
+                    .on_hover_text(
+                        "post-edge normalization order (0=const … 3=cubic); \
+                                 XAFSView uses 2",
+                    );
+                if changed || r.changed() {
+                    self.set_ranges(ranges, nnorm);
+                    self.pre_norm = PreNorm::Fields;
+                }
+                ui.end_row();
+            });
+        set_e0
+    }
+
+    /// The background spline: Rbkg, its k range, weight, window and clamps.
+    pub fn background_form(&mut self, ui: &mut egui::Ui, groups: &Groups, current: Option<usize>) {
+        let found = current.and_then(|i| groups.get(i));
+        let manual = self.manual_of(found);
+        skipped(ui, found);
+        ui.scope(|ui| {
+            if chi_only(found) {
+                ui.disable();
+            }
+            egui::Grid::new("autobk_background")
+                .num_columns(2)
+                .min_col_width(crate::widgets::NUM_FIELD_W)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    crate::widgets::uniform_num_fields(ui);
+                    let name = ui.label("Rbkg");
+                    ui.add(
+                        crate::widgets::bounded(&mut self.rbkg, RBKG.range)
+                            .speed(0.01)
+                            .suffix(" Å"),
+                    )
+                    .labelled_by(name.id);
+                    ui.end_row();
+
+                    let name = ui.label("spline kmin");
+                    ui.add(
+                        crate::widgets::bounded(&mut self.spl_kmin, SPLINE_KMIN.range).speed(0.1),
+                    )
+                    .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("spline kmax");
+                    ui.horizontal(|ui| {
+                        let mut auto = self.spl_kmax_auto;
+                        if ui.checkbox(&mut auto, "auto").changed() {
+                            self.set_spl_kmax_auto(auto, &manual);
+                        }
+                        let reach = found.and_then(XasGroup::k_reach);
+                        let mut shown = reach.unwrap_or(self.spl_kmax);
+                        let number = if self.spl_kmax_auto {
+                            crate::widgets::number(&mut shown)
+                        } else {
+                            crate::widgets::bounded(&mut self.spl_kmax, SPLINE_KMAX.range)
+                        };
+                        ui.add_enabled(!self.spl_kmax_auto, number.speed(0.1))
+                            .labelled_by(name.id);
+                    });
+                    ui.end_row();
+                    let name = ui.label("spline dk");
+                    ui.add(crate::widgets::bounded(&mut self.spl_dk, SPLINE_DK.range).speed(0.1))
+                        .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("spline kweight");
+                    ui.add(crate::widgets::bounded(
+                        &mut self.spl_kweight,
+                        SPLINE_KWEIGHT.range,
+                    ))
+                    .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("spline window");
+                    window_combo(ui, "autobk_spline_window", &mut self.spl_window, name.id);
+                    ui.end_row();
+                    for (label, value) in [
+                        ("clamp lo", &mut self.clamp_lo),
+                        ("clamp hi", &mut self.clamp_hi),
+                    ] {
+                        let name = ui.label(label);
+                        ui.add(crate::widgets::bounded(value, 0.0..=50.0).speed(0.5))
+                            .labelled_by(name.id);
+                        ui.end_row();
+                    }
+                    let name = ui.label("nclamp");
+                    ui.add(crate::widgets::bounded(&mut self.nclamp, NCLAMP.range))
+                        .labelled_by(name.id)
+                        .on_hover_text("data points each clamp holds; Athena uses 5");
+                    ui.end_row();
+                });
+        });
+    }
+
+    /// The k window of the transform, and the R window of the one back, which is
+    /// also the band on *R.CHI.
+    pub fn transform_form(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_top(|ui| {
+            egui::Grid::new("autobk_col3")
+                .num_columns(2)
+                .min_col_width(crate::widgets::NUM_FIELD_W)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    crate::widgets::uniform_num_fields(ui);
+                    ui.label("");
+                    ui.strong("FT");
+                    ui.end_row();
+                    for (label, value, speed, range) in [
+                        ("kmin", &mut self.kmin, 0.1, KMIN.range),
+                        ("kmax", &mut self.kmax, 0.1, KMAX.range),
+                        ("dk", &mut self.dk, 0.1, DK.range),
+                    ] {
+                        let name = ui.label(label);
+                        ui.add(crate::widgets::bounded(value, range).speed(speed))
+                            .labelled_by(name.id);
+                        ui.end_row();
+                    }
+                    let name = ui.label("kweight");
+                    ui.add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
+                        .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("Window");
+                    window_combo(ui, "autobk_window", &mut self.window, name.id);
+                    ui.end_row();
+                });
+
+            ui.add_space(16.0);
+            egui::Grid::new("autobk_col4")
+                .num_columns(2)
+                .min_col_width(crate::widgets::NUM_FIELD_W)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    crate::widgets::uniform_num_fields(ui);
+                    ui.label("");
+                    ui.strong("Back FT");
+                    ui.end_row();
+                    for (label, value, speed, range) in [
+                        ("rmin", &mut self.rmin, 0.05, RMIN.range),
+                        ("rmax", &mut self.rmax, 0.05, RMAX.range),
+                        ("dr", &mut self.dr, 0.05, DR.range),
+                    ] {
+                        let name = ui.label(label);
+                        ui.add(
+                            crate::widgets::bounded(value, range)
+                                .speed(speed)
                                 .suffix(" Å"),
                         )
                         .labelled_by(name.id);
                         ui.end_row();
-
-                        ui.label("ranges");
-                        let mut auto = self.pre_norm == PreNorm::Auto;
-                        if ui.checkbox(&mut auto, "auto pre/norm").changed() {
-                            self.set_pre_norm_auto(auto, &manual);
-                        }
-                        ui.end_row();
-
-                        let (mut ranges, mut nnorm) = self.shown_ranges(&manual);
-                        let mut changed = false;
-                        for (label, value) in ["Pre1", "Pre2", "Nor1", "Nor2"]
-                            .into_iter()
-                            .zip(&mut ranges)
-                        {
-                            let name = ui.label(label);
-                            let number = crate::widgets::number(value).speed(1.0).suffix(" eV");
-                            let r = ui.add_enabled(!auto, number).labelled_by(name.id);
-                            changed |= r.changed();
-                            ui.end_row();
-                        }
-
-                        let name = ui.label("Nnorm");
-                        let number = crate::widgets::bounded(&mut nnorm, NNORM.range);
-                        let r = ui
-                            .add_enabled(!auto, number)
-                            .labelled_by(name.id)
-                            .on_hover_text(
-                                "post-edge normalization order (0=const … 3=cubic); \
-                                 XAFSView uses 2",
-                            );
-                        if changed || r.changed() {
-                            self.set_ranges(ranges, nnorm);
-                            self.pre_norm = PreNorm::Fields;
-                        }
-                        ui.end_row();
-                    });
-
-                // A `ui.separator()` here is a vertical divider, and inside
-                // `horizontal_top` (whose initial height is the full available
-                // height, unlike `ui.horizontal`'s one-row height) it grabs the
-                // whole panel height — inflating this group so the Autobk action
-                // buttons below it are pushed past the scroll fold. Plain spacing
-                // keeps the columns at their natural (content) height.
-                ui.add_space(16.0);
-                // column 2: the background spline's k range, weight, window
-                // and clamps
-                egui::Grid::new("autobk_col2")
-                    .num_columns(2)
-                    .min_col_width(crate::widgets::NUM_FIELD_W)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        crate::widgets::uniform_num_fields(ui);
-                        ui.label("");
-                        ui.strong("Spline");
-                        ui.end_row();
-                        let name = ui.label("spline kmin");
-                        ui.add(
-                            crate::widgets::bounded(&mut self.spl_kmin, SPLINE_KMIN.range)
-                                .speed(0.1),
-                        )
-                        .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("spline kmax");
-                        ui.horizontal(|ui| {
-                            let mut auto = self.spl_kmax_auto;
-                            if ui.checkbox(&mut auto, "auto").changed() {
-                                self.set_spl_kmax_auto(auto, &manual);
-                            }
-                            let reach = found.and_then(XasGroup::k_reach);
-                            let mut shown = reach.unwrap_or(self.spl_kmax);
-                            let number = if self.spl_kmax_auto {
-                                crate::widgets::number(&mut shown)
-                            } else {
-                                crate::widgets::bounded(&mut self.spl_kmax, SPLINE_KMAX.range)
-                            };
-                            ui.add_enabled(!self.spl_kmax_auto, number.speed(0.1))
-                                .labelled_by(name.id);
-                        });
-                        ui.end_row();
-                        let name = ui.label("spline dk");
-                        ui.add(
-                            crate::widgets::bounded(&mut self.spl_dk, SPLINE_DK.range).speed(0.1),
-                        )
-                        .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("spline kweight");
-                        ui.add(crate::widgets::bounded(
-                            &mut self.spl_kweight,
-                            SPLINE_KWEIGHT.range,
-                        ))
-                        .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("spline window");
-                        window_combo(ui, "autobk_spline_window", &mut self.spl_window, name.id);
-                        ui.end_row();
-                        for (label, value) in [
-                            ("clamp lo", &mut self.clamp_lo),
-                            ("clamp hi", &mut self.clamp_hi),
-                        ] {
-                            let name = ui.label(label);
-                            ui.add(crate::widgets::bounded(value, 0.0..=50.0).speed(0.5))
-                                .labelled_by(name.id);
-                            ui.end_row();
-                        }
-                        let name = ui.label("nclamp");
-                        ui.add(crate::widgets::bounded(&mut self.nclamp, NCLAMP.range))
-                            .labelled_by(name.id)
-                            .on_hover_text("data points each clamp holds; Athena uses 5");
-                        ui.end_row();
-                    });
-            });
-            // The FT columns go on a second row: four side by side are wider
-            // than the panel.
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                // column 3: the forward FT's k-window
-                egui::Grid::new("autobk_col3")
-                    .num_columns(2)
-                    .min_col_width(crate::widgets::NUM_FIELD_W)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        crate::widgets::uniform_num_fields(ui);
-                        ui.label("");
-                        ui.strong("FT");
-                        ui.end_row();
-                        for (label, value, speed, range) in [
-                            ("kmin", &mut self.kmin, 0.1, KMIN.range),
-                            ("kmax", &mut self.kmax, 0.1, KMAX.range),
-                            ("dk", &mut self.dk, 0.1, DK.range),
-                        ] {
-                            let name = ui.label(label);
-                            ui.add(crate::widgets::bounded(value, range).speed(speed))
-                                .labelled_by(name.id);
-                            ui.end_row();
-                        }
-                        let name = ui.label("kweight");
-                        ui.add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
-                            .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("Window");
-                        window_combo(ui, "autobk_window", &mut self.window, name.id);
-                        ui.end_row();
-                    });
-
-                ui.add_space(16.0);
-                // column 4: the reverse-FT R-window (the back-transform peak
-                // selection for the *Q.CHI graph; also the band draggable on
-                // *R.CHI). The graph-type / k-R-range display controls are in
-                // the Autobk tab's "Graph" box.
-                egui::Grid::new("autobk_col4")
-                    .num_columns(2)
-                    .min_col_width(crate::widgets::NUM_FIELD_W)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        crate::widgets::uniform_num_fields(ui);
-                        ui.label("");
-                        ui.strong("Back FT");
-                        ui.end_row();
-                        for (label, value, speed, range) in [
-                            ("rmin", &mut self.rmin, 0.05, RMIN.range),
-                            ("rmax", &mut self.rmax, 0.05, RMAX.range),
-                            ("dr", &mut self.dr, 0.05, DR.range),
-                        ] {
-                            let name = ui.label(label);
-                            ui.add(
-                                crate::widgets::bounded(value, range)
-                                    .speed(speed)
-                                    .suffix(" Å"),
-                            )
-                            .labelled_by(name.id);
-                            ui.end_row();
-                        }
-                        let name = ui.label("R window");
-                        window_combo(ui, "autobk_rwindow", &mut self.rwindow, name.id);
-                        ui.end_row();
-                    });
-            });
+                    }
+                    let name = ui.label("R window");
+                    window_combo(ui, "autobk_rwindow", &mut self.rwindow, name.id);
+                    ui.end_row();
+                });
         });
-        change
     }
+}
+
+/// Whether a group is of χ(k) only, with nothing to normalize.
+fn chi_only(g: Option<&XasGroup>) -> bool {
+    g.is_some_and(|g| Stages::of(g) == Stages::Transform)
+}
+
+/// Says which steps the kind of the group leaves out.
+fn skipped(ui: &mut egui::Ui, found: Option<&XasGroup>) {
+    use feffit::xasdata::DataType;
+    let kind = found.map(|g| (g.data_type, g.normalized));
+    let skips = match kind {
+        _ if chi_only(found) => Some("χ(k) only: FT and Back FT, no normalization or background"),
+        None | Some((DataType::Mu, false)) => None,
+        Some((DataType::Xanes, false)) => {
+            Some("XANES: normalized only, no background (Tools ▸ Data type)")
+        }
+        Some((_, true)) => Some(
+            "Normalized already: no pre-edge line, edge step 1 \
+                     (Tools ▸ Data type)",
+        ),
+    };
+    crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
 }
 
 fn ranges(p: &PreEdgeParams) -> [Option<f64>; 4] {
@@ -954,7 +960,7 @@ fn ranges(p: &PreEdgeParams) -> [Option<f64>; 4] {
 }
 
 /// What the reduction of `g` made of a range set wholly outside its data.
-fn range_note(g: &XasGroup) -> Option<String> {
+pub fn range_note(g: &XasGroup) -> Option<String> {
     let set = &g.reduced_with.as_ref()?.pre;
     // A group normalized already has no ranges.
     let e0 = g.norm1.and(g.e0)?;
@@ -984,16 +990,6 @@ fn typed_in(ctx: &egui::Context) -> Option<egui::Id> {
     (ctx.input(|i| i.focused) && ctx.text_edit_focused())
         .then(|| ctx.memory(|m| m.focused()))
         .flatten()
-}
-
-/// What [`ReductionUi::controls`] detected on a frame, apart from a change of
-/// the parameters ([`ReductionUi::edited`]).
-#[derive(Default, Clone, Copy)]
-pub struct ControlsChange {
-    /// Only the graph type changed → re-render the current data, no refit.
-    pub replot: bool,
-    /// The E0 menu asked for the current group's E0 to be set this way.
-    pub set_e0: Option<crate::e0_ui::Method>,
 }
 
 /// Display name for a window type.
@@ -1141,7 +1137,9 @@ mod tests {
         fields.load(&p);
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, r: &mut ReductionUi| {
-                r.controls(ui, &Groups::default(), None);
+                r.normalize_form(ui, &Groups::default(), None);
+                r.background_form(ui, &Groups::default(), None);
+                r.transform_form(ui);
             },
             fields,
         );

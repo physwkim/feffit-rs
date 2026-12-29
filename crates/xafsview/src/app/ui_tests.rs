@@ -6,6 +6,28 @@ use rsplot::YAxis;
 const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
 const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
 
+/// What the main window shows: a step, and what of the drawer under it.
+type View = (Step, Option<Drawer>);
+
+/// Every step, and the drawer's two over the one they belong to.
+fn views() -> impl Iterator<Item = View> {
+    let steps = Step::ALL.into_iter().map(|step| (step, None));
+    steps.chain(Drawer::ALL.map(|drawer| (Step::Fit, Some(drawer))))
+}
+
+fn view_label((step, drawer): View) -> &'static str {
+    drawer.map_or(step.label(), Drawer::label)
+}
+
+fn show_view(app: &mut XafsViewApp, view: View) {
+    (app.step, app.drawer) = view;
+}
+
+fn turn_to(h: &mut Harness<'static, XafsViewApp>, step: Step) {
+    h.state_mut().step = step;
+    h.run();
+}
+
 fn harness() -> Harness<'static, XafsViewApp> {
     harness_with(|_| ())
 }
@@ -139,9 +161,9 @@ fn load(h: &mut Harness<'static, XafsViewApp>, files: &[std::path::PathBuf]) {
 fn the_app_opens_on_folders() {
     let mut h = harness();
     h.run();
-    assert!(h.state().tab == Tab::Folders);
-    click(&mut h, "Autobk");
-    assert!(h.state().tab == Tab::Autobk);
+    assert!(h.state().step == Step::Folders);
+    click(&mut h, "4 Background");
+    assert!(h.state().step == Step::Background);
 }
 
 #[test]
@@ -178,7 +200,7 @@ fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     h.get_by_label_contains(&format!(
         "AUTOBK reduced 1, saved 4 χ file(s) of 1 group(s) to {to} (0 group(s) not written); 1 failed (first: short5:"
     ));
-    click(&mut h, "Autobk");
+    click(&mut h, "4 Background");
     h.get_by_label("Multiple AUTOBK").click();
     settle(&mut h);
     h.get_by_label_contains(&format!(
@@ -380,7 +402,7 @@ fn write_kinds_project(path: &std::path::Path) {
     std::fs::write(path, project.to_bytes()).unwrap();
 }
 
-/// The number shown in the Autobk tab's field called `name`.
+/// The number shown in the reduction steps' field called `name`.
 fn field(h: &Harness<'static, XafsViewApp>, name: &str) -> f64 {
     let shown = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name);
     let shown = shown.value().unwrap();
@@ -407,7 +429,7 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
     let dir = folder("ownranges", &[("a.dat", &scan), ("b.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Normalize;
     h.state_mut().session.selected.clear();
     settle(&mut h);
     let g = &h.state().session.groups[0];
@@ -559,8 +581,9 @@ mod kept_project;
 mod nxxas;
 mod project_file;
 mod project_menu;
+mod steps;
 
-/// The Autobk tab with "auto" taken off holds the values a saved project does,
+/// The reduction steps with "auto" taken off holds the values a saved project does,
 /// and they give the group again.
 #[test]
 fn the_manual_values_are_those_a_project_saves() {
@@ -606,7 +629,7 @@ fn the_manual_values_are_those_a_project_saves() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The Autobk tab gives a group's settings back as they are, each one set or
+/// The reduction steps gives a group's settings back as they are, each one set or
 /// left out, whichever group's it showed before.
 #[test]
 fn the_autobk_tab_gives_back_the_settings_of_every_group() {
@@ -768,7 +791,7 @@ fn a_spline_kmax_on_auto_ends_at_the_end_of_each_groups_data() {
     let dir = folder("splineend", &[("a.dat", CU_XMU), ("b.dat", &short)]);
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     let pick = |h: &mut Ui, checked: &[usize], current: usize| {
         let session = &mut h.state_mut().session;
         session.selected = checked.iter().copied().collect();
@@ -794,11 +817,11 @@ fn a_spline_kmax_on_auto_ends_at_the_end_of_each_groups_data() {
             .unwrap()
     };
     let tick = |h: &mut Ui| {
-        h.get_all_by_label("auto").nth(2).unwrap().click();
+        h.get_by_label("auto").click();
         settle(h);
     };
     let assert_shows = |h: &Ui, auto: bool, kmax: f64, when: &str| {
-        let toggled = h.get_all_by_label("auto").nth(2).unwrap();
+        let toggled = h.get_by_label("auto");
         let toggled = toggled.accesskit_node().toggled();
         assert_eq!(toggled, Some(auto.into()), "{when}");
         let shown = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "spline kmax");
@@ -879,7 +902,7 @@ fn a_range_typed_sets_the_others_as_the_fields_show_them() {
     let dir = folder("somesets", &[("a.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     settle(&mut h);
     let mut p = h.state().session.groups[0].reduced_with.clone().unwrap();
     p.pre.norm1 = Some(120.0);
@@ -896,6 +919,7 @@ fn a_range_typed_sets_the_others_as_the_fields_show_them() {
     h.key_press(egui::Key::Enter);
     settle(&mut h);
     assert_eq!(made(&h), (found, order, p.pre), "another field");
+    turn_to(&mut h, Step::Normalize);
     type_in(&mut h, "Pre2", "-45");
     h.key_press(egui::Key::Enter);
     settle(&mut h);
@@ -917,7 +941,7 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
     write_kinds_project(&path);
     let mut h = harness();
     assert!(h.state_mut().load_athena(path));
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     settle(&mut h);
     assert_eq!(labels(&h), ["xmu", "chi", "xanes", "plain"]);
     let own = [
@@ -929,11 +953,21 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
     for i in [3, 1, 0, 2, 1, 3, 0, 1] {
         h.state_mut().session.current = Some(i);
         h.run();
-        let shown = ["kmax", "rmax", "Rbkg"].map(|name| field(&h, name));
+        let [transform, background] = [Step::Transform, Step::Background];
+        let shown = [
+            ("kmax", transform),
+            ("rmax", transform),
+            ("Rbkg", background),
+        ]
+        .map(|(name, step)| {
+            turn_to(&mut h, step);
+            field(&h, name)
+        });
         assert_eq!(shown, own[i], "{}", labels(&h)[i]);
     }
 
     // The k-weight is the one it was computed with, which no record tells.
+    turn_to(&mut h, Step::Transform);
     h.state_mut().session.current = Some(0);
     h.run();
     type_in(&mut h, "kweight", "3");
@@ -956,7 +990,7 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// What the Autobk tab holds for a group, a name typed into Output file and a
+/// What the reduction steps holds for a group, a name typed into Output file and a
 /// setting it could not be reduced with, stays through a change of the list
 /// that leaves the group on screen, and is not there for the group that takes
 /// its place.
@@ -970,11 +1004,13 @@ fn the_autobk_fields_are_of_the_group_and_not_of_its_place() {
     h.state_mut().session.folders.autobk_dir = Some(dir.join("out"));
     h.state_mut().reduction.spl_kmin = 6.0;
     load(&mut h, &names.map(|name| dir.join(name)));
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().session.current = Some(1);
     h.run();
-    let shown = |h: &Harness<'static, XafsViewApp>| {
+    let shown = |h: &mut Harness<'static, XafsViewApp>| {
+        turn_to(h, Step::Data);
         let name = h.get_by_label("Output file").accesskit_node().value();
+        turn_to(h, Step::Background);
         let current = h.state().session.current.unwrap();
         (
             labels(h)[current].clone(),
@@ -983,30 +1019,31 @@ fn the_autobk_fields_are_of_the_group_and_not_of_its_place() {
         )
     };
     let of = |group: &str, name: &str, kmax: f64| (group.to_owned(), name.to_owned(), kmax);
-    assert_eq!(shown(&h), of("b", "b.chi", 14.0));
+    assert_eq!(shown(&mut h), of("b", "b.chi", 14.0));
     type_in(&mut h, "spline kmax", "5");
     h.key_press(egui::Key::Enter);
     h.run();
     let line = h.state().status.line().to_owned();
     assert!(line.starts_with("AUTOBK failed for b: "), "{line}");
+    turn_to(&mut h, Step::Data);
     h.get_by_label("Output file").click();
     h.run();
     h.get_by_label("Output file").type_text("-mine");
     h.run();
     let typed = of("b", "b.chi-mine", 5.0);
-    assert_eq!(shown(&h), typed);
+    assert_eq!(shown(&mut h), typed);
 
     for (at, up) in [(1, true), (0, false), (1, false), (2, true)] {
         assert!(h.state_mut().move_group(at, up));
         h.run();
-        assert_eq!(shown(&h), typed, "moved from {at}");
+        assert_eq!(shown(&mut h), typed, "moved from {at}");
     }
     h.state_mut().remove_group(0);
     h.run();
-    assert_eq!(shown(&h), typed, "the group above removed");
+    assert_eq!(shown(&mut h), typed, "the group above removed");
     h.state_mut().remove_group(0);
     h.run();
-    assert_eq!(shown(&h), of("c", "c.chi", 14.0), "itself removed");
+    assert_eq!(shown(&mut h), of("c", "c.chi", 14.0), "itself removed");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1022,7 +1059,7 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     assert!(h.state_mut().load_athena(path));
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
     settle(&mut h);
     let enabled = |h: &Harness<'static, XafsViewApp>, name: &str| {
@@ -1032,9 +1069,14 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     const NOTE: &str = "χ(k) only: FT and Back FT, no normalization or background";
     for (i, is_chi) in [(0, false), (1, true)] {
         h.state_mut().session.current = Some(i);
-        h.run();
-        let shown = ["Rbkg", "spline kmax", "kmax", "rmax"].map(|name| enabled(&h, name));
-        assert_eq!(shown, [!is_chi, !is_chi, true, true], "{}", labels(&h)[i]);
+        turn_to(&mut h, Step::Transform);
+        assert!(["kmax", "rmax"].iter().all(|name| enabled(&h, name)));
+        turn_to(&mut h, Step::Normalize);
+        assert_eq!(enabled(&h, "Nor1"), !is_chi, "{}", labels(&h)[i]);
+        assert_eq!(h.query_by_label(NOTE).is_some(), is_chi);
+        turn_to(&mut h, Step::Background);
+        let shown = ["Rbkg", "spline kmax"].map(|name| enabled(&h, name));
+        assert_eq!(shown, [!is_chi; 2], "{}", labels(&h)[i]);
         assert_eq!(h.query_by_label(NOTE).is_some(), is_chi);
         let theory = h.get_by_label("Load…").accesskit_node().is_disabled();
         assert_eq!(theory, is_chi);
@@ -1055,6 +1097,7 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
         assert_eq!(now.chiq_re, g.chiq_re);
         assert_eq!((now.e0, now.norm.is_some()), (g.e0, false));
     };
+    turn_to(&mut h, Step::Transform);
     type_in(&mut h, "kmax", "8");
     h.key_press(egui::Key::Enter);
     h.run();
@@ -1135,7 +1178,7 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
     h.state_mut().session.current = Some(0);
     h.state_mut().session.selected.clear();
@@ -1226,7 +1269,7 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
 }
 
 /// A background whose search gave up is told with the group that has it, on the
-/// Autobk tab as well, and of no other group.
+/// reduction steps as well, and of no other group.
 #[test]
 fn a_background_whose_search_gave_up_is_told_by_group() {
     use crate::mcp::McpRequest;
@@ -1240,7 +1283,7 @@ fn a_background_whose_search_gave_up_is_told_by_group() {
         0.2 + 1.0 / (1.0 + (-e / 1.5).exp()) + wave - 0.0005 * e.max(0.0)
     };
     let mut h = harness();
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     for label in ["a", "b"] {
         let energy = (0..27).map(|i| 8979.0 + above(i)).collect();
         let mut g = XasGroup::from_mu(label, energy, (0..27).map(|i| mu(above(i))).collect());
@@ -1309,7 +1352,7 @@ fn a_window_that_lets_nothing_through_is_told_by_group() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().session.folders.autobk_dir = Some(dir.clone());
     h.state_mut().session.current = Some(0);
     h.state_mut().session.selected.clear();
@@ -1325,13 +1368,17 @@ fn a_window_that_lets_nothing_through_is_told_by_group() {
         h.run();
         let line = h.state().status.line().to_owned();
         assert!(line.starts_with("AUTOBK preview: "), "{line}");
-        let beside = |note| {
-            h.query_all_by_label_contains(note).any(|n| {
+        let steps = [Step::Background, Step::Transform, Step::Transform];
+        let mut beside = [false; 3];
+        for ((note, step), beside) in NOTES.iter().zip(steps).zip(&mut beside) {
+            turn_to(h, step);
+            *beside = h.query_all_by_label_contains(note).any(|n| {
                 let n = n.accesskit_node();
                 n.label().or_else(|| n.value()).unwrap().starts_with(note)
-            })
-        };
-        (line, NOTES.map(beside))
+            });
+        }
+        turn_to(h, Step::Background);
+        (line, beside)
     };
     taper(&mut h, 0.1);
     let (line, beside) = by_hand(&mut h, "1.1");
@@ -1419,6 +1466,7 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
         assert!(first.contains(&want), "{reply}");
     };
     bench.set_windows(false);
+    bench.h.state_mut().step = Step::Normalize;
     let on_panel = |bench: &ToolBench| {
         let note = OUTSIDE.trim_start_matches(": ");
         bench.h.query_all_by_label_contains(note).count()
@@ -1446,16 +1494,17 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
     assert_eq!(
         on_panel(&bench),
         1,
-        "the current group's, on the Autobk tab"
+        "the current group's, beside its fields"
     );
 
-    bench.h.state_mut().tab = Tab::Autobk;
+    turn_to(&mut bench.h, Step::Background);
     type_in(&mut bench.h, "Rbkg", "1.2");
     bench.h.key_press(egui::Key::Enter);
     bench.h.run();
     let line = bench.h.state().status.line().to_owned();
     assert!(line.starts_with("AUTOBK preview: "), "{line}");
     assert_eq!(told(&line), ["cu_000"], "a field changed by hand");
+    turn_to(&mut bench.h, Step::Normalize);
 
     let cut = json!({"action": "remove_range", "side": "between", "e1": 9100, "e2": 9105});
     let reply = bench.call("edit_mu", &cut).unwrap();
@@ -1613,7 +1662,7 @@ fn settings_that_gave_no_background_are_there_again_with_the_group() {
     let typed = [("spline kmin", 6.0), ("spline kmax", 5.0), ("Rbkg", 1.4)];
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     let pick = |h: &mut Harness<'static, XafsViewApp>, i| {
         h.state_mut().session.current = Some(i);
         settle(h);
@@ -1643,7 +1692,7 @@ fn a_refit_after_a_tool_changed_the_group_is_not_skipped() {
     let dir = folder("refit", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Transform;
     h.run();
     let spin = egui::accesskit::Role::SpinButton;
     let set_kmax = |h: &mut Harness<'static, XafsViewApp>, v: &str| {
@@ -1675,7 +1724,7 @@ fn a_refit_after_a_tool_changed_the_group_is_not_skipped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A number typed in the Autobk tab is of the group it was typed for, however
+/// A number typed in the reduction steps is of the group it was typed for, however
 /// its field is left, and the fields show what the current group was made with.
 #[test]
 fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
@@ -1695,8 +1744,8 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
             &[("a", 1.7), ("b", 1.0)],
         ),
         (
-            "another tab",
-            |h| h.get_by_label("Feff").click(),
+            "another step",
+            |h| click(h, "7 Feff"),
             &[("a", 1.7), ("b", 1.0)],
         ),
         (
@@ -1760,7 +1809,7 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
         let mut h = harness();
         load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
         h.state_mut().session.current = Some(0);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         h.run();
         let spin = egui::accesskit::Role::SpinButton;
         h.get_by_role_and_label(spin, "Rbkg").click();
@@ -1773,7 +1822,7 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
         leave(&mut h);
         settle(&mut h);
         h.input_mut().focused = true;
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         settle(&mut h);
         let now = made(&h);
         let shown = h.get_by_role_and_label(spin, "Rbkg").value().unwrap();
@@ -1810,7 +1859,7 @@ fn requests_in_one_frame_leave_what_they_leave_apart() {
         app.reduction.rbkg = 1.4;
         assert!(app.recompute_reduction(1));
         h.state_mut().session.current = Some(0);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         h.run();
         if typed {
             type_in(&mut h, "Rbkg", "1.7");
@@ -1979,7 +2028,7 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
     h.get_by_label_contains("remove the point, or clamp the counts when the file is read");
     alone(&h, 1);
 
-    click(&mut h, "Autobk");
+    click(&mut h, "2 Data");
     h.get_by_label("Multiple AUTOBK").click();
     settle(&mut h);
     h.get_by_label_contains(&format!("Multiple AUTOBK: reduced 1 group(s); {saved};"));
@@ -3819,7 +3868,7 @@ fn mback_refuses_an_e0_set_outside_the_energies() {
         let why = run(&mut h, set, false).unwrap_err();
         let outside = format!("MBACK: E0 {set:.2} eV is outside its energies, ");
         assert!(why.contains(&outside), "{why}");
-        assert!(why.contains("set on the Autobk tab"), "{why}");
+        assert!(why.contains("set on the Normalize step"), "{why}");
         h.get_by_label_contains(&outside);
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -3874,7 +3923,7 @@ fn mback_fits_over_its_groups_own_ranges() {
     reduce(&mut h, 1, json!({"norm1": 450, "norm2": 550}));
     let why = mback(&mut h, json!({"z": 58, "edge": "L3"})).unwrap_err();
     let above = "the normalization range (norm1 to norm2) starts above the L2 edge";
-    let tab = "E0 and the ranges are set on the Autobk tab";
+    let tab = "E0 and the ranges are set on the Normalize step";
     assert!(why.contains(above) && why.ends_with(tab), "{why}");
     let why = mback(&mut h, json!({"spectrum": "cu", "z": 26, "edge": "K"})).unwrap_err();
     assert!(
@@ -3986,7 +4035,7 @@ fn a_calculators_answer_goes_with_its_inputs() {
 #[test]
 fn a_feff_inp_builds_outcome_goes_with_its_cell() {
     let mut h = harness();
-    h.state_mut().tab = Tab::Atoms;
+    h.state_mut().step = Step::Atoms;
     let app = h.state_mut();
     let args = serde_json::from_value(serde_json::json!({"alpha": 10.0, "beta": 10.0})).unwrap();
     let e = app
@@ -3999,7 +4048,7 @@ fn a_feff_inp_builds_outcome_goes_with_its_cell() {
     assert!(h.query_all_by_label(&e).next().is_none(), "{e}");
     type_in(&mut h, "β", "90");
     click(&mut h, "Build feff.inp");
-    h.state_mut().tab = Tab::Atoms;
+    h.state_mut().step = Step::Atoms;
     h.run();
     h.get_by_label_contains("built feff.inp: ");
     type_in(&mut h, "a", "4");
@@ -4598,8 +4647,9 @@ fn calibrate_seeds_a_group_from_the_edge_it_gets() {
     };
     calibrate(app, Some("cu"), Some(9000.0)).unwrap();
     h.run();
-    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Group")
-        .click();
+    // The tool's, under the one of the main window.
+    let groups = h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Group");
+    groups.last().unwrap().click();
     h.run();
     h.get_all_by_label("short5").last().unwrap().click();
     h.run();
@@ -4921,10 +4971,13 @@ fn a_refused_call_leaves_every_window_as_it_was() {
         &ctx,
     );
     assert!(rx.try_recv().unwrap().is_err());
-    app.tab = Tab::Feffit;
+    app.step = Step::Fit;
     h.run();
     assert_eq!(
-        h.get_by_label("Fit").accesskit_node().value().as_deref(),
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Fit")
+            .accesskit_node()
+            .value()
+            .as_deref(),
         Some("Only FT")
     );
 
@@ -5081,10 +5134,13 @@ fn a_setting_left_out_of_a_call_is_the_windows() {
         rx.try_recv().unwrap().is_ok(),
         "the tab's Only FT runs with no path"
     );
-    h.state_mut().tab = Tab::Feffit;
+    h.state_mut().step = Step::Fit;
     h.run();
     assert_eq!(
-        h.get_by_label("Fit").accesskit_node().value().as_deref(),
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Fit")
+            .accesskit_node()
+            .value()
+            .as_deref(),
         Some("Only FT")
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -5211,6 +5267,8 @@ fn a_difference_of_derivatives_names_the_repeated_energies_of_its_curves() {
     let dir = folder("diffgaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
+    // No graph of the reduction, which draws a group's curves of one length.
+    h.state_mut().step = Step::Atoms;
     let measure = |h: &mut Harness<'static, XafsViewApp>, i: usize, row: usize, times: usize| {
         h.state_mut().session.change(i, |g| {
             let (e, mu) = (g.energy[row], g.mu[row]);
@@ -5309,7 +5367,7 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
     h.state_mut().session.current = Some(1);
     assert!(h.state_mut().run_reduction());
     settle(&mut h);
-    show_tab(&mut h, Tab::Autobk);
+    show_tab(&mut h, Step::Background);
     let draw = |h: &mut Harness<'static, XafsViewApp>, graph: &str, all: bool| {
         let args = serde_json::json!({"graph": graph, "show_all_groups": all});
         let args = serde_json::from_value(args).unwrap();
@@ -5360,7 +5418,7 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
         let tab = tab.to_owned();
         output_files::ask(h, |reply| crate::mcp::McpRequest::SetTab { tab, reply }).unwrap()
     };
-    assert_eq!(turn(&mut h, "Feffit"), "tab = \"Feffit\"");
+    assert_eq!(turn(&mut h, "Feffit"), "step = \"Fit\"");
     let args = serde_json::from_value(json!({"graph": graph})).unwrap();
     let behind = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::SetGraph {
         args,
@@ -5372,7 +5430,7 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
     let front = turn(&mut h, "Autobk");
     assert_eq!(
         front,
-        format!("tab = \"Autobk\"\nin the Autobk graph: {third}")
+        format!("step = \"Background\"\nin the Autobk graph: {third}")
     );
     h.run();
     h.get_by_label(&third);
@@ -5894,7 +5952,7 @@ fn a_xanes_cursor_not_found_says_where_it_looked() {
 #[test]
 fn the_absorber_stays_on_its_atom_when_a_site_above_goes() {
     let mut h = harness();
-    h.state_mut().tab = Tab::Atoms;
+    h.state_mut().step = Step::Atoms;
     let site = |e: &str, x: f64| serde_json::json!({"element": e, "x": x, "y": 0.0, "z": 0.0});
     let sites = [site("Cu", 0.0), site("O", 0.5), site("Fe", 0.25)];
     let absorber = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
@@ -6292,7 +6350,7 @@ fn a_chi_files_header_names_its_groups_settings() {
     let mut h = harness();
     h.state_mut().saving = Saving::Text;
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
-    click(&mut h, "Autobk");
+    turn_to(&mut h, Step::Transform);
     for (i, kmax) in [(0, 12.0), (1, 9.0)] {
         h.state_mut().session.current = Some(i);
         h.run();
@@ -6413,7 +6471,7 @@ fn a_number_typed_counts_for_what_starts_before_its_field_is_left() {
         h.state_mut().saving = Saving::Text;
         load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
         h.state_mut().session.current = Some(0);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         h.run();
         let before = std::fs::read_to_string(dir.join("ak.chi")).unwrap();
         type_in(&mut h, "Rbkg", "1.7");
@@ -6768,8 +6826,8 @@ fn glitch_marks_stay_with_their_spectrum() {
     assert_eq!(marks(&show(0)), found, "its own again");
     assert_eq!(marks(&graph("*K.CHI")), 0, "a k axis");
     assert_eq!(marks(&graph("XMU + BKG")), found);
-    assert_eq!(marks(&|app| app.tab = Tab::Feffit), 0, "the fit's graph");
-    assert_eq!(marks(&|app| app.tab = Tab::Autobk), found);
+    assert_eq!(marks(&|app| app.step = Step::Fit), 0, "the fit's graph");
+    assert_eq!(marks(&|app| app.step = Step::Background), found);
     let edit = |app: &mut XafsViewApp| {
         app.session.change(0, |g| g.mu[5] -= 5.0);
     };
@@ -6855,7 +6913,7 @@ fn the_model_is_evaluated_at_the_groups_own_k() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The Autobk tab's Autobk Start reduces the current group only: on one that
+/// The reduction steps' Autobk Start reduces the current group only: on one that
 /// holds only χ(k) it does not build the scan last opened in Open data again.
 #[test]
 fn autobk_start_on_a_group_without_mu_adds_no_group() {
@@ -6867,7 +6925,7 @@ fn autobk_start_on_a_group_without_mu_adds_no_group() {
     let (k, chi) = (g.k.clone().unwrap(), g.chi.clone().unwrap());
     app.session.add_group(XasGroup::from_chi("model", k, chi));
     app.session.folders.autobk_dir = Some(dir.clone());
-    click(&mut h, "Autobk");
+    click(&mut h, "2 Data");
     h.get_by_label("Autobk Start").click();
     settle(&mut h);
     assert_eq!(labels(&h), ["cu", "model"]);
@@ -6973,7 +7031,7 @@ fn a_project_has_no_fit_of_a_removed_group() {
     use feffit::project::{Data, Member, Value};
     use serde_json::json;
     /// How many fits a project would have, how many groups the last run of the
-    /// Feffit tab and that of the batch, and whether it has a text `group`.
+    /// Fit step and that of the batch, and whether it has a text `group`.
     fn kept(app: &XafsViewApp, group: &str) -> ([usize; 3], bool) {
         let root = app.put_project().unwrap().root;
         let fits = match root.member("project/feffit_fits/groups") {
@@ -7153,7 +7211,7 @@ fn groups_of_the_same_name_keep_files_of_their_own() {
     load(&mut h, &[source("b")]);
     assert_eq!(written(), both, "two loads");
 
-    click(&mut h, "Autobk");
+    click(&mut h, "2 Data");
     let field = |h: &Harness<'static, XafsViewApp>| {
         let node = h.get_by_label("Output file");
         node.accesskit_node().value().unwrap()
@@ -7420,7 +7478,7 @@ fn a_reduced_group_spares_a_loaded_chi_file() {
     let (mut h, dir) = beside_an_output("sparechi", "cuk.chi");
     let read = |name: &str| std::fs::read_to_string(dir.join("out").join(name)).unwrap();
     assert_eq!(read("cuk.chi"), shifted(1.0), "loading");
-    click(&mut h, "Autobk");
+    click(&mut h, "2 Data");
     let field = h.get_by_label("Output file").accesskit_node().value();
     assert_eq!(field.as_deref(), Some("cu_2.chi"));
     std::fs::remove_file(dir.join("out/cu_2k.chi")).unwrap();
@@ -7433,7 +7491,7 @@ fn a_reduced_group_spares_a_loaded_chi_file() {
 }
 
 /// The FEFFIT files of a group leave the file another group was read from,
-/// from the Feffit tab and from the batch window.
+/// from the Fit step and from the batch window.
 #[test]
 fn a_fitted_group_spares_a_loaded_dat_file() {
     let (mut h, dir) = beside_an_output("sparedat", "cuk.dat");
@@ -7915,7 +7973,7 @@ mod output_files {
         h: &mut Harness<'static, XafsViewApp>,
         _: &std::path::Path,
     ) -> Result<String, String> {
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         h.run();
         for button in ["Autobk Start", "Multiple AUTOBK"] {
             h.get_by_label(button).click();
@@ -7924,12 +7982,12 @@ mod output_files {
         Ok(String::new())
     }
 
-    /// Those of the Feffit tab and its batch window.
+    /// Those of the Fit step and its batch window.
     fn press_the_feffit_buttons(
         h: &mut Harness<'static, XafsViewApp>,
         _: &std::path::Path,
     ) -> Result<String, String> {
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         h.run();
         h.get_by_label("Run").click();
         settle(h);
@@ -8224,7 +8282,7 @@ mod output_files {
         let before = files_under(&dir);
         h.state_mut().session.current = Some(1);
         h.state_mut().session.selected = [1].into();
-        click(&mut h, "Autobk");
+        click(&mut h, "2 Data");
         let field = h.get_by_label("Output file");
         assert_eq!(field.accesskit_node().value().unwrap(), "A_B_2.chi");
         for (typed, whole) in [("/x", "A_B_2.chi/x"), ("\\y.chi", r"A_B_2.chi/x\y.chi")] {
@@ -8250,7 +8308,7 @@ mod output_files {
         let dir = folder("feffrun", &[("feff0009.dat", "a path of the user's\n")]);
         let mut h = harness();
         h.state_mut().session.folders.atoms_dir = Some(dir.clone());
-        h.state_mut().tab = Tab::Feff;
+        h.state_mut().step = Step::Feff;
         let mut run = |inp: String| {
             h.state_mut().feff_inp = inp;
             let backend = Some("feff8l".to_owned());
@@ -8570,7 +8628,7 @@ mod output_files {
         let mut h = harness();
         h.state_mut().saving = Saving::Text;
         fitted(&mut h, &dir);
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         let name = "feffit_batch".to_owned();
         ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
         h.run();
@@ -8614,7 +8672,7 @@ mod output_files {
                 let said = said.unwrap_or_else(|e| e);
                 let told = match &want {
                     Some(to) => format!(" to {}", to.display()),
-                    None => "no folder to write to; set one in the Folders tab".to_owned(),
+                    None => "no folder to write to; set one on the Folders step".to_owned(),
                 };
                 assert!(said.contains(&told), "{kind}, {set}: {said}");
                 assert_eq!(
@@ -8831,7 +8889,7 @@ mod output_files {
         })
         .unwrap();
         h.state_mut().session.current = Some(1);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Data;
         h.run();
         for path in files_under(&dir).keys().filter(|p| !p.ends_with("cu.dat")) {
             std::fs::remove_file(path).unwrap();
@@ -8940,7 +8998,7 @@ mod output_files {
         h.state_mut().saving = Saving::Text;
         load(&mut h, &[dir.join("cu.dat")]);
         let run = |h: &mut Harness<'static, XafsViewApp>, typed: &str| {
-            h.state_mut().tab = Tab::Autobk;
+            h.state_mut().step = Step::Data;
             h.run();
             h.get_by_label("Output file").click();
             h.run();
@@ -9143,7 +9201,7 @@ mod output_files {
         }
         app.session.selected = [0].into();
         app.session.current = Some(0);
-        app.tab = Tab::Autobk;
+        app.step = Step::Data;
         h.run();
         h.get_by_label("Output file").click();
         h.run();
@@ -9208,8 +9266,8 @@ mod output_files {
             assert_eq!(h.state().saving, saving);
             let line = format!("saving: {} (a run writes {writes})", saving.name());
             assert!(said.lines().any(|of| of == line), "{said}");
-            for (tab, of) in [(Tab::Folders, "Folders"), (Tab::Autobk, "Autobk")] {
-                h.state_mut().tab = tab;
+            for (tab, of) in [(Step::Folders, "Folders"), (Step::Data, "Data")] {
+                h.state_mut().step = tab;
                 h.run();
                 let told = h.query_by_label(NOTE).is_some();
                 assert_eq!(told, saving == Saving::Project, "{label}, {of}");
@@ -9373,7 +9431,7 @@ mod output_files {
         let again = reads_to_save();
         assert!(again < 8 * files, "{again} reads to save {files} files");
 
-        click(&mut h, "Autobk");
+        click(&mut h, "2 Data");
         for (current, name) in [(3, "cu_3"), (17, "cu_17"), (45, "same_16"), (59, "same_30")] {
             h.state_mut().session.current = Some(current);
             let before = reads();
@@ -9484,7 +9542,7 @@ mod output_files {
             let mut h = app_on(&dir, "project", |h, dir| {
                 load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
             });
-            h.state_mut().tab = Tab::Autobk;
+            h.state_mut().step = Step::Data;
             h
         };
         let merge = |h: &mut H| make(h, "merge", json!({ "groups": ["cu", "low"] }));
@@ -9598,7 +9656,7 @@ mod output_files {
         let mut h = session();
         project(&mut h, "open");
         settle(&mut h);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Data;
         assert_eq!(save(&mut h, 2), numbered(5), "the project opened again");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -9891,7 +9949,7 @@ mod output_files {
             load(h, &[dir.join("cu.dat")]);
         });
         let out = dir.join("project/Autobk");
-        click(&mut h, "Autobk");
+        click(&mut h, "2 Data");
         for (typed, stem) in [
             ("scan.001", Some("scan.001")),
             ("scan.002", Some("scan.002")),
@@ -9993,7 +10051,7 @@ mod output_files {
         });
         let args = from_value(args).unwrap();
         ask(&mut h, |reply| Ask::SetPath { args, reply }).unwrap();
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         let name = "feffit_batch".to_owned();
         ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
 
@@ -10013,6 +10071,7 @@ mod output_files {
             let args = json!({ "action": "save_result", "path": log });
             let args = from_value(args).unwrap();
             ask(&mut h, |reply| Ask::FeffitFile { args, reply }).unwrap();
+            h.state_mut().drawer = Some(Drawer::Result);
             let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
             h.run();
 
@@ -10103,7 +10162,11 @@ mod output_files {
         }
 
         let role = egui::accesskit::Role::SpinButton;
-        for (field, value) in [("held value", "1.2345e-6"), ("third1", "1.2e-6")] {
+        for (step, field, value) in [
+            (Step::Fit, "held value", "1.2345e-6"),
+            (Step::Paths, "third1", "1.2e-6"),
+        ] {
+            turn_to(&mut h, step);
             let field = h.get_by_role_and_label(role, field);
             assert_eq!(field.accesskit_node().value().as_deref(), Some(value));
         }
@@ -10129,7 +10192,7 @@ mod output_files {
         app.mcp_add_path(path).unwrap();
         let short = json!({ "feffit": { "kmin": 4.5, "kmax": 6.0, "rmin": 1.4, "rmax": 3.0 } });
         app.apply_mcp_params(from_value(short).unwrap()).unwrap();
-        app.tab = Tab::Feffit;
+        app.step = Step::Fit;
         let name = "feffit_batch".to_owned();
         ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
 
@@ -10142,6 +10205,7 @@ mod output_files {
         let batch_said = ask(&mut h, batch(json!({ "action": "run_all" }))).unwrap();
         let items = json!({ "action": "save_items", "items": ["sigma2"] });
         ask(&mut h, batch(items)).unwrap();
+        h.state_mut().drawer = Some(Drawer::Result);
         let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
         h.run();
         let shown: Vec<String> = h
@@ -10202,7 +10266,7 @@ mod output_files {
         h.state_mut()
             .apply_mcp_params(from_value(vary).unwrap())
             .unwrap();
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         let name = "feffit_batch".to_owned();
         ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
         let set_second = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
@@ -10241,6 +10305,7 @@ mod output_files {
         let log = dir.join("log.txt");
         let args = from_value(json!({ "action": "save_result", "path": log })).unwrap();
         ask(&mut h, |reply| Ask::FeffitFile { args, reply }).unwrap();
+        h.state_mut().drawer = Some(Drawer::Result);
         let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
         h.run();
         let shown: Vec<String> = h
@@ -10364,7 +10429,7 @@ mod output_files {
                 let args = serde_json::from_value(json!({ "autobk": autobk }));
                 h.state_mut().apply_mcp_params(args.unwrap()).unwrap();
                 ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
-                h.state_mut().tab = Tab::Autobk;
+                h.state_mut().step = Step::Normalize;
                 h.run();
                 let used = h.state().session.groups[0].edge_step.unwrap();
                 let file = dir.join(stem).join("Autobk").join(format!("{stem}k.chi"));
@@ -10512,7 +10577,7 @@ mod output_files {
         let dir = folder("feffailed", &[]);
         let mut h = harness();
         h.state_mut().session.folders.atoms_dir = Some(dir.clone());
-        h.state_mut().tab = Tab::Feff;
+        h.state_mut().step = Step::Feff;
         let mut run = |inp: &str| {
             h.state_mut().feff_inp = inp.to_owned();
             let backend = Some("feff8l".to_owned());
@@ -10551,7 +10616,7 @@ mod output_files {
     #[test]
     fn a_feff_run_whose_thread_died_has_failed() {
         let mut h = harness();
-        h.state_mut().tab = Tab::Feff;
+        h.state_mut().step = Step::Feff;
         let run = h.state_mut().feff_tab.run_by_hand();
         let (reply, mut answer) = tokio::sync::oneshot::channel();
         let call = h.state_mut().mcp_call(reply);
@@ -12358,7 +12423,7 @@ fn a_theory_file_is_sorted_by_k() {
     let dir = folder("theoryorder", &[("a.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().session.current = Some(0);
     h.run();
     let mut chi = |theory: Option<(&str, bool)>| {
@@ -12582,6 +12647,8 @@ fn a_curve_the_view_leaves_out_is_called_hidden() {
     let dir = folder("hiddenfit", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
+    // The main window's legend would be over the button of the window here.
+    turn_to(&mut h, Step::Atoms);
     let told = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
         let ctx = h.ctx.clone();
         let args = serde_json::from_value(args).unwrap();
@@ -12793,6 +12860,8 @@ fn the_single_file_holds_what_is_drawn() {
     );
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    // The main window's legend would be over the buttons of the window here.
+    turn_to(&mut h, Step::Atoms);
     let args = json!({"graph_item": "k.chi", "action": "add_groups", "kweight": 2, "stack": 0.5});
     plot_data(&mut h, args);
     let x: Vec<f64> = (0..200).map(|i| 0.1 * f64::from(i)).collect();
@@ -12955,6 +13024,8 @@ fn a_graph_off_the_screen_takes_no_gesture() {
     );
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    // The main window's legend would be over the buttons of the window here.
+    turn_to(&mut h, Step::Atoms);
     plot_data(
         &mut h,
         json!({"graph_item": "norm", "action": "add_groups"}),
@@ -13045,15 +13116,15 @@ fn a_graph_takes_a_gesture_only_while_it_is_shown() {
         h.run();
         shown
     };
-    for tab in Tab::ALL {
-        h.state_mut().tab = tab;
+    for step in Step::ALL {
+        h.state_mut().step = step;
         h.run();
         let shown = [graph(&mut h, on("main", "zoom_in")), zoom(&mut h)];
         for shown in shown {
-            match tab {
-                Tab::Autobk | Tab::Feffit => assert!(shown.is_ok(), "{shown:?}"),
-                _ => {
-                    let refused = shown.expect_err(tab.label());
+            match step.curves() {
+                Some(_) => assert!(shown.is_ok(), "{shown:?}"),
+                None => {
+                    let refused = shown.expect_err(step.label());
                     assert!(refused.contains("set_tab first"), "{refused}");
                 }
             }
@@ -13089,7 +13160,7 @@ fn a_feff_path_that_is_not_added_is_told_on_the_status_line() {
     ];
     let dir = folder("addpaths", &files);
     let mut h = harness();
-    h.state_mut().tab = Tab::Feffit;
+    h.state_mut().step = Step::Paths;
     h.run();
     for (names, line) in [
         (
@@ -13152,8 +13223,8 @@ fn the_view_of_a_weak_signal_is_told_by_its_digits() {
     let dir = folder("weakview", &[("current.dat", &weak_signal())]);
     let mut h = harness();
     load(&mut h, &[dir.join("current.dat")]);
-    h.state_mut().tab = Tab::Autobk;
-    h.state_mut().replot_active_tab();
+    h.state_mut().step = Step::Background;
+    h.state_mut().replot_active();
     h.run();
     let numbers = |text: &str| -> Vec<f64> {
         let number = |t: &str| t.parse().ok();
@@ -13262,7 +13333,7 @@ fn a_value_of_a_signal_is_dragged_by_its_size() {
         let h = &mut h;
         load(h, &[dir.join("a.dat"), dir.join("b.dat")]);
         let app = h.state_mut();
-        app.tab = Tab::Autobk;
+        app.step = Step::Normalize;
         app.reduction.graph = GraphType::MuBkg;
         app.show_all_groups = true;
         let mut found = Vec::new();
@@ -13365,6 +13436,8 @@ fn plot_data_over_mcp_goes_between_its_views() {
     let dir = folder("mcpviews", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
     let mut h = harness();
     load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    // The main window's legend would be over the buttons of the window here.
+    turn_to(&mut h, Step::Atoms);
     let added = plot_data(
         &mut h,
         json!({"graph_item": "norm", "action": "add_groups"}),
@@ -13483,7 +13556,7 @@ fn a_fit_describes_the_reduction_it_was_made_on() {
     app.mcp_add_path(serde_json::from_value(serde_json::json!({ "path": feff })).unwrap())
         .unwrap();
     app.feffit_batch_open = true;
-    app.tab = Tab::Feffit;
+    app.step = Step::Fit;
     let call = |h: &mut Harness<'static, XafsViewApp>, to: &str| {
         let (reply, mut rx) = tokio::sync::oneshot::channel();
         let batch = |action: Option<&str>| {
@@ -16092,9 +16165,9 @@ mod held_results {
 
     fields! {
         "data": session, data_window_open, data_window_reveal, data_check_anchor;
-        "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, gaps, last_tab, drawn;
+        "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, gaps, drawn;
         "set_params": reduction, own_chi_stems;
-        "set_tab": tab;
+        "set_tab": step, side_open, drawer;
         "run_fit": feffit, feffit_show_all_fits;
         "feffit_batch": feffit_batch, feffit_batch_open;
         "open_data": open_data, import;
@@ -16132,10 +16205,10 @@ mod held_results {
             mcp_shot_replies, mcp_shot_tx, mcp_shot_rx,
     }
 
-    /// The Feffit tab with the first Cu path in its fit.
+    /// The Fit step with the first Cu path in its fit.
     fn fit_model(h: &mut App) {
         let app = h.state_mut();
-        app.tab = Tab::Feffit;
+        app.step = Step::Fit;
         if app.feffit.path_count() == 0 {
             let feff = concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -16171,7 +16244,7 @@ mod held_results {
         let done = edit(h);
         let app = h.state_mut();
         (app.session.current, app.session.selected) = was;
-        app.replot_active_tab();
+        app.replot_active();
         done
     }
 
@@ -16366,7 +16439,7 @@ mod held_results {
         ask!(&mut h, DataType, {"to": "xanes", "groups": ["far"]}).unwrap();
         reduce(&mut h, "far").unwrap();
         h.state_mut().session.folders.feffit_dir = Some(dir.clone());
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
             *open = true;
         }
@@ -16388,7 +16461,7 @@ mod held_results {
         let s = &mut h.state_mut().session;
         s.current = of.first().copied();
         s.selected = of.iter().copied().collect();
-        h.state_mut().replot_active_tab();
+        h.state_mut().replot_active();
     }
 
     fn sweep(case: &Case) -> Vec<String> {
@@ -16545,12 +16618,14 @@ mod held_results {
         }),
         ("renamed", None, |h, who, _| {
             on(h, who, |h| {
+                let step = std::mem::replace(&mut h.state_mut().step, Step::Data);
                 settle(h);
                 h.get_by_label("Title").focus();
                 h.run();
                 h.key_press(egui::Key::End);
                 h.get_by_label("Title").type_text(" renamed");
                 settle(h);
+                turn_to(h, step);
                 Ok(String::new())
             })
             .unwrap();
@@ -16664,7 +16739,7 @@ mod held_results {
         let mut found = Vec::new();
         let (mut h, dir) = opened(case, "stays");
         let h = &mut h;
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         settle(h);
         let blank = screen(h, case, &dir);
         let all = h.state().session.groups.to_vec();
@@ -18349,10 +18424,10 @@ mod held_results {
                 chrome: BTreeSet::new(),
             };
             // The buttons over a graph.
-            let tab = std::mem::replace(&mut h.state_mut().tab, Tab::Autobk);
+            let tab = std::mem::replace(&mut h.state_mut().step, Step::Background);
             h.run();
             settings.chrome = settings.buttons(h);
-            h.state_mut().tab = tab;
+            h.state_mut().step = tab;
             let mut it = Marking {
                 settings,
                 marked: Vec::new(),
@@ -18563,6 +18638,8 @@ mod held_results {
             load(h, &files);
         };
         load(h, names('g', 8));
+        // No graph beside the windows, whose buttons these would be taken for.
+        h.state_mut().step = Step::Atoms;
         let marking = Marking::of(h, windows, &["g1", "g3", "g5", "g7"], "g5");
         let marks: BTreeSet<&str> = marking.marked.iter().map(|(w, ..)| *w).collect();
         for w in windows {
@@ -18721,7 +18798,10 @@ mod held_results {
             let y = c.at.center().y;
             let others = || all.iter().filter(|o| o.window == c.window);
             let on_line = || {
-                let beside = |o: &&Control| !o.called.starts_with("Resize ");
+                let beside = |o: &&Control| {
+                    let entry = Step::ALL.iter().any(|step| step.entry() == o.called);
+                    !entry && !o.called.starts_with("Resize ")
+                };
                 others()
                     .filter(|o| o.at.y_range().contains(y))
                     .filter(beside)
@@ -18878,33 +18958,33 @@ mod held_results {
             ),
             ("Peak fit", "a lineshape gone", &|h| sum_peaks(h, 1)),
         ];
-        let in_tabs: [(Tab, &str, Change); 5] = [
+        let in_tabs: [(Step, &str, Change); 5] = [
             (
-                Tab::Feffit,
+                Step::Paths,
                 "a path added",
                 &|h| ask!(h, AddPath, {"path": dir.join("p3")}),
             ),
-            (Tab::Feffit, "a path removed", &|h| {
+            (Step::Paths, "a path removed", &|h| {
                 let indices = vec![0.into()];
                 ask!(h, RemovePaths { indices: indices })
             }),
             (
-                Tab::Feffit,
+                Step::Fit,
                 "other variables loaded",
                 &|h| ask!(h, FeffitFile, {"action": "load_inp", "path": dir.join("fit.inp")}),
             ),
-            (Tab::Feffit, "a variable added", &|h| {
+            (Step::Fit, "a variable added", &|h| {
                 let c3 = json!({"name": "c3", "kind": "vary", "value": 0});
                 ask!(h, SetParams, {"feffit": {"params": [c3]}})
             }),
-            (Tab::Atoms, "a site gone", &|h| Ok(take_first_site(h))),
+            (Step::Atoms, "a site gone", &|h| Ok(take_first_site(h))),
         ];
         let changes = changes.map(|(window, when, change)| (None, window, when, change));
         let in_tabs = in_tabs.map(|(tab, when, change)| (Some(tab), ":", when, change));
         let mut found = Vec::new();
         for (tab, window, when, change) in changes.into_iter().chain(in_tabs) {
             if let Some(tab) = tab {
-                h.state_mut().tab = tab;
+                h.state_mut().step = tab;
                 h.run();
             }
             let before = controls(h);
@@ -19322,7 +19402,7 @@ mod held_results {
         }
 
         fn run(&mut self, of: &'static str) {
-            let tab = Tab::ALL.into_iter().find(|t| t.label() == of);
+            let tab = views().find(|view| view_label(*view) == of);
             if tab.is_some() && self.used > 0 {
                 // What another tab's settings made of the paths and the fits.
                 std::fs::remove_dir_all(&self.bench.dir).unwrap();
@@ -19335,9 +19415,9 @@ mod held_results {
             only(h, None);
             let session = h.state().session.clone();
             let window = tab.is_none().then_some(of);
-            let shown = tab.unwrap_or(Tab::Autobk);
-            let [a, b] = [Tab::Folders, Tab::Autobk].map(|t| {
-                h.state_mut().tab = t;
+            let shown = tab.unwrap_or((Step::Background, None));
+            let [a, b] = [Step::Folders, Step::Background].map(|step| {
+                show_view(h.state_mut(), (step, None));
                 h.run();
                 ids(h)
             });
@@ -19348,7 +19428,7 @@ mod held_results {
             if tab.is_some() {
                 self.settings.elsewhere.retain(|id| a.contains(id));
             }
-            h.state_mut().tab = shown;
+            show_view(h.state_mut(), shown);
             only(h, window);
 
             for (line, change) in lines(of) {
@@ -19357,7 +19437,7 @@ mod held_results {
                 self.last.clear();
                 self.does(line, Some(""), |b, settings| {
                     change(b, settings);
-                    b.h.state_mut().tab = shown;
+                    show_view(b.h.state_mut(), shown);
                     only(&mut b.h, window);
                 });
                 assert_ne!(says(&self.bench.h), before, "{of}: {line}");
@@ -19375,7 +19455,7 @@ mod held_results {
             for (tool, args) in calls {
                 self.does(&format!("{tool} {args:.120}"), None, |b, _| {
                     b.call(tool, &args).ok();
-                    b.h.state_mut().tab = shown;
+                    show_view(b.h.state_mut(), shown);
                     only(&mut b.h, window);
                 });
             }
@@ -19463,7 +19543,7 @@ mod held_results {
                 ("XANES", |b, _| data_type(b, "xanes")),
                 ("XANES", |b, _| data_type(b, "mu")),
             ],
-            "Autobk" => vec![
+            "Background" => vec![
                 ("no background", |b, _| data_type(b, "xanes")),
                 ("no background", |b, _| data_type(b, "mu")),
             ],
@@ -19471,7 +19551,7 @@ mod held_results {
                 b.h.state_mut().feff_inp = "no atoms".to_owned();
                 b.call("run_feff", &json!({})).unwrap_err();
             })],
-            "Feffit" => vec![("χ(k) of", |b, _| {
+            "Paths" | "Result" => vec![("χ(k) of", |b, _| {
                 call(b, "set_params", json!({"autobk": {"rbkg": 1.3}}));
                 call(b, "run_multi_autobk", json!({}));
             })],
@@ -19534,7 +19614,7 @@ mod held_results {
     /// where it is.
     #[test]
     fn a_control_keeps_the_keyboard_through_every_setting_and_button() {
-        let tabs = Tab::ALL.iter().map(|t| t.label());
+        let tabs = views().map(view_label);
         let all: Vec<&'static str> = crate::mcp::WINDOW_NAMES.into_iter().chain(tabs).collect();
         let threads = 4;
         let sweeps: Vec<_> = std::thread::scope(|s| {
@@ -19570,7 +19650,7 @@ mod held_results {
     }
 
     /// The sites O and Fe asked for, in too small a cell to build: a build
-    /// opens the Feff tab.
+    /// opens the Feff step.
     fn take_first_site(h: &mut App) -> String {
         ask!(h, BuildFeffInp, {"sites": sites(1), "a": 0.1, "b": 0.1, "c": 0.1}).unwrap_err()
     }
@@ -19663,7 +19743,7 @@ mod held_results {
         let dir = folder("rowofpath", &["p0", "p1", "p2"].map(|f| (f, FEFF)));
         let mut h = harness();
         let h = &mut h;
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Paths;
         for file in ["p0", "p1", "p2"] {
             add_path(h, &dir.join(file));
         }
@@ -19693,7 +19773,7 @@ mod held_results {
         let selected = |i: usize| move |h: &mut App| ask!(h, SetPath, {"index": i, "select": true});
         for (row, typed) in [
             (": TextInput e0 ", Some("+9")),
-            (": Button Remove |  | Init | ", None),
+            (": Button Remove ", None),
             (": Button Init ", None),
         ] {
             selected(0)(h).unwrap();
@@ -19740,7 +19820,7 @@ mod held_results {
             ),
         ] {
             let mut h = harness();
-            h.state_mut().tab = Tab::Feffit;
+            h.state_mut().step = Step::Fit;
             h.run();
             type_on(&mut h, &row, loaded, typed);
             h.key_press(egui::Key::Tab);
@@ -19778,7 +19858,7 @@ mod held_results {
         ] {
             let mut h = harness();
             ask!(&mut h, BuildFeffInp, {"sites": sites(0)}).unwrap();
-            h.state_mut().tab = Tab::Atoms;
+            h.state_mut().step = Step::Atoms;
             h.run();
             type_on(&mut h, row, gone, typed);
             h.key_press(egui::Key::Tab);
@@ -20030,10 +20110,10 @@ mod held_results {
         }
     }
 
-    fn sweep_untouched(case: &Case, tab: Tab) -> Vec<String> {
+    fn sweep_untouched(case: &Case, view: View) -> Vec<String> {
         let (mut h, dir) = opened(case, "left");
         let h = &mut h;
-        h.state_mut().tab = tab;
+        show_view(h.state_mut(), view);
         settle(h);
         let settings = Settings::of(h, case);
         h.query_all_by(|n| n.role() == Role::DisclosureTriangle)
@@ -20104,19 +20184,20 @@ mod held_results {
         let windows = windows.filter(|w| !CASES.iter().any(|c| c.tools[0] == **w));
         // A hundred buttons and no field.
         let windows = windows.filter(|w| **w != "periodic_table");
-        // That tab is under every case.
-        let tabs = Tab::ALL.into_iter().filter(|tab| *tab != Tab::Autobk);
-        let tabs = tabs.map(|tab| (bare(tab.label(), &["set_tab"]), tab));
-        let views: Vec<(Case, Tab)> = windows
-            .map(|w| (bare(w, std::slice::from_ref(w)), Tab::Autobk))
-            .chain(tabs)
+        // That step is under every case.
+        let under = (Step::Background, None);
+        let steps = views().filter(|view| *view != under);
+        let steps = steps.map(|view| (bare(view_label(view), &["set_tab"]), view));
+        let views: Vec<(Case, View)> = windows
+            .map(|w| (bare(w, std::slice::from_ref(w)), under))
+            .chain(steps)
             .collect();
-        let views = views.iter().map(|(case, tab)| (case, *tab));
+        let views = views.iter().map(|(case, view)| (case, *view));
         let found: Vec<String> = std::thread::scope(|s| {
-            let cases = CASES.iter().map(|case| (case, Tab::Autobk));
+            let cases = CASES.iter().map(|case| (case, under));
             let mut runs: Vec<_> = cases
                 .chain(views)
-                .map(|(case, tab)| s.spawn(in_turn(move || sweep_untouched(case, tab))))
+                .map(|(case, view)| s.spawn(in_turn(move || sweep_untouched(case, view))))
                 .collect();
             runs.push(s.spawn(in_turn(font_size_untouched)));
             runs.into_iter().flat_map(found_by).collect()
@@ -20175,7 +20256,7 @@ mod held_results {
         load(&mut h, &[dir.join("cu.dat")]);
         let app = h.state_mut();
         app.session.folders.feffit_dir = Some(dir.clone());
-        app.tab = Tab::Feffit;
+        app.step = Step::Fit;
         app.feffit_batch_open = true;
         add_path(&mut h, &dir.join("feff0001.dat"));
         let mode = Some("fit".to_owned());
@@ -20244,7 +20325,7 @@ mod held_results {
         let mut h = harness();
         load(&mut h, &[dir.join("cu.dat")]);
         h.state_mut().session.folders.feffit_dir = Some(dir.clone());
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         let see = |h: &mut App| {
             h.run();
             let badge = h.query_by_label_contains("Parameters changed since this");
@@ -20340,7 +20421,7 @@ mod held_results {
         let files = ["p1", "p2", "p3", "p4"];
         let dir = folder("pathnumbers", &files.map(|f| (f, FEFF)));
         let mut h = harness();
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Paths;
         for f in &files[..3] {
             add_path(&mut h, &dir.join(f));
         }
@@ -20377,7 +20458,7 @@ mod held_results {
             std::fs::write(dir.join(run).join("p"), FEFF).unwrap();
         }
         let mut h = harness();
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Paths;
         for run in ["a/p", "b/p", "a/p"] {
             add_path(&mut h, &dir.join(run));
         }
@@ -20424,7 +20505,7 @@ mod held_results {
         let files = ["p0", "p1", "p2", "p3"];
         let dir = folder("selectedpath", &files.map(|f| (f, FEFF)));
         let mut h = harness();
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Paths;
         let cases: [(usize, &[usize], &str); 8] = [
             (2, &[0], "p2"),
             (3, &[0, 1], "p3"),
@@ -20481,7 +20562,7 @@ mod held_results {
         let mut h = harness();
         let dir = folder("pathnumber", &[("cu.dat", CU_XMU)]);
         load(&mut h, &[dir.join("cu.dat")]);
-        h.state_mut().tab = Tab::Feffit;
+        h.state_mut().step = Step::Fit;
         add_path(&mut h, &data.join("feff0001.dat"));
         add_path(&mut h, &data.join("feff0002.dat"));
         let start = sig2(&mut h);
@@ -20649,7 +20730,7 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     assert_eq!(undo(app).unwrap_err(), "Nothing to undo.");
 
     edit(h.state_mut());
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Data;
     h.run();
     h.get_by_label("Title").click();
     h.run();
@@ -20985,7 +21066,7 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
         &mut h,
         &["cu.dat", "high.dat", "low.dat"].map(|f| dir.join(f)),
     );
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Normalize;
     h.state_mut().session.current = Some(1);
     set_e0(&mut h);
     let high = h.state().session.groups[1].e0.unwrap();
@@ -21000,7 +21081,7 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
     assert_eq!(told(&reply), ["high"], "moved further: {reply}");
     h.state_mut().align.open = false;
     h.run();
-    assert_eq!(shown(&h), 1, "the Autobk tab");
+    assert_eq!(shown(&h), 1, "beside its fields");
 
     let reply = ask(&mut h, |reply| Ask::RunMultiAutobk { reply }).unwrap();
     assert_eq!(told(&reply), ["high"], "{reply}");
@@ -21012,7 +21093,7 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
     let args = from_value(json!({ "group": "high" })).unwrap();
     let reply = ask(&mut h, |reply| Ask::Rebin { args, reply }).unwrap();
     assert_eq!(told(&reply), ["high"], "{reply}");
-    h.state_mut().tab = Tab::Atoms;
+    h.state_mut().step = Step::Atoms;
     h.run();
     assert_eq!(shown(&h), 1, "the Rebin window");
     h.state_mut().rebin.open = false;
@@ -21039,7 +21120,7 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// As an alignment asked for: the E0 the Autobk tab sets for a watched scan is
+/// As an alignment asked for: the E0 the reduction steps sets for a watched scan is
 /// from before the watcher aligns it, and the standard's may be from before a
 /// shift of its own.
 #[test]
@@ -21409,7 +21490,7 @@ fn a_groups_row_keeps_the_keyboard_through_a_change_of_the_list() {
     assert_eq!(labels(&h), ["b", "d"], "the ✕ of c");
 
     let mut h = loaded();
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Group").click();
     h.run();
@@ -22336,14 +22417,14 @@ fn an_e0_that_did_not_settle_is_told() {
     h.get_by_label_contains(note);
 }
 
-/// A right-click on the Autobk tab's Eo sets the current group's E0, as
+/// A right-click on the reduction steps' Eo sets the current group's E0, as
 /// Athena's E0 menu does.
 #[test]
 fn the_e0_menu_sets_the_current_groups_e0() {
     let dir = folder("e0menu", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Normalize;
     h.run();
     let current = h.state().session.current.unwrap();
     let other = h.state().session.groups[1 - current].clone();
@@ -23514,9 +23595,9 @@ fn a_scan_watched_and_not_aligned_is_named_once() {
 }
 
 #[test]
-fn a_path_typed_for_the_sub_base_is_taken_when_its_tab_is_left() {
+fn a_path_typed_for_the_sub_base_is_taken_when_its_step_is_left() {
     type Leave = fn(&mut Harness<'static, XafsViewApp>);
-    let leave: [Leave; 2] = [|h| h.key_press(egui::Key::Enter), |h| click(h, "Autobk")];
+    let leave: [Leave; 2] = [|h| h.key_press(egui::Key::Enter), |h| click(h, "2 Data")];
     let mut found = Vec::new();
     for (i, leave) in leave.into_iter().enumerate() {
         let dir = folder(&format!("subbase{i}"), &[]);
@@ -23605,15 +23686,15 @@ fn the_folders_tool_refuses_a_relative_folder_without_a_sub_base() {
 
 /// The harness checks after every run that each input has an accessible name.
 #[test]
-fn every_tab_and_window_names_its_inputs() {
+fn every_step_and_window_names_its_inputs() {
     let dir = folder("names", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
-    for tab in Tab::ALL {
-        h.state_mut().tab = tab;
+    for view in views() {
+        show_view(h.state_mut(), view);
         h.run();
     }
-    h.state_mut().tab = Tab::Folders;
+    show_view(h.state_mut(), (Step::Folders, None));
     // Before the windows below cover them: the Settings menu, and what only a
     // built In-situ map shows, with the XANES grid.
     click(&mut h, "Settings");
@@ -23673,7 +23754,7 @@ fn every_tab_and_window_names_its_inputs() {
 #[test]
 fn a_parameter_call_keeps_what_it_leaves_out() {
     let mut h = harness();
-    h.state_mut().tab = Tab::Feffit;
+    h.state_mut().step = Step::Fit;
     let mut set = |params: serde_json::Value| {
         let args = json!({ "feffit": { "params": params } });
         let reply = h
@@ -23738,7 +23819,7 @@ fn a_parameter_call_keeps_what_it_leaves_out() {
 fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
     const AMP_MAX: &str = "amp max; clear it for no bound";
     let mut h = harness();
-    h.state_mut().tab = Tab::Feffit;
+    h.state_mut().step = Step::Fit;
     h.run();
     let mut enter = |text: &str| {
         h.get_by_label(AMP_MAX).click();
@@ -23920,7 +24001,7 @@ fn a_clicked_curve_is_of_the_group_it_was_drawn_of() {
     }
     let mut h = harness();
     load(&mut h, &[dir.join("a/cu.dat"), dir.join("b/cu.dat")]);
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     let energies = |h: &Harness<'static, XafsViewApp>| -> Vec<Vec<f64>> {
         let groups = h.state().session.groups.iter();
         groups.map(|g| g.energy.clone()).collect()
@@ -23938,7 +24019,7 @@ fn a_clicked_curve_is_of_the_group_it_was_drawn_of() {
         let app = h.state_mut();
         app.session.current = Some(current);
         app.show_all_groups = all;
-        app.replot_active_tab();
+        app.replot_active();
         h.run();
         let mut want = energies(&h);
         let g = &h.state().session.groups[clicked];
@@ -25175,13 +25256,13 @@ impl ToolBench {
             .map(|w| format!("{w} open"))
             .collect();
         out.push(serde_json::to_string(&Prefs::capture(app)).unwrap());
-        out.push(app.tab.label().to_owned());
+        out.push(app.step.label().to_owned());
         out.push(app.data_text());
         out.extend(app.mcp_results_text().lines().map(str::to_owned));
         out
     }
 
-    /// [`settings`](Self::settings), the groups' data, and all that every tab
+    /// [`settings`](Self::settings), the groups' data, and all that every step
     /// and window shows but the log, the windows closed again.
     fn everything(&mut self) -> Vec<String> {
         let mut out = self.settings();
@@ -25194,13 +25275,13 @@ impl ToolBench {
         );
         // A refusal has its place on the status line and in the log.
         app.status = Default::default();
-        let tab = app.tab;
-        for t in Tab::ALL {
-            self.h.state_mut().tab = t;
+        let was = (app.step, app.drawer);
+        for view in views() {
+            show_view(self.h.state_mut(), view);
             self.h.step();
             self.shown(&mut out);
         }
-        self.h.state_mut().tab = tab;
+        show_view(self.h.state_mut(), was);
         self.set_windows(true);
         // A window that opens is empty for a frame.
         self.h.step();
@@ -25463,7 +25544,7 @@ fn sweep_names_the_gaps_a_call_leaves_the_autobk_graph_with() {
             if !reduced {
                 app.session.change(current, XasGroup::clear_derived);
             }
-            (app.tab, app.reduction.graph) = (Tab::Autobk, graph);
+            (app.step, app.reduction.graph) = (Step::Background, graph);
             (app.show_all_groups, app.feffit_show_all_fits) = (false, false);
         };
         reset(&mut bench);
@@ -25999,22 +26080,23 @@ const FOUND: &[(&str, &[&str], &str)] = &[
         &["min", "max"],
         "the colors' range, set to the map's",
     ),
+    ("merge", &["Group"], "the group made, picked"),
 ];
 
 /// The switches that start number fields at the current group's values when they
 /// go off, as they do by hand, and these fields.
 const STARTS: &[(&str, &[&str])] = &[
-    ("autobk.e0_auto", &["Autobk eV"]),
-    ("autobk.edge_step_auto", &["Autobk step"]),
-    ("autobk.spline_kmax_auto", &["Autobk spline kmax"]),
+    ("autobk.e0_auto", &["Normalize eV"]),
+    ("autobk.edge_step_auto", &["Normalize step"]),
+    ("autobk.spline_kmax_auto", &["Background spline kmax"]),
     (
         "autobk.pre_norm_auto",
         &[
-            "Autobk Pre1",
-            "Autobk Pre2",
-            "Autobk Nor1",
-            "Autobk Nor2",
-            "Autobk Nnorm",
+            "Normalize Pre1",
+            "Normalize Pre2",
+            "Normalize Nor1",
+            "Normalize Nor2",
+            "Normalize Nnorm",
         ],
     ),
 ];
@@ -26187,21 +26269,28 @@ impl ToolBench {
     /// The inputs of the tab and the window the tool sets.
     fn inputs(&mut self, tool: &str) -> Inputs {
         use egui::accesskit::Role;
-        let tabs: &[Tab] = match tool {
-            "set_params" => &[Tab::Autobk, Tab::Feffit],
-            "feffit_batch" | "feffit_graph" | "run_fit" | "set_path" => &[Tab::Feffit],
-            "build_feff_inp" => &[Tab::Atoms],
-            "folders" => &[Tab::Folders],
-            "set_graph" => &[Tab::Autobk],
-            // They change or add groups, whose settings the Autobk tab shows.
-            _ => &[Tab::FeffitTxt],
+        let tabs: &[Step] = match tool {
+            "set_params" => &[
+                Step::Data,
+                Step::Normalize,
+                Step::Background,
+                Step::Transform,
+                Step::Fit,
+            ],
+            "set_path" => &[Step::Paths],
+            "feffit_batch" | "feffit_graph" | "run_fit" => &[Step::Fit],
+            "build_feff_inp" => &[Step::Atoms],
+            "folders" => &[Step::Folders],
+            "set_graph" => &[Step::Background],
+            // They change or add groups, whose settings the Autobk steps show.
+            _ => &[Step::Folders],
         };
         let found = FOUND.iter().find(|(t, ..)| *t == tool);
         let found = found.map_or(&[][..], |(_, labels, _)| *labels);
         let mut out = Inputs::new();
         for tab in tabs {
             let app = self.h.state_mut();
-            app.tab = *tab;
+            app.step = *tab;
             if let Ok((open, _)) = app.mcp_window_slot(tool) {
                 *open = true;
             }
@@ -26213,7 +26302,9 @@ impl ToolBench {
                     Role::Button | Role::CheckBox | Role::RadioButton => {
                         ("pick", n.toggled().map(|t| format!("{t:?}")))
                     }
-                    Role::SpinButton if found.contains(&label.as_str()) => continue,
+                    Role::SpinButton | Role::ComboBox if found.contains(&label.as_str()) => {
+                        continue;
+                    }
                     Role::SpinButton => ("number", n.numeric_value().map(|v| v.to_string())),
                     Role::Slider => ("slider", n.numeric_value().map(|v| v.to_string())),
                     Role::ComboBox | Role::TextInput | Role::MultilineTextInput => {
@@ -27161,7 +27252,7 @@ fn press_all_that_wants_the_desktop() {
     h.run();
     h.get_all_by_label("Browse…").next().unwrap().click();
     h.run();
-    click(&mut h, "Autobk");
+    click(&mut h, "2 Data");
     let mut under = egui::Pos2::ZERO;
     for name in ["Save curve/", "Copy a snapshot", "Open print"] {
         let button = h.get_all_by_label_contains(name).next().unwrap();
@@ -27187,7 +27278,7 @@ fn press_all_that_wants_the_desktop() {
     }
 }
 
-/// What the graph of the Autobk and Feffit tabs shows: its title, its x axis,
+/// What the graph of the reduction and the fit shows: its title, its x axis,
 /// and each curve's name and points.
 fn main_graph(h: &Harness<'static, XafsViewApp>) -> Vec<String> {
     let plot = &h.state().plot;
@@ -27208,8 +27299,8 @@ fn main_graph(h: &Harness<'static, XafsViewApp>) -> Vec<String> {
     shown
 }
 
-fn show_tab(h: &mut Harness<'static, XafsViewApp>, tab: Tab) -> Vec<String> {
-    h.state_mut().tab = tab;
+fn show_tab(h: &mut Harness<'static, XafsViewApp>, tab: Step) -> Vec<String> {
+    h.state_mut().step = tab;
     h.run();
     main_graph(h)
 }
@@ -27248,7 +27339,7 @@ fn a_tab_keeps_its_graph_while_the_other_one_changes() {
         h.run();
     };
 
-    let autobk = show_tab(&mut h, Tab::Autobk);
+    let autobk = show_tab(&mut h, Step::Background);
     job(&mut h, |app| app.run_feffit());
     assert!(h.state().feffit.plot().is_some());
     assert_eq!(main_graph(&h), autobk, "a fit finished");
@@ -27257,18 +27348,18 @@ fn a_tab_keeps_its_graph_while_the_other_one_changes() {
     let told = feffit_graph(&mut h, "k");
     assert_eq!(main_graph(&h), autobk, "{told}");
     assert!(
-        told.contains("not on screen: the Autobk tab is in front"),
+        told.contains("not on screen: the Background step is in front"),
         "{told}"
     );
 
-    let fit = show_tab(&mut h, Tab::Feffit);
+    let fit = show_tab(&mut h, Step::Fit);
     assert!(fit[0].contains("k (Å⁻¹)"), "{}", fit[0]);
     job(&mut h, |app| assert!(app.run_reduction()));
     assert_eq!(main_graph(&h), fit, "AUTOBK finished");
     let told = set_graph(&mut h, "*R.CHI");
     assert_eq!(main_graph(&h), fit, "{told}");
     assert!(
-        told.contains("not on screen: the Feffit tab is in front"),
+        told.contains("not on screen: the Fit step is in front"),
         "{told}"
     );
     let told = feffit_graph(&mut h, "q");
@@ -27279,7 +27370,7 @@ fn a_tab_keeps_its_graph_while_the_other_one_changes() {
         main_graph(&h)[0]
     );
 
-    let autobk = show_tab(&mut h, Tab::Autobk);
+    let autobk = show_tab(&mut h, Step::Background);
     assert!(autobk[0].contains("R (Å)"), "{}", autobk[0]);
     let told = set_graph(&mut h, "*K.CHI");
     assert!(!told.contains("not on screen"), "{told}");
@@ -27295,7 +27386,7 @@ fn a_search_that_finds_nothing_leaves_no_glitch_marked() {
     let app = h.state_mut();
     app.session.change(0, |g| g.mu[5] += 0.03);
     app.session.selected = [0].into();
-    app.tab = Tab::Autobk;
+    app.step = Step::Background;
     h.run();
     let deglitch = |h: &mut Harness<'static, XafsViewApp>, nsig: f64, apply: bool| {
         let nsig = Some(serde_json::from_value(serde_json::json!(nsig)).unwrap());
@@ -27341,7 +27432,7 @@ fn the_graph_follows_a_setting_changed_without_a_replot() {
     let dir = folder("owedgraph", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
     let mut h = harness();
     load(&mut h, &["a.dat", "b.dat"].map(|n| dir.join(n)));
-    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().step = Step::Background;
     h.state_mut().reduction.graph = GraphType::KChi;
     let reduce = |h: &mut Harness<'static, XafsViewApp>, i: usize, kweight: i32| {
         let app = h.state_mut();
@@ -27383,7 +27474,7 @@ fn the_graph_follows_a_setting_changed_without_a_replot() {
 /// The graph as it stands, and as it is once drawn again.
 fn as_replotted(h: &mut Harness<'static, XafsViewApp>) -> (Vec<String>, Vec<String>) {
     let shown = main_graph(h);
-    h.state_mut().replot_active_tab();
+    h.state_mut().replot_active();
     (shown, main_graph(h))
 }
 
@@ -27515,7 +27606,7 @@ fn a_zoomed_fit_stays_so_while_groups_are_reduced() {
     h.state_mut().run_feffit();
     settle(&mut h);
     let whole = {
-        show_tab(&mut h, Tab::Feffit);
+        show_tab(&mut h, Step::Fit);
         h.state().plot.x_limits()
     };
     h.state_mut().plot.set_graph_x_limits(1.0, 3.0);
@@ -27569,7 +27660,7 @@ fn a_zoomed_graph_with_a_missing_value_stays_so_when_nothing_changed() {
     assert!(gaps(groups[1].norm.as_ref()) && gaps(groups[3].chi.as_ref()));
 
     let app = h.state_mut();
-    app.tab = Tab::Autobk;
+    app.step = Step::Background;
     app.show_all_groups = true;
     app.session.current = Some(0);
     app.session.selected.clear();
@@ -27625,7 +27716,7 @@ fn a_theory_no_background_can_be_computed_with_leaves_the_one_before() {
     for by_hand in [true, false] {
         let mut h = harness();
         load(&mut h, &[dir.join("a.dat")]);
-        h.state_mut().tab = Tab::Autobk;
+        h.state_mut().step = Step::Background;
         h.run();
         let pick = |h: &mut Harness<'static, XafsViewApp>, name: &str| {
             let path = dir.join(name);
@@ -27931,13 +28022,13 @@ fn a_call_that_switches_the_tab_or_graph_says_so() {
     load(&mut h, &[dir.join("cu.dat")]);
     h.state_mut().session.folders.atoms_dir = Some(dir.join("feff"));
     h.state_mut().session.change(0, |g| g.mu[5] += 0.03);
-    let on = |h: &mut Harness<'static, XafsViewApp>, tab: Tab| {
-        h.state_mut().tab = tab;
+    let on = |h: &mut Harness<'static, XafsViewApp>, tab: Step| {
+        h.state_mut().step = tab;
         h.state_mut().reduction.graph = GraphType::ChiR;
         h.run();
     };
     let last = |told: &str| told.lines().last().unwrap().to_owned();
-    let both = "switched: tab = \"Autobk\"; graph = \"XMU + BKG\"";
+    let both = "switched: step = \"Background\"; graph = \"XMU + BKG\"";
 
     let deglitch = |h: &mut Harness<'static, XafsViewApp>| {
         let nsig = Some(from_value(json!(3.0)).unwrap());
@@ -27948,13 +28039,13 @@ fn a_call_that_switches_the_tab_or_graph_says_so() {
         })
         .unwrap()
     };
-    on(&mut h, Tab::Feffit);
+    on(&mut h, Step::Fit);
     let told = deglitch(&mut h);
     assert!(told.starts_with("1 candidate(s)"), "{told}");
     assert_eq!(last(&told), both, "{told}");
     assert!(!deglitch(&mut h).contains("switched"));
 
-    on(&mut h, Tab::Feffit);
+    on(&mut h, Step::Fit);
     let args = from_value(json!({ "action": "find", "nsig": 3.0 })).unwrap();
     let told = output_files::ask(&mut h, |reply| McpRequest::EditMu { args, reply }).unwrap();
     assert_eq!(last(&told), both, "{told}");
@@ -27963,26 +28054,26 @@ fn a_call_that_switches_the_tab_or_graph_says_so() {
         let paths = files.iter().map(|f| dir.join(f)).collect();
         output_files::ask(h, |reply| McpRequest::LoadData { paths, reply }).unwrap()
     };
-    on(&mut h, Tab::Autobk);
+    on(&mut h, Step::Background);
     std::fs::write(dir.join("one.dat"), CU_XMU).unwrap();
     let told = loaded(&mut h, &["one.dat"]);
     assert_eq!(last(&told), "switched: graph = \"XMU + BKG\"", "{told}");
-    on(&mut h, Tab::Feffit);
+    on(&mut h, Step::Fit);
     let told = loaded(&mut h, &["a.dat", "b.dat"]);
     assert_eq!(
         last(&told),
-        "switched: graph = \"XMU + BKG\"; not on screen: the Feffit tab is in front, \
-         set_tab \"Autobk\" shows this graph",
+        "switched: graph = \"XMU + BKG\"; not on screen: the Fit step is in front, \
+         set_tab \"Background\" shows this graph",
         "{told}"
     );
 
-    let feff = "switched: tab = \"Feff\"";
-    on(&mut h, Tab::Atoms);
+    let feff = "switched: step = \"Feff\"";
+    on(&mut h, Step::Atoms);
     let args = from_value(json!({})).unwrap();
     let told = output_files::ask(&mut h, |reply| McpRequest::BuildFeffInp { args, reply });
     let told = told.unwrap();
     assert_eq!(last(&told), feff, "{told}");
-    on(&mut h, Tab::Feffit);
+    on(&mut h, Step::Fit);
     h.state_mut().feff_inp = "TITLE no atoms\n".to_owned();
     let told = output_files::ask(&mut h, |reply| McpRequest::RunFeff {
         backend: None,
@@ -28188,9 +28279,9 @@ fn a_call_that_turns_on_show_all_says_so() {
     let files = [("cu.dat", CU_XMU), ("a.dat", CU_XMU), ("b.dat", CU_XMU)];
     let dir = folder("showall", &files);
     let mut h = harness();
-    let off = |h: &mut Ui, tab: Tab| {
+    let off = |h: &mut Ui, tab: Step| {
         let app = h.state_mut();
-        app.tab = tab;
+        app.step = tab;
         app.reduction.graph = GraphType::MuBkg;
         app.show_all_groups = false;
         app.feffit_show_all_fits = false;
@@ -28203,7 +28294,7 @@ fn a_call_that_turns_on_show_all_says_so() {
         let paths = files.iter().map(|f| dir.join(f)).collect();
         output_files::ask(h, |reply| McpRequest::LoadData { paths, reply }).unwrap()
     };
-    off(&mut h, Tab::Autobk);
+    off(&mut h, Step::Background);
     let told = loaded(&mut h, &["a.dat", "b.dat"]);
     assert_eq!(last(&told), all, "{told}");
     let told = loaded(&mut h, &["cu.dat"]);
@@ -28213,7 +28304,7 @@ fn a_call_that_turns_on_show_all_says_so() {
     let autobk = |reply| McpRequest::RunAutobk { reply };
     let multiple = |reply| McpRequest::RunMultiAutobk { reply };
     for run in [autobk as fn(_) -> _, multiple] {
-        off(&mut h, Tab::Autobk);
+        off(&mut h, Step::Background);
         let told = output_files::ask(&mut h, run).unwrap();
         assert_eq!(last(&told), all, "{told}");
         let told = output_files::ask(&mut h, run).unwrap();
@@ -28226,13 +28317,13 @@ fn a_call_that_turns_on_show_all_says_so() {
         output_files::ask(h, |reply| McpRequest::Athena { args, reply }).unwrap()
     };
     prj(&mut h, "save");
-    off(&mut h, Tab::Feffit);
+    off(&mut h, Step::Fit);
     h.state_mut().reduction.graph = GraphType::ChiR;
     let told = prj(&mut h, "open");
     assert_eq!(
         last(&told),
         format!(
-            "{all}; not on screen: the Feffit tab is in front, set_tab \"Autobk\" shows this graph"
+            "{all}; not on screen: the Fit step is in front, set_tab \"Background\" shows this graph"
         ),
         "{told}"
     );
@@ -28245,7 +28336,7 @@ fn a_call_that_turns_on_show_all_says_so() {
     let fit = |h: &mut Ui| {
         output_files::ask(h, |reply| McpRequest::RunFit { mode: None, reply }).unwrap()
     };
-    off(&mut h, Tab::Feffit);
+    off(&mut h, Step::Fit);
     let told = fit(&mut h);
     assert_eq!(last(&told), "switched: show all fits = true", "{told}");
     let told = fit(&mut h);
@@ -28266,7 +28357,7 @@ fn show_all_fits_of_the_feffit_tab_is_set_over_mcp() {
     let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
     let args = from_value(json!({ "path": format!("{data}/feff0001.dat") })).unwrap();
     h.state_mut().mcp_add_path(args).unwrap();
-    h.state_mut().tab = Tab::Feffit;
+    h.state_mut().step = Step::Fit;
     let mode = Some("fit".to_owned());
     output_files::ask(&mut h, |reply| McpRequest::RunFit { mode, reply }).unwrap();
 

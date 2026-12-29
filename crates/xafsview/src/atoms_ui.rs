@@ -1,4 +1,4 @@
-//! Phase-9 UI: the **Atoms** tab (crystal cell → `feff.inp`), the **Feff** tab
+//! Phase-9 UI: the **Atoms** step (crystal cell → `feff.inp`), the **Feff** step
 //! (edit `feff.inp` and run FEFF), and the **Plot Sites** 3D cluster viewer.
 //!
 //! All three share one `feff.inp` text buffer owned by the app: Atoms *writes*
@@ -8,7 +8,7 @@
 //! pipeline stays selectable — its `feff8l_*` binaries ship bundled under
 //! `assets/feff8l/<platform>/`); the 3D scene is `rsplot`'s [`SceneWidget`].
 //!
-//! **Scope note.** The Atoms tab *does* apply space-group symmetry: enter the
+//! **Scope note.** The Atoms step *does* apply space-group symmetry: enter the
 //! asymmetric unit plus the space-group number, and [`AtomsTab::build`] expands
 //! it to the full cell (`feffinp`'s `expand`, via the `spacegroup` feature)
 //! before building the cluster.
@@ -65,7 +65,7 @@ const EDGES: [(Edge, &str); 4] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Atoms tab: crystal cell → feff.inp
+// Atoms step: crystal cell → feff.inp
 // ---------------------------------------------------------------------------
 
 /// One editable cell-site row (element + fractional coordinates).
@@ -77,13 +77,13 @@ struct SiteRow {
     z: f64,
 }
 
-/// Signals the app should act after the Atoms tab renders.
+/// Signals the app should act after the Atoms step renders.
 pub enum AtomsAction {
-    /// A `feff.inp` was built into the shared buffer; switch to the Feff tab.
+    /// A `feff.inp` was built into the shared buffer; switch to the Feff step.
     BuiltFeffInp,
 }
 
-/// The **Atoms** tab state: a unit cell plus the absorber/edge/cluster choices.
+/// The **Atoms** step state: a unit cell plus the absorber/edge/cluster choices.
 pub struct AtomsTab {
     title: String,
     a: f64,
@@ -142,47 +142,55 @@ impl Default for AtomsTab {
 impl Work for AtomsTab {
     fn work(&self, _: &Groups) -> Vec<Made> {
         let typed = self.input_key() != Self::default().input_key();
-        let cell = typed.then_some(Made::One("the cell of the Atoms tab"));
+        let cell = typed.then_some(Made::One("the cell of the Atoms step"));
         cell.into_iter().collect()
     }
 }
 
 impl AtomsTab {
-    /// Render the Atoms tab. On "Build feff.inp" the generated input is written
-    /// into `feff_inp` and [`AtomsAction::BuiltFeffInp`] is returned.
-    pub fn ui(&mut self, ui: &mut egui::Ui, feff_inp: &mut String) -> Option<AtomsAction> {
-        let mut action = None;
-        ui.horizontal(|ui| {
-            ui.heading("Atoms");
-            ui.add_space(8.0);
-            ui.weak("Crystal cell + space group → feff.inp (enter the asymmetric unit)");
-        });
-        ui.separator();
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // Two balanced columns — the cell inputs left, the FEFF target
-                // settings and the build action right — instead of one narrow
-                // stack leaving the rest of the tab empty.
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(460.0);
-                        self.cell_column(ui);
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_width(360.0);
-                        action = self.feff_column(ui, feff_inp);
-                    });
-                });
-            });
-        });
-        action
+    /// The cell, the FEFF settings and "Build feff.inp", which writes the
+    /// generated input into `feff_inp` and returns [`AtomsAction::BuiltFeffInp`].
+    pub fn form(&mut self, ui: &mut egui::Ui, feff_inp: &mut String) -> Option<AtomsAction> {
+        ui.weak("Crystal cell + space group → feff.inp (enter the asymmetric unit)");
+        ui.add_space(4.0);
+        self.cell_fields(ui);
+        ui.add_space(8.0);
+        self.feff_fields(ui, feff_inp)
     }
 
-    /// Left column: the crystal cell — title, lattice, and the asymmetric-unit
+    /// Whether the last build was of what the fields show, and made a feff.inp.
+    pub fn is_built(&self) -> bool {
+        matches!(self.built.get(&self.input_key()), Some(Ok(_)))
+    }
+
+    /// Exactly what Build would write (same generator), so the cell can be tuned
+    /// without building.
+    pub fn preview(&mut self, ui: &mut egui::Ui) {
+        ui.strong("feff.inp preview");
+        let key = self.input_key();
+        if key != self.preview_key {
+            self.preview = self.generate().map(|(text, _status)| text);
+            self.preview_key = key;
+        }
+        match &self.preview {
+            Ok(text) => {
+                egui::ScrollArea::both()
+                    .id_salt("feff_inp_preview")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.monospace(text);
+                    });
+            }
+            Err(e) => {
+                ui.colored_label(RED, e);
+            }
+        }
+    }
+
+    /// The crystal cell — title, lattice, and the asymmetric-unit
     /// sites.
-    fn cell_column(&mut self, ui: &mut egui::Ui) {
+    fn cell_fields(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let name = rsplot::widget::form::label(ui, 36.0, "Title");
             ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(ui.available_width()))
@@ -268,12 +276,12 @@ impl AtomsTab {
         }
     }
 
-    /// Right column: the FEFF target — space group, edge, cluster size — and
+    /// The FEFF target — space group, edge, cluster size — and
     /// the build action with its status. The original labels the build
     /// "Execute"; renamed to say what it does. Reload (re-read atoms.inp from
     /// disk) has no file source for the structured builder, so it is omitted
     /// per the functional-only field rule.
-    fn feff_column(&mut self, ui: &mut egui::Ui, feff_inp: &mut String) -> Option<AtomsAction> {
+    fn feff_fields(&mut self, ui: &mut egui::Ui, feff_inp: &mut String) -> Option<AtomsAction> {
         let mut action = None;
         ui.horizontal(|ui| {
             let name = ui.label("Space group (No.)");
@@ -315,30 +323,6 @@ impl AtomsTab {
             None => {}
         }
 
-        // Live preview of exactly what Build would write (same generator), so
-        // the cell can be tuned without round-tripping through the Feff tab.
-        ui.add_space(8.0);
-        ui.strong("feff.inp preview");
-        if key != self.preview_key {
-            self.preview = self.generate().map(|(text, _status)| text);
-            self.preview_key = key;
-        }
-        match &self.preview {
-            Ok(text) => {
-                egui::ScrollArea::both()
-                    .id_salt("feff_inp_preview")
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        // Extend past the narrow column into the horizontal
-                        // scroll instead of wrapping the ATOMS rows.
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.monospace(text);
-                    });
-            }
-            Err(e) => {
-                ui.colored_label(RED, e);
-            }
-        }
         action
     }
 
@@ -567,7 +551,7 @@ fn wrap01(x: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Feff tab: edit feff.inp + run FEFF
+// Feff step: edit feff.inp + run FEFF
 // ---------------------------------------------------------------------------
 
 /// Which FEFF backend to run.
@@ -676,7 +660,7 @@ impl RunSummary {
     }
 }
 
-/// Signals the app should act after the Feff tab renders (the original Feff
+/// Signals the app should act after the Feff step renders (the original Feff
 /// form's "View Structure" button, which the tab itself can't honor — it touches
 /// the app-owned Plot Sites window).
 pub enum FeffAction {
@@ -686,7 +670,7 @@ pub enum FeffAction {
     Report(Result<String, String>),
 }
 
-/// The **Feff** tab state: the backend choice and the in-flight/last run.
+/// The **Feff** step state: the backend choice and the in-flight/last run.
 pub struct FeffTab {
     backend: BackendSel,
     running: bool,
@@ -713,27 +697,17 @@ impl Work for FeffTab {
 }
 
 impl FeffTab {
-    /// Render the Feff tab; edits `feff_inp` in place and can run FEFF. Returns a
-    /// [`FeffAction`] for what the app must service.
-    pub fn ui(
+    /// The files and the run of `feff_inp`. Returns a [`FeffAction`] for what the
+    /// app must service.
+    pub fn form(
         &mut self,
         ui: &mut egui::Ui,
         feff_inp: &mut String,
         work_dir: Option<&Path>,
     ) -> Option<FeffAction> {
-        self.poll();
         let mut action = None;
-
-        ui.horizontal(|ui| {
-            ui.heading("Feff");
-            ui.add_space(8.0);
-            ui.weak("Edit feff.inp and run FEFF → feffNNNN.dat");
-        });
-        ui.separator();
-
-        // Top: the input/output file handling + "Select Feff Version" selector
-        // (그림 1-2-5: Input file / Output path rows + version ring). The action
-        // buttons live in the bottom row below, as in the original form.
+        ui.weak("Edit feff.inp and run FEFF → feffNNNN.dat");
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Load…").clicked()
                 && let Some(path) = feff_inp_dialog(work_dir).pick_file()
@@ -747,73 +721,61 @@ impl FeffTab {
             {
                 action = Some(FeffAction::Report(save_feff_inp(&path, feff_inp)));
             }
-            ui.separator();
-            ui.label("Select Feff Version");
+        });
+        ui.add_space(8.0);
+        ui.label("Select Feff Version");
+        ui.horizontal(|ui| {
             ui.selectable_value(&mut self.backend, BackendSel::Feff10, "FEFF10 (in-process)");
             ui.selectable_value(&mut self.backend, BackendSel::Feff8l, "FEFF8L (external)");
         });
-
-        ui.separator();
-        // The editor fills the tab (a long feff.inp grows it), so the run status
-        // and the action row are pinned in a footer under it.
+        ui.add_space(8.0);
         let has_inp = !feff_inp.trim().is_empty();
-        let mut do_run = false;
-        crate::window::fill_with_footer(
-            ui,
-            "feff_tab",
-            self,
-            |s, ui| {
-                ui.scope(|ui| s.status_line(ui));
-                // Bottom action row (그림 1-2-5: Select Feff Version / View
-                // Structure / Execute), uniform width, with the run button as the
-                // amber primary action. The original labels it "Execute"; renamed
-                // to say what it does.
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if crate::widgets::action_enabled(
-                        ui,
-                        "View Structure",
-                        crate::widgets::ROW_BTN,
-                        has_inp,
-                    )
-                    .clicked()
-                    {
-                        action = Some(FeffAction::ViewStructure);
-                    }
-                    let can_run = !s.running && has_inp;
-                    if crate::widgets::primary(ui, "Run FEFF", crate::widgets::ROW_BTN, can_run)
-                        .on_hover_text("Run FEFF → feffNNNN.dat")
-                        .clicked()
-                    {
-                        do_run = true;
-                    }
-                    if s.running {
-                        ui.spinner();
-                        ui.label("running…");
-                        ui.ctx().request_repaint();
-                    }
-                });
-            },
-            |_, ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("feff_inp_editor")
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(feff_inp)
-                                .code_editor()
-                                .hint_text("Load a feff.inp, or build one on the Atoms tab.")
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(22),
-                        )
-                        .on_hover_text("feff.inp");
-                    });
-            },
-        );
-        if do_run {
-            self.start_run(feff_inp, work_dir);
-        }
-
+        // The original labels the run "Execute"; renamed to say what it does.
+        ui.horizontal(|ui| {
+            use crate::widgets::{self, ROW_BTN};
+            if widgets::action_enabled(ui, "View Structure", ROW_BTN, has_inp).clicked() {
+                action = Some(FeffAction::ViewStructure);
+            }
+            let can_run = !self.running && has_inp;
+            if widgets::primary(ui, "Run FEFF", ROW_BTN, can_run)
+                .on_hover_text("Run FEFF → feffNNNN.dat")
+                .clicked()
+            {
+                self.start_run(feff_inp, work_dir);
+            }
+            if self.running {
+                ui.spinner();
+                ui.label("running…");
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.add_space(8.0);
+        self.status_line(ui);
         action
+    }
+
+    /// The text of `feff_inp`, which the runs read.
+    pub fn editor(&self, ui: &mut egui::Ui, feff_inp: &mut String) {
+        // A line of the file stays one line however narrow the middle is.
+        let mut unwrapped = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let color = ui.visuals().widgets.inactive.text_color();
+            ui.fonts_mut(|f| f.layout_no_wrap(text.as_str().to_owned(), font, color))
+        };
+        egui::ScrollArea::both()
+            .id_salt("feff_inp_editor")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(feff_inp)
+                        .code_editor()
+                        .layouter(&mut unwrapped)
+                        .hint_text("Load a feff.inp, or build one on the Atoms step.")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(22),
+                )
+                .on_hover_text("feff.inp");
+            });
     }
 
     /// The last run's outcome (or "No run yet.").
@@ -920,7 +882,7 @@ impl FeffTab {
     }
 
     /// Drain a background run that has ended, if any.
-    fn poll(&mut self) {
+    pub fn poll(&mut self) {
         let Some(rx) = &self.rx else { return };
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -1347,7 +1309,7 @@ impl PlotSitesWindow {
         // View Path overlay (그림 1-4-2): pick a feffNNNN.dat path and
         // trace it as a red dotted route through its atoms.
         if self.paths.is_empty() {
-            ui.weak("Run FEFF (Feff tab) to enable View Path.");
+            ui.weak("Run FEFF (Feff step) to enable View Path.");
         } else {
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut self.view_path, "View Path").changed() {

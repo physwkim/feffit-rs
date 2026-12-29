@@ -1,4 +1,4 @@
-//! The Feffit tab in a project file, and the last fit of every group beside it.
+//! The Fit step in a project file, and the last fit of every group beside it.
 
 use feffit::project::{Attribute, Group, Member, Number, PlaceInList, ProjectError, Stored};
 use feffit::record;

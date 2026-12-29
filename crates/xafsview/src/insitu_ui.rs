@@ -742,7 +742,7 @@ fn told(fit: &crate::peakfit::PeakFit) -> String {
 
 /// What the In-situ window needs the app to do this frame.
 pub enum InsituAction {
-    /// Re-run AUTOBK with the current Autobk-tab parameters (the same run
+    /// Re-run AUTOBK with the current reduction parameters (the same run
     /// Autobk Start does — those parameters live on the app, not here), then
     /// rebuild the map from the re-reduced groups.
     ReduceAndBuild,
@@ -1058,7 +1058,7 @@ impl InsituWindow {
 
     /// Render the window over `groups`. Returns
     /// [`InsituAction::ReduceAndBuild`] when the user asks for a re-reduce:
-    /// the reduction parameters live on the app's Autobk tab, so the app runs
+    /// the reduction parameters live on the app's steps, so the app runs
     /// the reduction and calls [`Self::build_from_groups`] back.
     pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) -> Option<InsituAction> {
         if !self.open {
@@ -1151,12 +1151,12 @@ impl InsituWindow {
             {
                 self.build_from_groups(groups);
             }
-            // Parameter changes on the Autobk tab need a re-reduce before the
+            // Parameter changes on the steps need a re-reduce before the
             // map reflects them; this closes that round-trip in one click.
             if ui
                 .add_enabled(!groups.is_empty(), egui::Button::new("Re-reduce & build"))
                 .on_hover_text(
-                    "Re-run AUTOBK with the current Autobk-tab parameters \
+                    "Re-run AUTOBK with the current reduction parameters \
                      (the same run Autobk Start does), \
                      then rebuild the map",
                 )

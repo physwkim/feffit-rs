@@ -128,15 +128,21 @@ impl Program {
         let mut other = Self::started(self.app().session.folders.clone());
         other.open(root);
         let app = other.bench.h.state_mut();
-        (app.tab, app.show_all_groups) = (self.app().tab, self.app().show_all_groups);
+        (app.step, app.show_all_groups) = (self.app().step, self.app().show_all_groups);
         other
     }
 
-    fn picture(&mut self, tab: Tab, window: Option<&str>) -> Vec<u8> {
+    fn picture(&mut self, tab: Step, window: Option<&str>) -> Vec<u8> {
         let bench = &mut self.bench;
         bench.set_windows(false);
         let app = bench.h.state_mut();
-        let was = std::mem::replace(&mut app.tab, tab);
+        let was = std::mem::replace(&mut app.step, tab);
+        // The drawer is under every step; it is drawn once each way.
+        app.drawer = match tab {
+            Step::Paths => Some(Drawer::Result),
+            Step::Fit => Some(Drawer::Report),
+            _ => None,
+        };
         if let Some(name) = window {
             *app.mcp_window_slot(name).unwrap().0 = true;
         }
@@ -146,7 +152,7 @@ impl Program {
         }
         let picture = bench.h.render().unwrap().into_raw();
         bench.set_windows(false);
-        bench.h.state_mut().tab = was;
+        (bench.h.state_mut().step, bench.h.state_mut().drawer) = (was, None);
         picture
     }
 }
@@ -160,21 +166,22 @@ pub(super) fn difference(a: &Group, b: &Group) -> Option<String> {
 }
 
 /// The windows and tabs that draw what a file has of them.
-const DRAWN: [(Tab, Option<&str>); 10] = [
-    (Tab::Autobk, None),
-    (Tab::Feffit, None),
-    (Tab::Atoms, None),
-    (Tab::Folders, Some("wavelet")),
-    (Tab::Folders, Some("mback")),
-    (Tab::Folders, Some("lcf")),
-    (Tab::Folders, Some("pca")),
-    (Tab::Folders, Some("peak_fit")),
-    (Tab::Folders, Some("insitu_map")),
-    (Tab::Folders, Some("plot_data")),
+const DRAWN: [(Step, Option<&str>); 11] = [
+    (Step::Background, None),
+    (Step::Paths, None),
+    (Step::Fit, None),
+    (Step::Atoms, None),
+    (Step::Folders, Some("wavelet")),
+    (Step::Folders, Some("mback")),
+    (Step::Folders, Some("lcf")),
+    (Step::Folders, Some("pca")),
+    (Step::Folders, Some("peak_fit")),
+    (Step::Folders, Some("insitu_map")),
+    (Step::Folders, Some("plot_data")),
 ];
 
 /// What the two save, say, list and, on `views`, draw is the same.
-fn assert_same(one: &mut Program, other: &mut Program, views: &[(Tab, Option<&str>)]) {
+fn assert_same(one: &mut Program, other: &mut Program, views: &[(Step, Option<&str>)]) {
     assert_eq!(difference(&one.file(), &other.file()), None);
 
     let [a, b] = [&mut *one, other].map(|program| {
@@ -445,7 +452,7 @@ fn nothing_is_left_of_the_session_before() {
         let bench = &mut program.bench;
         let mut refused = Vec::new();
         for (tool, args) in bench.examples() {
-            bench.h.state_mut().tab = Tab::Autobk;
+            bench.h.state_mut().step = Step::Background;
             if bench.call_and_undo(tool, &args).is_err() {
                 refused.push(tool);
             }
@@ -472,7 +479,7 @@ fn nothing_is_left_of_the_session_before() {
         let around = |program: &Program| {
             let app = program.app();
             let prefs = serde_json::to_string(&Prefs::capture(app)).unwrap();
-            let mut program = String::from(app.tab.label());
+            let mut program = String::from(app.step.label());
             program.push_str(&prefs);
             program
         };
@@ -487,12 +494,12 @@ fn nothing_is_left_of_the_session_before() {
         let mut other = Program::started(program.app().session.folders.clone());
         look(&mut other);
         other.open(&root);
-        other.bench.h.state_mut().tab = program.app().tab;
+        other.bench.h.state_mut().step = program.app().step;
         other.bench.h.state_mut().show_all_groups = program.app().show_all_groups;
         let said = |program: &Program| program.app().status.text(None);
         assert_eq!(said(&program), said(&other));
-        let views = Tab::ALL.map(|tab| (tab, None)).into_iter();
-        let windows = crate::mcp::GRAPH_WINDOWS.map(|name| (Tab::Folders, Some(name)));
+        let views = Step::ALL.map(|step| (step, None)).into_iter();
+        let windows = crate::mcp::GRAPH_WINDOWS.map(|name| (Step::Folders, Some(name)));
         let views: Vec<_> = views.chain(windows).collect();
         assert_same(&mut program, &mut other, &views);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
@@ -620,7 +627,7 @@ fn nothing_under_way_lands_in_the_project_opened() {
         let check = |program: &mut Program, under_way: &str| {
             settle(&mut program.bench.h);
             program.bench.set_windows(false);
-            program.bench.h.state_mut().tab = Tab::Autobk;
+            program.bench.h.state_mut().step = Step::Background;
             assert_eq!(difference(&program.file(), &root), None, "{under_way}");
             let now = program.bench.everything();
             assert_eq!(changed(&everything, &now), "", "{under_way}");
@@ -685,7 +692,7 @@ fn a_text_field_does_not_take_back_what_was_opened() {
         let mut program = Program::started(Folders::default());
         program.bench.h.state_mut().feff_inp = "TITLE opened\n".to_owned();
         let root = program.file();
-        program.bench.h.state_mut().tab = Tab::Feff;
+        program.bench.h.state_mut().step = Step::Feff;
         program.bench.h.state_mut().feff_inp = "TITLE before\n".to_owned();
         let h = &mut program.bench.h;
         h.step();
@@ -706,7 +713,7 @@ fn a_text_field_does_not_take_back_what_was_opened() {
     });
 }
 
-/// How many fits it has, and how many groups the last run of the Feffit tab and
+/// How many fits it has, and how many groups the last run of the Fit step and
 /// that of the batch.
 fn fits(root: &Group) -> [usize; 3] {
     let fits = match root.member("project/feffit_fits/groups") {
@@ -730,7 +737,7 @@ fn fits(root: &Group) -> [usize; 3] {
 fn every_group_has_its_own_last_fit() {
     fn shown(program: &mut Program) -> [String; 3] {
         let h = &mut program.bench.h;
-        h.state_mut().tab = Tab::FeffitTxt;
+        h.state_mut().drawer = Some(Drawer::Report);
         h.state_mut().session.current = Some(1);
         h.run();
         [0, 1, 2].map(|i| {

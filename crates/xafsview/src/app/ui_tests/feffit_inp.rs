@@ -1,4 +1,4 @@
-//! What the Feffit tab holds of a `feffit.inp`, and what of it is said to be
+//! What the Fit step holds of a `feffit.inp`, and what of it is said to be
 //! left out.
 
 use serde_json::json;
@@ -460,11 +460,11 @@ fn a_feffit_inp_of_a_model_the_tab_cannot_hold_is_refused_with_its_line() {
     let want = held(&mut tab);
     let of_all = "a path is numbered by a whole number";
     for (line, why) in [
-        ("next data set", "the tab holds one data set"),
-        ("NEXT", "the tab holds one data set"),
+        ("next data set", "XAFSView holds one data set"),
+        ("NEXT", "XAFSView holds one data set"),
         ("include more.inp", "a file it includes is not read"),
         ("include: more.inp", "a file it includes is not read"),
-        ("local x = 0.1", "the tab has no local variables"),
+        ("local x = 0.1", "XAFSView has no local variables"),
         ("path 2.5 feff0002.dat", of_all),
         ("path feff0002.dat", of_all),
         ("e0 one enot", of_all),
@@ -518,7 +518,7 @@ fn a_line_of_a_feffit_inp_that_is_not_read_is_told() {
         ),
         (
             "iwindo = 2",
-            "The line \"iwindo = 2\": iwindo is not read, as the tab knows only 1, the Hanning \
+            "The line \"iwindo = 2\": iwindo is not read, as XAFSView knows only 1, the Hanning \
              window.",
         ),
         ("guess more", "The line \"guess more\": guess is not read."),

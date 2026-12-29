@@ -241,7 +241,7 @@ impl SetE0Window {
         Vec::new()
     }
 
-    /// The Autobk tab's E0 menu: set the current group's E0 by `method`.
+    /// The reduction steps' E0 menu: set the current group's E0 by `method`.
     pub fn set_current(
         &mut self,
         groups: &Groups,

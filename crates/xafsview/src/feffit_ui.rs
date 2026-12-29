@@ -1,8 +1,8 @@
-//! The FEFFIT tab: load Feff path files, define global fit variables and
+//! The Paths and the Fit step: load Feff path files, define global fit variables and
 //! per-path parameter expressions, run the [`feffit`](fn@feffit::feffit) fit against the current
 //! group's `chi(k)`, and display the statistics and a data-vs-model curve.
 //!
-//! Following the rest of the GUI, [`FeffitUi::controls`] only *collects* the
+//! Following the rest of the GUI, its forms only *collect* the
 //! user's intent into a [`FeffitAction`] for the actions that need app-owned
 //! resources (a file dialog, the current group's data); list/table edits it
 //! applies to itself directly. The actual fit assembly lives in
@@ -45,8 +45,6 @@ pub enum FeffitAction {
     AddPath,
     /// Run the fit against the current group's `chi(k)`.
     Run,
-    /// Redraw the data-vs-model plot (the plot space/part changed).
-    Replot,
     /// Open the Plot Data overlay window for the fit's group (the original's
     /// "Send to plot data").
     SendToPlotData,
@@ -684,9 +682,9 @@ const WORDS: &[(&str, Word)] = &[
     ("cormin rlast", Word::Idle),
     ("title id", Word::Text),
     ("end quit", Word::End),
-    ("next", Word::Refused("the tab holds one data set")),
+    ("next", Word::Refused("XAFSView holds one data set")),
     ("include", Word::Refused("a file it includes is not read")),
-    ("local", Word::Refused("the tab has no local variables")),
+    ("local", Word::Refused("XAFSView has no local variables")),
 ];
 
 fn word_of(name: &str) -> Option<&'static Word> {
@@ -910,7 +908,7 @@ impl FeffitInp {
 
     fn set_iwindo(&mut self, text: &str) -> Read {
         if number::<i32>(text)? != 1 {
-            return Err("is not read, as the tab knows only 1, the Hanning window".to_owned());
+            return Err("is not read, as XAFSView knows only 1, the Hanning window".to_owned());
         }
         self.iwindo = Some(1);
         Ok(None)
@@ -1839,7 +1837,7 @@ impl FitInputs {
     }
 }
 
-/// FEFFIT tab state: the path list, the variables, the transform, the plot
+/// State of the Paths and the Fit step: the path list, the variables, the transform, the plot
 /// selection, and the last fit of every group.
 pub struct FeffitUi {
     paths: Vec<PathRow>,
@@ -1873,7 +1871,7 @@ pub struct FeffitUi {
     followed: Option<Stamp>,
     /// When set, draw a draggable FT-window band on the graph so the current
     /// graph's range — kmin/kmax on the k / q / K+Q graphs, rmin/rmax on the R
-    /// graph — can be set by dragging its edges. Off by default; the Autobk tab
+    /// graph — can be set by dragging its edges. Off by default; the reduction steps
     /// carries the same toggle. See [`range_window`](Self::range_window).
     pub show_range: bool,
 }
@@ -1996,7 +1994,7 @@ impl FeffitUi {
     /// the reverse R-window (rmin/rmax) on the R graph. Paired with
     /// [`set_range_window`](Self::set_range_window), this lets the
     /// kmin/kmax/rmin/rmax fields be set by dragging the band — the Feffit twin
-    /// of the Autobk tab's FT-window band.
+    /// of the reduction steps' FT-window band.
     pub fn range_window(&self) -> (f64, f64) {
         match self.space {
             PlotSpace::R => (self.ft.rmin, self.ft.rmax),
@@ -2599,6 +2597,12 @@ impl FeffitUi {
         self.user_funcs != Self::default().user_funcs
     }
 
+    /// How many of the paths the fit uses, and how many there are.
+    pub fn path_counts(&self) -> (usize, usize) {
+        let used = self.paths.iter().filter(|p| p.enabled).count();
+        (used, self.paths.len())
+    }
+
     /// Whether any enabled path is loaded (the fit needs at least one).
     pub fn has_enabled_path(&self) -> bool {
         self.paths.iter().any(|p| p.enabled)
@@ -2614,88 +2618,9 @@ impl FeffitUi {
         Ok(self.fit_inputs().told(&ran?))
     }
 
-    /// Render the control column. Returns a [`FeffitAction`] for app-owned work.
-    ///
-    /// `show_all_fits` is the app-level "overlay every fitted group" flag (the
-    /// AUTOBK "Show all groups" twin); its checkbox lives in the Graph section
-    /// and is shown only when more than one group is loaded.
-    pub fn controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        show_all_fits: &mut bool,
-        groups: &Groups,
-        current: Option<usize>,
-    ) -> Option<FeffitAction> {
+    /// The path list and the selected path's parameters.
+    pub fn paths_form(&mut self, ui: &mut egui::Ui) -> Option<FeffitAction> {
         let mut action = None;
-
-        ui.heading("Feffit");
-
-        // --- Head param. (k/R Fourier-transform window) -------------------
-        // Original XAFSView "Head param." block: kmin/rmin, kmax/rmax, dk/dr,
-        // kweight/fit-space, k-window/R-window — two transform columns per row.
-        rsplot::widget::form::group(ui, |ui| {
-            ui.strong("Transform");
-            egui::Grid::new("feffit_head")
-                .num_columns(4)
-                .min_col_width(crate::widgets::NUM_FIELD_W)
-                .spacing([6.0, 4.0])
-                .show(ui, |ui| {
-                    crate::widgets::uniform_num_fields(ui);
-                    let name = ui.label("kmin");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN.range).speed(0.1))
-                        .labelled_by(name.id);
-                    let name = ui.label("rmin");
-                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN.range).speed(0.05))
-                        .labelled_by(name.id);
-                    ui.end_row();
-                    let name = ui.label("kmax");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX.range).speed(0.1))
-                        .labelled_by(name.id);
-                    let name = ui.label("rmax");
-                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX.range).speed(0.05))
-                        .labelled_by(name.id);
-                    ui.end_row();
-                    let name = ui.label("dk");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK.range).speed(0.1))
-                        .labelled_by(name.id);
-                    let name = ui.label("dr");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR.range).speed(0.05))
-                        .labelled_by(name.id);
-                    ui.end_row();
-                    let name = ui.label("kweight");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT.range))
-                        .labelled_by(name.id);
-                    ui.label("fit space");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::K, "k");
-                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::R, "R");
-                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::Q, "q");
-                    });
-                    ui.end_row();
-                    let name = ui.label("k window");
-                    window_combo(ui, "feffit_kwin", &mut self.ft.kwindow).labelled_by(name.id);
-                    let name = ui.label("R window");
-                    window_combo(ui, "feffit_rwin", &mut self.ft.rwindow).labelled_by(name.id);
-                    ui.end_row();
-                    // Fit mode (the original's "Fit" dropdown: fit / no fit /
-                    // only FT) — a grid row, so it shares the label column.
-                    let name = ui.label("Fit").on_hover_text(
-                        "Run: No fit = forward model preview; Only FT = transform data; \
-                         Fit = least-squares fit",
-                    );
-                    egui::ComboBox::from_id_salt("feffit_fit_mode")
-                        .selected_text(self.fit_mode.label())
-                        .show_ui(ui, |ui| {
-                            for m in FitMode::ALL {
-                                ui.selectable_value(&mut self.fit_mode, m, m.label());
-                            }
-                        })
-                        .response
-                        .labelled_by(name.id);
-                    ui.end_row();
-                });
-        });
-
         // --- Paths (path list + the selected path's specs) -----------------
         // The original navigates paths with a "Path index" spinner showing one
         // block at a time; a list replaces it so every loaded path — its enable
@@ -2861,6 +2786,76 @@ impl FeffitUi {
                 }
             }
         });
+        action
+    }
+
+    /// The transform the fit is made in, and its variables.
+    pub fn fit_form(&mut self, ui: &mut egui::Ui) {
+        // --- Head param. (k/R Fourier-transform window) -------------------
+        // Original XAFSView "Head param." block: kmin/rmin, kmax/rmax, dk/dr,
+        // kweight/fit-space, k-window/R-window — two transform columns per row.
+        rsplot::widget::form::group(ui, |ui| {
+            ui.strong("Transform");
+            egui::Grid::new("feffit_head")
+                .num_columns(4)
+                .min_col_width(crate::widgets::NUM_FIELD_W)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    crate::widgets::uniform_num_fields(ui);
+                    let name = ui.label("kmin");
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN.range).speed(0.1))
+                        .labelled_by(name.id);
+                    let name = ui.label("rmin");
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN.range).speed(0.05))
+                        .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("kmax");
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX.range).speed(0.1))
+                        .labelled_by(name.id);
+                    let name = ui.label("rmax");
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX.range).speed(0.05))
+                        .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("dk");
+                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK.range).speed(0.1))
+                        .labelled_by(name.id);
+                    let name = ui.label("dr");
+                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR.range).speed(0.05))
+                        .labelled_by(name.id);
+                    ui.end_row();
+                    let name = ui.label("kweight");
+                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT.range))
+                        .labelled_by(name.id);
+                    ui.label("fit space");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::K, "k");
+                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::R, "R");
+                        ui.selectable_value(&mut self.ft.fitspace, FitSpace::Q, "q");
+                    });
+                    ui.end_row();
+                    let name = ui.label("k window");
+                    window_combo(ui, "feffit_kwin", &mut self.ft.kwindow).labelled_by(name.id);
+                    let name = ui.label("R window");
+                    window_combo(ui, "feffit_rwin", &mut self.ft.rwindow).labelled_by(name.id);
+                    ui.end_row();
+                    // Fit mode (the original's "Fit" dropdown: fit / no fit /
+                    // only FT) — a grid row, so it shares the label column.
+                    let name = ui.label("Fit").on_hover_text(
+                        "Run: No fit = forward model preview; Only FT = transform data; \
+                         Fit = least-squares fit",
+                    );
+                    egui::ComboBox::from_id_salt("feffit_fit_mode")
+                        .selected_text(self.fit_mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in FitMode::ALL {
+                                ui.selectable_value(&mut self.fit_mode, m, m.label());
+                            }
+                        })
+                        .response
+                        .labelled_by(name.id);
+                    ui.end_row();
+                });
+        });
 
         // --- Global variables ---------------------------------------------
         rsplot::widget::form::group(ui, |ui| {
@@ -2990,114 +2985,119 @@ impl FeffitUi {
                     .hint_text("%set name = expr"),
             );
         });
+    }
 
-        // --- Graph (item / component / all-fits overlay) ------------------
-        rsplot::widget::form::group(ui, |ui| {
-            ui.strong("Graph");
-            // Shared label column of the two selector rows ("Graph item" is
-            // the widest label).
-            const GRAPH_LABEL_W: f32 = 70.0;
-            ui.horizontal(|ui| {
-                rsplot::widget::form::label(ui, GRAPH_LABEL_W, "Graph item");
-                for (s, lbl) in [
-                    (PlotSpace::Q, "Q"),
-                    (PlotSpace::R, "R"),
-                    (PlotSpace::K, "K"),
-                    (PlotSpace::KQ, "K+Q"),
-                ] {
-                    if ui.selectable_value(&mut self.space, s, lbl).clicked() {
-                        action.get_or_insert(FeffitAction::Replot);
-                    }
-                }
-            });
-            // The part selector drives R/Q (and the q half of K+Q); pure k
-            // ignores it. The original labels this "Graph type", which collides
-            // with the Autobk tab's curve-kind selector of the same name;
-            // "Component" says what Re/Im/Am/Ph are — components of complex χ.
-            let complex = (self.space != PlotSpace::K).then_some(());
-            when_some(ui, complex, |ui, ()| {
-                ui.horizontal(|ui| {
-                    rsplot::widget::form::label(ui, GRAPH_LABEL_W, "Component");
-                    for (p, lbl) in [
-                        (PlotPart::Re, "Re"),
-                        (PlotPart::Im, "Im"),
-                        (PlotPart::Mag, "Am"),
-                        (PlotPart::Pha, "Ph"),
-                    ] {
-                        if ui.selectable_value(&mut self.part, p, lbl).clicked() {
-                            action.get_or_insert(FeffitAction::Replot);
-                        }
-                    }
-                });
-            });
-            // A draggable FT-window band so the range can be set on the graph:
-            // kmin/kmax on the k / q graphs, rmin/rmax on the R graph. Off by
-            // default (the Autobk tab carries the same toggle).
+    /// What the graph draws of the fit. `show_all_fits` overlays every fitted
+    /// group, where there is more than one.
+    pub fn graph_row(&mut self, ui: &mut egui::Ui, show_all_fits: Option<&mut bool>) {
+        ui.horizontal(|ui| {
+            ui.label("Graph item");
+            for (s, lbl) in [
+                (PlotSpace::Q, "Q"),
+                (PlotSpace::R, "R"),
+                (PlotSpace::K, "K"),
+                (PlotSpace::KQ, "K+Q"),
+            ] {
+                ui.selectable_value(&mut self.space, s, lbl);
+            }
+            ui.separator();
             ui.checkbox(&mut self.show_range, "Show k/R range")
                 .on_hover_text(
                     "Drag the kmin/kmax (k / q graph) or rmin/rmax (R graph) \
                      FT-window band on the graph to set the range",
                 );
-            // The Feffit twin of AUTOBK's "Show all groups".
-            if groups.len() > 1
-                && ui
-                    .checkbox(show_all_fits, "Show all fits")
-                    .on_hover_text(
-                        "Overlay every checked group's fit on the graph \
-                     (the Feffit twin of AUTOBK's \"Show all groups\")",
-                    )
-                    .changed()
-            {
-                action.get_or_insert(FeffitAction::Replot);
-            }
         });
-
-        // --- Results (fit statistics + report pop-ups) --------------------
-        rsplot::widget::form::group(ui, |ui| {
-            // The results name the group they were fitted on: the box outlives
-            // a switch to a current group that has none.
-            let fit = self.shown_fit();
-            let placed = fit.and_then(|fit| Some((groups.place(fit.of)?, fit)));
-            ui.horizontal(|ui| {
-                ui.strong("Results");
-                if let Some((i, _)) = placed {
-                    ui.weak(format!("— {}", groups[i].label));
+        ui.horizontal(|ui| {
+            // Drives R/Q and the q half of K+Q; pure k ignores it.
+            let complex = (self.space != PlotSpace::K).then_some(());
+            when_some(ui, complex, |ui, ()| {
+                ui.label("Component");
+                for (p, lbl) in [
+                    (PlotPart::Re, "Re"),
+                    (PlotPart::Im, "Im"),
+                    (PlotPart::Mag, "Am"),
+                    (PlotPart::Pha, "Ph"),
+                ] {
+                    ui.selectable_value(&mut self.part, p, lbl);
                 }
             });
-            let other = placed.filter(|(i, _)| Some(*i) != current);
-            when_some(ui, other, |ui, (i, _)| {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "⚠ Run on {}; the current group is {} — Run to refresh.",
-                        groups[i].label,
-                        current.map_or("none", |i| groups[i].label.as_str())
-                    ),
+            when_some(ui, show_all_fits, |ui, show_all_fits| {
+                when_some(ui, complex, |ui, ()| ui.separator());
+                ui.checkbox(show_all_fits, "Show all fits").on_hover_text(
+                    "Overlay every checked group's fit on the graph \
+                     (the fit's twin of \"Show all groups\")",
                 );
             });
-            let changed = placed.filter(|(i, fit)| !fit.is_of(groups, *i));
-            when_some(ui, changed, |ui, (i, _)| {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "⚠ χ(k) of {} changed since this run — Run to refresh.",
-                        groups[i].label
-                    ),
-                );
+        });
+    }
+
+    /// What keeps the fit on the screen from being the one a run would make now
+    /// of the `current` group: it was made of another, or its χ(k) or the
+    /// settings were changed since. And why there is none.
+    pub fn warnings(&self, groups: &Groups, current: Option<usize>) -> [Option<String>; 4] {
+        let fit = self.shown_fit();
+        let placed = fit.and_then(|fit| Some((groups.place(fit.of)?, fit)));
+        let other = placed.filter(|(i, _)| Some(*i) != current).map(|(i, _)| {
+            format!(
+                "⚠ Run on {}; the current group is {} — Run to refresh.",
+                groups[i].label,
+                current.map_or("none", |i| groups[i].label.as_str())
+            )
+        });
+        let changed = placed.filter(|(i, fit)| !fit.is_of(groups, *i));
+        let changed = changed.map(|(i, _)| {
+            format!(
+                "⚠ χ(k) of {} changed since this run — Run to refresh.",
+                groups[i].label
+            )
+        });
+        let stale = (self.result_is_stale())
+            .then(|| "⚠ Parameters changed since this run — Run to refresh.".to_owned());
+        let failed = (fit.and_then(GroupFit::failure)).map(|why| format!("Not fitted: {why}"));
+        [other, changed, stale, failed]
+    }
+
+    /// The numbers of the fit on the screen, next to the buttons for its reports.
+    pub fn results(&mut self, ui: &mut egui::Ui, groups: &Groups, warnings: &[Option<String>]) {
+        // The results name the group they were fitted on: they outlive a switch
+        // to a current group that has none.
+        let of = (self.shown_fit()).and_then(|fit| groups.place(fit.of));
+        ui.horizontal(|ui| {
+            ui.strong("Results");
+            when_some(ui, of, |ui, i| {
+                ui.weak(format!("— {}", groups[i].label));
             });
-            // Freshness: the graph and the numbers below are the *last* run's; warn
-            // when the inputs were edited since, so they are not read as the
-            // current parameters' outcome.
-            when_some(ui, self.result_is_stale().then_some(()), |ui, ()| {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "⚠ Parameters changed since this run — Run to refresh.",
-                );
+            for (kind, needs_fit) in [
+                (ReportKind::Correlations, true),
+                (ReportKind::FitValues, true),
+                (ReportKind::FixValues, false),
+                (ReportKind::FeffitSumm, true),
+                (ReportKind::PathSumm, true),
+                (ReportKind::ResultsSumm, true),
+            ] {
+                let enabled = !needs_fit || self.result().is_some();
+                if ui
+                    .add_enabled(enabled, egui::Button::new(kind.title()))
+                    .clicked()
+                {
+                    self.report_view = Some(kind);
+                }
+            }
+        });
+        for warning in warnings {
+            when_some(ui, warning.as_ref(), |ui, warning| {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
             });
-            when_some(ui, fit.and_then(GroupFit::failure), |ui, why| {
-                ui.colored_label(crate::plot::RED, format!("Not fitted: {why}"));
-            });
-            when_some(ui, self.result(), |ui, res| {
+        }
+        let Some(res) = self.result() else {
+            return;
+        };
+        when_some(ui, no_errors(res), |ui, why| {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {why}"));
+        });
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
                 ui.strong("Feffit out data");
                 egui::Grid::new("feffit_stats")
                     .num_columns(2)
@@ -3121,10 +3121,9 @@ impl FeffitUi {
                         stat_row(ui, "AIC", res.aic);
                         stat_row(ui, "BIC", res.bic);
                     });
-                when_some(ui, no_errors(res), |ui, why| {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {why}"));
-                });
-                ui.add_space(4.0);
+            });
+            ui.add_space(24.0);
+            ui.vertical(|ui| {
                 ui.strong("Best-fit variables");
                 egui::Grid::new("feffit_best")
                     .num_columns(2)
@@ -3143,45 +3142,51 @@ impl FeffitUi {
                         }
                     });
             });
-
-            // --- View … result reports (the original's "Feffit out data" buttons) -
-            ui.add_space(4.0);
-            ui.label("View");
-            ui.horizontal_wrapped(|ui| {
-                // Most reports need a fit result; "Fix values" reads the parameter
-                // table, so it is always available.
-                let have = self.result().is_some();
-                for (kind, enabled) in [
-                    (ReportKind::Correlations, have),
-                    (ReportKind::FitValues, have),
-                    (ReportKind::FixValues, true),
-                    (ReportKind::FeffitSumm, have),
-                    (ReportKind::PathSumm, have),
-                    (ReportKind::ResultsSumm, have),
-                ] {
-                    if ui
-                        .add_enabled(enabled, egui::Button::new(kind.title()))
-                        .clicked()
-                    {
-                        self.report_view = Some(kind);
-                    }
-                }
-            });
         });
+    }
 
-        // The selected report's pop-up text window (one shared, re-titled window).
+    /// The plain-text report of the fit on the screen (the original's
+    /// Feffit_txt).
+    pub fn report(&self, ui: &mut egui::Ui) {
+        let Some(fit) = self.shown_fit() else {
+            ui.weak("Run a fit on the Fit step to see the report.");
+            return;
+        };
+        ui.weak(format!(
+            "Text report of the last FEFFIT fit of {}",
+            fit.label
+        ));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.report_text().as_str())
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY),
+        );
+    }
+
+    /// The text windows opened from the results and from the buttons under the
+    /// form.
+    pub fn pop_ups(&mut self, ctx: &egui::Context) {
         if let Some(kind) = self.report_view {
             let text = self.report_for(kind);
-            if !text_window(ui, "feffit_report", kind.title(), &text) {
+            if !text_window(ctx, "feffit_report", kind.title(), &text) {
                 self.report_view = None;
             }
         }
-
-        action
+        // The ad-hoc text pop-up (loaded result file / log).
+        let still_open = match &self.text_view {
+            Some(TextView::Log) => text_window(ctx, "feffit_text", "Feffit log", &self.log_text()),
+            Some(TextView::File { name, text }) => {
+                text_window(ctx, "feffit_text", &format!("Loaded: {name}"), text)
+            }
+            None => false,
+        };
+        if !still_open {
+            self.text_view = None;
+        }
     }
 
     /// The action rows (Run / Send, then the file row), rendered by the app in
-    /// a panel pinned below the scrolling controls — like the Autobk tab's
+    /// a panel pinned below the scrolling controls — like the reduction steps'
     /// Start row — so the primary Run stays visible however long the form is.
     pub fn action_row(&mut self, ui: &mut egui::Ui) -> Option<FeffitAction> {
         use crate::widgets::{self, ROW_BTN};
@@ -3227,32 +3232,20 @@ impl FeffitUi {
             }
         });
 
-        // The ad-hoc text pop-up (loaded result file / log).
-        let still_open = match &self.text_view {
-            Some(TextView::Log) => text_window(ui, "feffit_text", "Feffit log", &self.log_text()),
-            Some(TextView::File { name, text }) => {
-                text_window(ui, "feffit_text", &format!("Loaded: {name}"), text)
-            }
-            None => false,
-        };
-        if !still_open {
-            self.text_view = None;
-        }
-
         action
     }
 }
 
 /// Render a titled, scrollable, monospace text pop-up. Returns whether the
 /// window is still open (the user may have closed it via the title-bar ✕).
-fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
+fn text_window(ctx: &egui::Context, id: &str, title: &str, body: &str) -> bool {
     let mut open = true;
     egui::Window::new(title)
         .id(egui::Id::unique(id))
         .open(&mut open)
         .resizable(true)
         .default_size([440.0, 340.0])
-        .show(ui.ctx(), |ui| {
+        .show(ctx, |ui| {
             egui::ScrollArea::both().show(ui, |ui| {
                 ui.add(
                     egui::Label::new(egui::RichText::new(body).monospace())
@@ -3423,7 +3416,7 @@ mod tests {
     pub(super) const FEFF0001: &str = include_str!("../../feffit/tests/data/feff0001.dat");
     pub(super) const FEFF0002: &str = include_str!("../../feffit/tests/data/feff0002.dat");
 
-    /// Reduce cu.xmu to (k, chi) the same way the Autobk tab does.
+    /// Reduce cu.xmu to (k, chi) the same way the reduction steps do.
     pub(super) fn cu_kchi() -> (Vec<f64>, Vec<f64>) {
         let cf = ColumnFile::from_text(CU_XMU).expect("parse cu.xmu");
         let (energy, mu) = build_mu(
@@ -4197,7 +4190,7 @@ mod tests {
         fit.ft.kmax = 22.0;
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, f: &mut FeffitUi| {
-                f.controls(ui, &mut false, &Groups::default(), None);
+                f.fit_form(ui);
             },
             fit,
         );

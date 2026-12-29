@@ -1,4 +1,4 @@
-//! The Atoms and Feff tabs in a project file: the cell, and the backend with the
+//! The Atoms and Feff steps in a project file: the cell, and the backend with the
 //! last run that succeeded.
 
 use std::sync::Arc;
@@ -243,7 +243,8 @@ mod tests {
         }
 
         fn shown(&mut self, ui: &mut egui::Ui, _: &Session) {
-            self.ui(ui, &mut String::new());
+            self.form(ui, &mut String::new());
+            self.preview(ui);
         }
     }
 
@@ -253,7 +254,9 @@ mod tests {
         }
 
         fn shown(&mut self, ui: &mut egui::Ui, _: &Session) {
-            self.ui(ui, &mut "TITLE".to_owned(), None);
+            let mut input = "TITLE".to_owned();
+            self.form(ui, &mut input, None);
+            self.editor(ui, &mut input);
         }
     }
 

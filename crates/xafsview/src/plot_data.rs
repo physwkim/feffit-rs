@@ -8,7 +8,7 @@
 //!
 //! Laid out like the original: the graph fills the window with a vertical
 //! control column on the right (opened from the main window's top bar; the
-//! Autobk / Feffit tabs keep their own full-width graph). It owns its own
+//! steps keep their own full-width graph). It owns its own
 //! [`crate::plot::Plot`] and rebuilds it via [`rebuild`](PlotDataWindow::rebuild)
 //! whenever the loaded files or a control change. Save / zoom / legend come from
 //! the rsplot toolbar; the data work (averaging, peak finding) is the headless
@@ -70,7 +70,7 @@ impl PeakMode {
     }
 }
 
-/// Feffit data vs model curve colours, shared by the Feffit tab's own plot
+/// Feffit data vs model curve colours, shared by the Fit step's own plot
 /// ([`replot_feffit`](crate::app)) and this window's "Send to Plot Data" overlay.
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
 /// A plot's axis ends at 1e37, which no curve's offset comes near.
@@ -96,7 +96,7 @@ pub(crate) fn overlay_fit_colors(j: usize) -> (Color32, Color32) {
     (free[(2 * j) % n], free[(2 * j + 1) % n])
 }
 
-/// A Feffit fit handed over from the Feffit tab's "Send to Plot Data": its data
+/// A Feffit fit handed over from the Fit step's "Send to Plot Data": its data
 /// and model curves in the chosen space. Drawn on top of the loaded files on the
 /// Plot Data window's own graph — only while that graph's axes are the fit's own
 /// ([`overlay_off_axis`]); an R-space fit never lands on a k axis.

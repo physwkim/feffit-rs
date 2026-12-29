@@ -1,13 +1,13 @@
-//! The **Feffit batch panel**: run the Feffit tab's current fit configuration
+//! The **Feffit batch panel**: run the Fit step's current fit configuration
 //! against several loaded groups at once.
 //!
-//! Rendered in the detached "Feffit — Batch" window, opened from the Feffit
-//! tab's "Batch…" button. The Feffit tab's single editor *is* the batch
+//! Rendered in the detached "Feffit — Batch" window, opened from the Fit
+//! step's "Batch…" button. The Fit step's single editor *is* the batch
 //! configuration — "Run all" applies that one config to every selected group
 //! (each fit independent, fanned across cores), tabulates the results, and can
 //! save every group's transforms and fitted parameters. There is no per-group
 //! config divergence by design: batch fitting shares one model across similar
-//! spectra, so the panel manages membership + run + save, while the tab's editor
+//! spectra, so the panel manages membership + run + save, while the step's editor
 //! owns the model.
 
 use std::collections::HashSet;
@@ -120,7 +120,7 @@ pub(crate) fn compute_runs(
 
 /// The Feffit batch panel: the session's checked-for-Run groups as a toggle
 /// list, "Run all", a results table, and the two batch save actions. "Run all"
-/// fits the Feffit tab's editor as the template ([`compute_runs`]). Membership
+/// fits the Fit step's editor as the template ([`compute_runs`]). Membership
 /// is the session's own
 /// checked set — the one the Data window, Multiple AUTOBK and the batch
 /// deglitch act on — so a freshly loaded series is already in the batch.
@@ -168,7 +168,7 @@ impl FeffitBatch {
 
     /// Render the panel over `groups`, whose checked-for-Run set is `checked`
     /// (toggled here as well as in the Data window). Returns a [`BatchAction`]
-    /// for the app-owned run and disk writes. `editor` is the Feffit tab's setup,
+    /// for the app-owned run and disk writes. `editor` is the Fit step's setup,
     /// which the next run takes.
     pub fn panel(
         &mut self,
@@ -214,7 +214,7 @@ impl FeffitBatch {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!checked.is_empty(), egui::Button::new("Run all"))
-                .on_hover_text("Fit each checked group with the Feffit tab's current config")
+                .on_hover_text("Fit each checked group with the Fit step's current config")
                 .clicked()
             {
                 // The app owns the run: it fits on its background-job slot
@@ -233,12 +233,12 @@ impl FeffitBatch {
                 self.clear();
             }
         });
-        // Overlay every fitted group's data + model on the Feffit tab's graph.
-        // Same label as the Feffit tab's own overlay toggle — one name for the
+        // Overlay every fitted group's data + model on the fit graph.
+        // Same label as the Fit step's own overlay toggle — one name for the
         // one concept.
         if ui
             .checkbox(&mut self.show_on_graph, "Show all fits")
-            .on_hover_text("Overlay every fitted group's data + model on the Feffit tab's graph")
+            .on_hover_text("Overlay every fitted group's data + model on the fit graph")
             .changed()
         {
             self.graph_dirty = true;

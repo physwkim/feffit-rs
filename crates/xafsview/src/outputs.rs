@@ -425,7 +425,7 @@ pub(crate) struct Written {
 
 /// Why a file is not written without a folder. The program's own folder is
 /// none: it is wherever it was started from.
-const NO_FOLDER: &str = "no folder to write to; set one in the Folders tab";
+const NO_FOLDER: &str = "no folder to write to; set one on the Folders step";
 
 impl Written {
     /// Of a set of files that were `put` at these `paths` or were not, for the

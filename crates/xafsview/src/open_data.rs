@@ -185,7 +185,7 @@ impl OpenDataBrowser {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if self
             .browser
-            .nav_bar(ui, "(no Data folder — set one in the Folders tab)")
+            .nav_bar(ui, "(no Data folder — set one on the Folders step)")
         {
             self.browser.refresh(raw_scans);
         }
