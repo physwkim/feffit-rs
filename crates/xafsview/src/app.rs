@@ -459,6 +459,18 @@ fn apply_form_density(ctx: &egui::Context) {
     });
 }
 
+/// A menu of the menu bar, no longer than the window under the bar: the entries
+/// past that are scrolled to.
+fn bar_menu(ui: &mut egui::Ui, title: &str, entries: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::menu(ui.style()).total_margin().sum().y;
+    let room = ui.ctx().content_rect().bottom() - ui.max_rect().bottom() - frame;
+    ui.menu_button(title, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.set_max_height(room);
+        egui::ScrollArea::vertical().show(ui, entries);
+    });
+}
+
 /// Refusal message when a batch trigger fires while the single job slot is
 /// taken ([`crate::jobs::JobRunner::start`] returned `false`).
 const JOB_BUSY: &str = "A background job is already running — wait for it to finish.";
@@ -5344,7 +5356,7 @@ impl XafsViewApp {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         egui::MenuBar::new().config(menus).ui(ui, |ui| {
             let mut edit_clicked = false;
-            ui.menu_button("File", |ui| {
+            bar_menu(ui, "File", |ui| {
                 if ui.button("Open project (.h5)…").clicked() {
                     ui.close();
                     self.open_project_dialog(ui.ctx());
@@ -5413,7 +5425,7 @@ impl XafsViewApp {
                     let _ = self.write_text_files();
                 }
             });
-            ui.menu_button("Periodic table", |ui| {
+            bar_menu(ui, "Periodic table", |ui| {
                 if ui.button("Periodic table + atom data…").clicked() {
                     self.periodic.open = true;
                     ui.close();
@@ -5422,7 +5434,7 @@ impl XafsViewApp {
             // Grouped by analysis stage, following the data flow: edit μ(E) /
             // experiment / sample prep → XANES (energy) → EXAFS (k/R) →
             // multi-spectrum → structure.
-            ui.menu_button("Tools", |ui| {
+            bar_menu(ui, "Tools", |ui| {
                 if ui.button("Edit μ(E) (deglitch / trim / smooth)…").clicked() {
                     edit_clicked = true;
                     ui.close();
@@ -5531,7 +5543,7 @@ impl XafsViewApp {
                 }
             });
             let mut scaling = false;
-            ui.menu_button("Settings", |ui| {
+            bar_menu(ui, "Settings", |ui| {
                 ui.set_min_width(200.0);
                 // Overall UI scale (font size): scales text and spacing together
                 // via egui's zoom factor, which the Context keeps across frames.
@@ -5593,7 +5605,7 @@ impl XafsViewApp {
                 self.ui_scale_edited = false;
                 ui.ctx().set_zoom_factor(self.ui_scale);
             }
-            ui.menu_button("Help", |ui| {
+            bar_menu(ui, "Help", |ui| {
                 if ui.button("About XAFSView…").clicked() {
                     self.about_open = true;
                     ui.close();

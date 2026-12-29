@@ -183,6 +183,31 @@ fn everything_fits_the_window_at_the_size_it_opens_with() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The whole of the longest menu shows at the size the window opens with, and
+/// one longer than the window scrolls.
+#[test]
+fn the_last_entry_of_the_longest_menu_can_be_picked() {
+    let last = "Plot Sites (3D cluster)…";
+    let default = egui::vec2(1200.0, 800.0) / crate::app::DEFAULT_UI_SCALE;
+    for (size, scrolls) in [(default, false), (egui::vec2(default.x, 300.0), true)] {
+        let mut h = harness();
+        h.set_size(size);
+        h.run();
+        click(&mut h, "Tools");
+        if scrolls {
+            h.get_by_label(last).scroll_to_me();
+            h.run();
+        }
+        let entry = h.get_by_label(last).rect();
+        assert!(entry.bottom() < size.y, "{entry} {size}");
+        assert!(entry.top() > h.get_by_label("Tools").rect().bottom());
+        h.get_by_label(last).click();
+        h.run();
+        assert!(h.state().plot_sites.open);
+        assert!(h.query_by_label("Merge…").is_none(), "the menu closes");
+    }
+}
+
 #[test]
 fn the_values_fold_away_from_the_graph() {
     let (dir, mut h) = with_path("stepside");
