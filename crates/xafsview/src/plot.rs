@@ -128,6 +128,9 @@ pub const PALETTE: [egui::Color32; 8] = [BLUE, ORANGE, GREEN, RED, PURPLE, BROWN
 /// alpha (`color.a()/2`) and outlines the edges at full alpha, so the edges stay
 /// clearly grabbable while the interior never hides the data underneath.
 const WINDOW_COLOR: egui::Color32 = egui::Color32::from_rgba_premultiplied(0xcc, 0x8c, 0x30, 0xcc);
+/// From the top of the data area to the foot of the band's name, as rsplot
+/// draws it: a 10 pt line, 7 px down.
+const BAND_NAME_DEPTH: f32 = 24.0;
 
 /// The muted matplotlib tab10 palette, for the white "Change BG" canvas where
 /// the bright [`PALETTE`] would wash out (tab10 is tuned for a light background).
@@ -1229,15 +1232,22 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     // pixel offset. It defaults to the top-right corner (inset by PAD) and the
     // fraction is re-derived from the Area's actual position after every frame,
     // so a drag sticks and then scales with later resizes.
+    //
+    // The band's name hangs from the top of the data area, so with a band the
+    // legend has the room below it.
+    let mut room = area;
+    if plot.window_roi.is_some() {
+        room.min.y = (room.min.y + BAND_NAME_DEPTH).min(room.max.y);
+    }
     const PAD: f32 = 6.0;
     let legend_id = egui::Id::unique(plot.inner.backend().plot().id).with("legend_overlay");
     let ctx = ui.ctx().clone();
     let target = match plot.legend_frac {
         Some(f) => egui::pos2(
-            area.left() + f.x * area.width(),
-            area.top() + f.y * area.height(),
+            room.left() + f.x * room.width(),
+            room.top() + f.y * room.height(),
         ),
-        None => area.right_top() + egui::vec2(-PAD, PAD),
+        None => room.right_top() + egui::vec2(-PAD, PAD),
     };
     // With many curves (a batch of scans) a full legend would blanket the
     // canvas, so past LEGEND_AUTO_FOLD entries it starts folded to a one-line
@@ -1254,7 +1264,7 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     egui::Area::new(legend_id)
         .order(egui::Order::Foreground)
         .movable(true)
-        .constrain_to(area)
+        .constrain_to(room)
         .current_pos(target)
         .pivot(egui::Align2::RIGHT_TOP)
         .show(&ctx, |ui| {
@@ -1350,8 +1360,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     // Re-derive the fraction from where the legend actually ended up this frame
     // (after any drag and `constrain_to` clamping), so the next frame — and any
     // resize — places it at the same relative spot.
-    if area.width() > 0.0
-        && area.height() > 0.0
+    if room.width() > 0.0
+        && room.height() > 0.0
         && let Some(state) = egui::AreaState::load(&ctx, legend_id)
         && let Some(pivot_pos) = state.pivot_pos
     {
@@ -1359,8 +1369,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         // (a mid-resize sliver), the derived fraction would land outside and
         // keep placing the legend off-plot after the window grows back.
         plot.legend_frac = Some(egui::pos2(
-            ((pivot_pos.x - area.left()) / area.width()).clamp(0.0, 1.0),
-            ((pivot_pos.y - area.top()) / area.height()).clamp(0.0, 1.0),
+            ((pivot_pos.x - room.left()) / room.width()).clamp(0.0, 1.0),
+            ((pivot_pos.y - room.top()) / room.height()).clamp(0.0, 1.0),
         ));
     }
 

@@ -1917,6 +1917,42 @@ fn moving_the_ft_window_leaves_chi_as_it_is() {
 }
 
 #[test]
+fn the_name_of_the_ft_window_stands_clear_of_the_legend() {
+    let dir = folder("bandname", &[("cu_metal_rt.dat", CU_XMU)]);
+    let mut h = harness();
+    h.set_size(egui::vec2(1200.0, 800.0) / super::DEFAULT_UI_SCALE);
+    load(&mut h, &[dir.join("cu_metal_rt.dat")]);
+    let app = h.state_mut();
+    (app.step, app.reduction.graph) = (Step::Background, GraphType::KChi);
+    (app.reduction.kmin, app.reduction.kmax) = (3.0, 14.0);
+    let mut look = |band: bool| {
+        h.state_mut().reduction.show_range = band;
+        h.run_steps(8);
+        let area = h.state_mut().plot.data_area().unwrap();
+        let named = h.query_all_by_label("cu_metal_rt").map(|n| n.rect());
+        let legend = named.into_iter().find(|r| area.contains_rect(*r)).unwrap();
+        let image = h.render().unwrap();
+        let scale = h.ctx.pixels_per_point();
+        let amber = |of: egui::Rect| {
+            let of = of * scale;
+            let inside = |x: u32, y: u32| of.contains(egui::pos2(x as f32, y as f32));
+            let pixels = image.enumerate_pixels().filter(|(x, y, _)| inside(*x, *y));
+            pixels
+                .filter(|(.., p)| i32::from(p[0]) - i32::from(p[2]) > 60)
+                .count()
+        };
+        (legend, amber(legend), amber(area))
+    };
+    let (home, ..) = look(false);
+    let (_, over, drawn) = look(true);
+    assert!(drawn > 0);
+    assert_eq!(over, 0);
+    // Without the band it is back where it was.
+    assert_eq!(look(false).0, home);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_job_result_follows_its_group_moved_while_the_job_runs() {
     let dir = folder("moved", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
