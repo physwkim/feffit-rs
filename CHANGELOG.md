@@ -7,6 +7,12 @@ versioned independently.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, a FEFF run or a save that writes to a folder in the instant
+  another one there is finishing waits for it, where it could fail with
+  "Access is denied".
+
 ## [0.6.0] - 2026-12-30
 
 ### Changed
