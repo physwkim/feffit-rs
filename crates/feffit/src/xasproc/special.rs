@@ -26,7 +26,7 @@
 //! that arise in autobk (`len(chi)-nspl`, `nmue-nspl`) this `stdtri` agrees
 //! with `stdtrit` to ~1e-14.
 
-use std::f64::consts::PI;
+use std::f64::consts::{EULER_GAMMA, PI};
 
 // --- machine constants (const.c, UNK + DENORMAL) ---------------------------
 const MACHEP: f64 = 1.110_223_024_625_156_5E-16; // 2**-53
@@ -174,7 +174,7 @@ fn gamma_small(x: f64, z: f64) -> f64 {
     if x == 0.0 {
         f64::INFINITY
     } else {
-        z / ((1.0 + 0.5772156649015329 * x) * x)
+        z / ((1.0 + EULER_GAMMA * x) * x)
     }
 }
 

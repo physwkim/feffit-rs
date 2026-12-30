@@ -7,6 +7,10 @@ versioned independently.
 
 ## [Unreleased]
 
+### Changed
+
+- Building from source needs Rust 1.101.
+
 ## [0.6.1] - 2026-12-30
 
 ### Fixed

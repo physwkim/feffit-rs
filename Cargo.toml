@@ -5,7 +5,7 @@ members = ["crates/feffit", "crates/xafsview"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.89"
+rust-version = "1.101"
 repository = "https://github.com/physwkim/feffit-rs"
 
 [workspace.dependencies]

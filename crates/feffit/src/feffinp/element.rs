@@ -1,13 +1,12 @@
 //! Element symbol ⇄ atomic-number lookup.
 //!
 //! The cluster builder needs `Z` only for the `POTENTIALS` card, and the
-//! `atoms` crate must stay self-contained (workspace MSRV 1.89, no `xraydb`
-//! dependency — `xraydb` is the GUI's MSRV-1.92, headless-unfriendly atomic
-//! database). Atomic numbers are universal physical constants, so a small
-//! built-in table is the right call here rather than a cross-crate dependency.
-//! The GUI keeps its own display-oriented periodic table (validated against
-//! `xraydb`); this table is the library-layer counterpart, self-validated by
-//! the `z_symbol_round_trips` test.
+//! `atoms` crate must stay self-contained (no `xraydb` dependency — `xraydb` is
+//! the GUI's headless-unfriendly atomic database). Atomic numbers are universal
+//! physical constants, so a small built-in table is the right call here rather
+//! than a cross-crate dependency. The GUI keeps its own display-oriented
+//! periodic table (validated against `xraydb`); this table is the library-layer
+//! counterpart, self-validated by the `z_symbol_round_trips` test.
 
 /// Element symbols indexed by `Z − 1` (so `ELEMENTS[0] == "H"`). Z 1‥118.
 const ELEMENTS: [&str; 118] = [

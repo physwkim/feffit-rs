@@ -23,8 +23,7 @@
 //! [`crystallographic-group`](https://docs.rs/crystallographic-group) crate for
 //! the 230 space groups' symmetry operators. With the feature off, the crate's
 //! core stays dependency-free and the caller must supply the already-expanded
-//! cell to [`Crystal::cluster`]; enabling it raises the effective MSRV to that
-//! of `crystallographic-group` and its dependency tree.
+//! cell to [`Crystal::cluster`].
 
 use std::fmt;
 

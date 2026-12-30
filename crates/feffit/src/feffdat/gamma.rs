@@ -10,7 +10,7 @@
 //! Only `Gamma` is ported here (the `lgam`/log-gamma branch of the Cephes file
 //! is unused by `gnxas`).
 
-use std::f64::consts::PI;
+use std::f64::consts::{EULER_GAMMA, PI};
 
 // Rational-function coefficients for Γ on the interval (2, 3).
 const GAMMA_P: [f64; 7] = [
@@ -47,8 +47,6 @@ const MAXGAM: f64 = 171.624_376_956_302_7;
 const MAXSTIR: f64 = 143.01608;
 /// `sqrt(2*pi)`.
 const SQTPI: f64 = 2.506_628_274_631_000_7;
-/// Euler–Mascheroni constant (used near `x == 0`).
-const EULER: f64 = 0.5772156649015329;
 
 /// Cephes `polevl`: evaluate a polynomial by Horner's rule. `coef[0]` is the
 /// highest-degree coefficient; the polynomial has degree `coef.len() - 1`.
@@ -150,7 +148,7 @@ fn small(x: f64, z: f64) -> f64 {
     if x == 0.0 {
         f64::INFINITY
     } else {
-        z / ((1.0 + EULER * x) * x)
+        z / ((1.0 + EULER_GAMMA * x) * x)
     }
 }
 

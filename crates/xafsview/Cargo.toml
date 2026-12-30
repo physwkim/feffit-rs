@@ -4,10 +4,7 @@ version = "0.6.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# Overrides the workspace MSRV (1.89): the GUI stack (rsplot/egui/eframe/wgpu)
-# requires 1.95. The library crates keep 1.89; only this binary needs the newer
-# toolchain.
-rust-version = "1.95"
+rust-version.workspace = true
 description = "XAFSView — a modern Rust GUI for XAFS data reduction and FEFF fitting, built on feffit-rs + rsplot"
 default-run = "xafsview"
 # With them the package is over the 10 MiB that crates.io takes.

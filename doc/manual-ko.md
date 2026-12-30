@@ -11,7 +11,7 @@ XAFSView 0.6.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
   `xafsview-windows-x86_64.zip`을 받아 아무 폴더에나 풀고 `xafsview.exe`를
   실행합니다. 설치 과정이 없습니다. FEFF8L 실행 파일(`feff8l/win64/`)도 같이
   들어 있습니다.
-- **Linux / macOS**: 소스에서 빌드합니다 (Rust 1.95 이상).
+- **Linux / macOS**: 소스에서 빌드합니다 (Rust 1.101 이상).
 
     ```sh
     cargo run -p xafsview --release
