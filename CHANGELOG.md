@@ -21,6 +21,11 @@ versioned independently.
   "Report" for the drawer; it still takes "Autobk", "Feffit" and
   "Fit report". It and the tools that switch the window answer with
   `step = "…"` in place of `tab = "…"`.
+- Project files are read and written with `rust-hdf5` 0.8.8, in which a file
+  saved while FEFF8L starts is no longer left locked.
+- The crate on crates.io comes without the FEFF8L programs, which are over
+  its size limit: a build from there runs FEFF10, and FEFF8L from
+  `FEFF8L_DIR` or `PATH`. The Windows zip still carries them.
 
 ### Fixed
 
@@ -32,6 +37,11 @@ versioned independently.
 - Plot Data's 3D lines and surface keep their room when many files or groups
   are drawn: the list of names under them scrolls. With the 66 scans of a
   series it had left the picture a narrow strip.
+- A number and its name stay on one line in the names under Plot Data's 3D
+  views and in the atoms' key of Plot Sites.
+- The legend of a graph with the k or R range drawn starts below the name of
+  that range, "FT window"; in the default window the two were written over
+  each other.
 
 ## [0.5.0] - 2026-12-29
 
