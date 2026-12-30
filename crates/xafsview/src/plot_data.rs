@@ -546,7 +546,9 @@ impl PlotDataWindow {
                         }
                         ui.horizontal_wrapped(|ui| {
                             for (i, (label, color)) in s.legend3d.iter().enumerate() {
-                                ui.colored_label(*color, format!("{} {label}", i + 1));
+                                let name = format!("{} {label}", i + 1);
+                                let name = egui::RichText::new(name).color(*color);
+                                ui.add(egui::Label::new(name).extend());
                                 ui.add_space(8.0);
                             }
                         });
@@ -2905,6 +2907,14 @@ mod tests {
         let above = h.get_by_label("Reset view").rect().bottom();
         let names = h.get_by_label(&format!("1 {}", name(0))).rect().top();
         assert!(names - above > 300.0, "{above} to {names}");
+
+        // Each name stands on one line, its number with it.
+        let height = |i| {
+            let numbered = format!("{} {}", i + 1, name(i));
+            h.get_by_label(&numbered).rect().height()
+        };
+        let tallest = (0..66).map(height).fold(0.0, f32::max);
+        assert!(tallest < 24.0, "{tallest}");
     }
 
     /// Curves that each miss an x have a surface, and an average, over the rest.

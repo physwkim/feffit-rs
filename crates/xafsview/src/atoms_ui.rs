@@ -1347,7 +1347,7 @@ impl PlotSitesWindow {
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             for (ipot, tag, count) in &self.legend {
-                ui.label(format!("ipot {ipot} = {tag} ({count})"));
+                ui.add(egui::Label::new(format!("ipot {ipot} = {tag} ({count})")).extend());
                 ui.add_space(8.0);
             }
         });
