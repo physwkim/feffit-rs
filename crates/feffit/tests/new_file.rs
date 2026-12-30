@@ -101,6 +101,49 @@ fn what_a_stopped_program_left_goes_with_the_next_new_file() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "whole");
 }
 
+/// Windows keeps the name of a removed file for as long as somebody has it open.
+#[cfg(windows)]
+#[test]
+fn a_name_whose_file_is_being_removed_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+    let folder = Folder::new("removed");
+    let target = folder.0.join("a.txt");
+    let hidden = folder.0.join(".a.txt.saving");
+    let removed = || {
+        fs::write(&hidden, "").unwrap();
+        let open = fs::File::open(&hidden).unwrap();
+        let mut removing = fs::File::options();
+        removing.access_mode(DELETE);
+        removing.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        drop(removing.open(&hidden).unwrap());
+        let denied = fs::File::create_new(&hidden).unwrap_err();
+        assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+        open
+    };
+
+    let open = removed();
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(open);
+    });
+    let new = beside(&target).unwrap();
+    closing.join().unwrap();
+    new.write(b"new").unwrap();
+    new.take_place().unwrap();
+    drop(new);
+    assert_eq!(folder.names(), ["a.txt"]);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+    // Not for ever.
+    let open = removed();
+    let denied = beside(&target).err().unwrap();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+    drop(open);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_new_file_goes_where_a_link_leads() {

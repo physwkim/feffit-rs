@@ -119,7 +119,7 @@ impl NewFile {
         is_left: IsLeft,
     ) -> io::Result<fs::File> {
         for _ in 0..10 {
-            match options.open(path) {
+            match opened(path, options) {
                 // Of a folder there Windows says that access is denied.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists || path.is_dir() => {
                     NewFile::clear(path, patience, is_left)?
@@ -137,7 +137,7 @@ impl NewFile {
             if !fs::symlink_metadata(path)?.is_file() {
                 return Err(io::Error::other("this is not a file"));
             }
-            let left = fs::File::options().read(true).write(true).open(path)?;
+            let left = opened(path, fs::File::options().read(true).write(true))?;
             own(&left, patience)?;
             if !is_left(&left)? {
                 return Err(io::Error::other("this file is not of a save"));
@@ -339,6 +339,23 @@ fn which(file: &fs::Metadata) -> (u64, Option<std::time::SystemTime>) {
 pub(crate) fn busy() -> io::Error {
     let kind = io::ErrorKind::WouldBlock;
     io::Error::new(kind, "another program is writing the file")
+}
+
+/// The hidden file at `path`. While another program is removing the one there,
+/// Windows says that access is denied, as it does where that is to stay so.
+fn opened(path: &Path, options: &fs::OpenOptions) -> io::Result<fs::File> {
+    let begun = Instant::now();
+    let is_passing = |e: &io::Error| {
+        cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied && !path.is_dir()
+    };
+    loop {
+        match options.open(path) {
+            Err(e) if is_passing(&e) && begun.elapsed() <= SOON => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            opened => return opened,
+        }
+    }
 }
 
 /// Has no other program write `file` for as long as it is open, if the file
