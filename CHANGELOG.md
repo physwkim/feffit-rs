@@ -11,6 +11,12 @@ versioned independently.
 
 - Building from source needs Rust 1.101.
 
+### Fixed
+
+- On Windows, a FEFF run that ends in the same folder and at the same time as
+  another could still fail with "Access is denied"; 0.6.1 did not wait in every
+  step.
+
 ## [0.6.1] - 2026-12-30
 
 ### Fixed
