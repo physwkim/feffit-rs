@@ -195,6 +195,9 @@ jobs:
           # Windows starts no program of 2 GiB. FEFF10's arrays take 1.1 GiB of
           # xafsview's test program, and debug information counts too.
           CARGO_PROFILE_DEV_DEBUG: 0
+          # Off: Direct3D's debug layer, on by default in a debug build. A test now
+          # and then ended with exit code 2173 and no message, likely by its doing.
+          WGPU_VALIDATION: 0
         run: |
           export PATH="/c/Users/runneradmin/.cargo/bin:/mingw64/bin:$PATH"
           cargo nextest run --workspace --no-fail-fast --success-output immediate --target x86_64-pc-windows-gnu
