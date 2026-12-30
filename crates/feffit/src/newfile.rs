@@ -119,7 +119,7 @@ impl NewFile {
         is_left: IsLeft,
     ) -> io::Result<fs::File> {
         for _ in 0..10 {
-            match opened(path, options) {
+            match settled(path, || options.open(path)) {
                 // Of a folder there Windows says that access is denied.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists || path.is_dir() => {
                     NewFile::clear(path, patience, is_left)?
@@ -137,7 +137,7 @@ impl NewFile {
             if !fs::symlink_metadata(path)?.is_file() {
                 return Err(io::Error::other("this is not a file"));
             }
-            let left = opened(path, fs::File::options().read(true).write(true))?;
+            let left = fs::File::options().read(true).write(true).open(path)?;
             own(&left, patience)?;
             if !is_left(&left)? {
                 return Err(io::Error::other("this file is not of a save"));
@@ -147,7 +147,7 @@ impl NewFile {
                 false => Ok(()),
             }
         };
-        clear().or_else(|e| match e.kind() {
+        settled(path, clear).or_else(|e| match e.kind() {
             // Another save was there first.
             io::ErrorKind::NotFound => Ok(()),
             io::ErrorKind::WouldBlock => Err(e),
@@ -341,19 +341,23 @@ pub(crate) fn busy() -> io::Error {
     io::Error::new(kind, "another program is writing the file")
 }
 
-/// The hidden file at `path`. While another program is removing the one there,
-/// Windows says that access is denied, as it does where that is to stay so.
-fn opened(path: &Path, options: &fs::OpenOptions) -> io::Result<fs::File> {
-    let begun = Instant::now();
+/// What `look` says of the hidden file at `path`. While another program is
+/// removing the one there, Windows says that access is denied, as it does where
+/// that is to stay so.
+fn settled<T>(path: &Path, look: impl Fn() -> io::Result<T>) -> io::Result<T> {
     let is_passing = |e: &io::Error| {
         cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied && !path.is_dir()
     };
+    // `look` itself can wait for a lock.
+    let mut denied = None;
     loop {
-        match options.open(path) {
-            Err(e) if is_passing(&e) && begun.elapsed() <= SOON => {
+        match look() {
+            Err(e)
+                if is_passing(&e) && denied.get_or_insert_with(Instant::now).elapsed() <= SOON =>
+            {
                 thread::sleep(Duration::from_millis(10));
             }
-            opened => return opened,
+            settled => return settled,
         }
     }
 }

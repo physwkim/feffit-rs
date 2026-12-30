@@ -101,26 +101,32 @@ fn what_a_stopped_program_left_goes_with_the_next_new_file() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "whole");
 }
 
-/// Windows keeps the name of a removed file for as long as somebody has it open.
+/// Removes the file at `path`, whose name Windows keeps for as long as somebody
+/// has it open.
 #[cfg(windows)]
-#[test]
-fn a_name_whose_file_is_being_removed_is_waited_for() {
+fn remove(path: &Path) {
     use std::os::windows::fs::OpenOptionsExt as _;
     const DELETE: u32 = 0x0001_0000;
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
+    let mut removing = fs::File::options();
+    removing.access_mode(DELETE);
+    removing.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    drop(removing.open(path).unwrap());
+    let denied = fs::File::create_new(path).unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_whose_file_is_being_removed_is_waited_for() {
     let folder = Folder::new("removed");
     let target = folder.0.join("a.txt");
     let hidden = folder.0.join(".a.txt.saving");
     let removed = || {
         fs::write(&hidden, "").unwrap();
         let open = fs::File::open(&hidden).unwrap();
-        let mut removing = fs::File::options();
-        removing.access_mode(DELETE);
-        removing.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
-        drop(removing.open(&hidden).unwrap());
-        let denied = fs::File::create_new(&hidden).unwrap_err();
-        assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+        remove(&hidden);
         open
     };
 
@@ -142,6 +148,27 @@ fn a_name_whose_file_is_being_removed_is_waited_for() {
     let denied = beside(&target).err().unwrap();
     assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
     drop(open);
+}
+
+/// Who waits for the lock of a file has it open, and is what keeps its name.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_removed_while_its_lock_is_waited_for_is_not_in_the_way() {
+    let folder = Folder::new("removed_locked");
+    let target = folder.0.join("a.txt");
+    let first = beside(&target).unwrap();
+    let patience = Duration::from_secs(5);
+    std::thread::scope(|s| {
+        let second = s.spawn(|| NewFile::beside(&target, false, patience, |_| Ok(true)));
+        std::thread::sleep(Duration::from_millis(200));
+        remove(first.path());
+        drop(first);
+        let second = second.join().unwrap().unwrap();
+        second.write(b"second").unwrap();
+        second.take_place().unwrap();
+    });
+    assert_eq!(folder.names(), ["a.txt"]);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "second");
 }
 
 #[cfg(unix)]
