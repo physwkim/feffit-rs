@@ -7,6 +7,8 @@ versioned independently.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Changed
 
 - **The main window goes by steps**: the tabs across the top are now a list
@@ -1314,7 +1316,8 @@ Earlier releases predate this changelog; see the GitHub release notes.
 
 See the GitHub release notes.
 
-[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.5.0...HEAD
+[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.6.0...HEAD
+[0.6.0]: https://github.com/physwkim/feffit-rs/compare/0.5.0...0.6.0
 [0.5.0]: https://github.com/physwkim/feffit-rs/compare/0.4.1...0.5.0
 [0.4.1]: https://github.com/physwkim/feffit-rs/compare/0.4.0...0.4.1
 [0.4.0]: https://github.com/physwkim/feffit-rs/compare/0.3.0...0.4.0
