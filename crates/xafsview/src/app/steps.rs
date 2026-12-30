@@ -628,12 +628,18 @@ impl XafsViewApp {
     /// once, when it is let go.
     fn graph(&mut self, ui: &mut egui::Ui) {
         let fit = self.step.curves() == Some(Curves::Fit);
+        // A row wider than the panel would widen the graph under it too.
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            if fit {
+                let many = self.session.groups.len() > 1;
+                (self.feffit).graph_row(ui, many.then_some(&mut self.feffit_show_all_fits));
+            } else {
+                self.reduction_graph_row(ui);
+            }
+        });
         let band = if fit {
-            let many = self.session.groups.len() > 1;
-            (self.feffit).graph_row(ui, many.then_some(&mut self.feffit_show_all_fits));
             (self.feffit.show_range).then(|| self.feffit.range_window())
         } else {
-            self.reduction_graph_row(ui);
             self.reduction.range_window()
         };
         // For what was chosen just now.

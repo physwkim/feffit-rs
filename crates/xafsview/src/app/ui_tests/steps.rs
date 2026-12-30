@@ -183,6 +183,34 @@ fn everything_fits_the_window_at_the_size_it_opens_with() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What stands over the graph does not push it under the values beside it, and
+/// can be reached in a window too narrow for it.
+#[test]
+fn the_graph_keeps_within_its_panel() {
+    let (dir, mut h) = with_path("stepwidth");
+    h.state_mut().step = Step::Fit;
+    fit(&mut h);
+    let state = h.state_mut();
+    (state.show_all_groups, state.show_bkg) = (true, true);
+    for size in [egui::vec2(1200.0, 800.0), egui::vec2(1024.0, 768.0)] {
+        h.set_size(size / crate::app::DEFAULT_UI_SCALE);
+        for (step, values, last) in [
+            (Step::Background, "Open New file", "Show all groups"),
+            (Step::Fit, "Run", "Show all fits"),
+        ] {
+            turn_to(&mut h, step);
+            h.get_by_label(last).scroll_to_me();
+            h.run();
+            let values = h.get_by_label(values).rect().left();
+            let graph = h.state().plot.data_area().unwrap();
+            assert!(graph.right() < values, "{size} {step:?} {graph} {values}");
+            let last = h.get_by_label(last).rect();
+            assert!(last.right() < values, "{size} {step:?} {last} {values}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The whole of the longest menu shows at the size the window opens with, and
 /// one longer than the window scrolls.
 #[test]
