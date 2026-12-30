@@ -660,8 +660,10 @@ fn a_project_is_opened_once_the_session_is_saved() {
     user.open("a.h5");
     user.answer("Don't save");
     user.h.get_by_label("Opening a.h5…");
+    let word = User::hold();
     user.save_as("b.h5");
     assert_eq!(user.h.state().status.line(), waits);
+    word.send(()).unwrap();
     assert_eq!(user.told(), "a.h5: opened 1 group(s).");
     assert_eq!((user.groups(), user.groups_in("b.h5")), (1, 3));
 
@@ -689,8 +691,10 @@ fn of_two_projects_the_one_asked_for_last_is_opened() {
 
     let _never_read = User::hold();
     user.open("a.h5");
+    let word = User::hold();
     user.open("b.h5");
     assert_eq!(user.h.state().status.line(), instead);
+    word.send(()).unwrap();
     assert_eq!(user.told(), "b.h5: opened 2 group(s).");
 
     let word = User::hold();
