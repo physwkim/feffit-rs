@@ -531,24 +531,28 @@ impl PlotDataWindow {
                     // The controls tell of what was drawn.
                     ui.ctx().request_repaint();
                 }
-                egui::CentralPanel::default().show(ui, |ui| {
-                    if self.view == View::Flat {
-                        crate::plot::show(&mut self.plot, ui);
-                        return;
-                    }
-                    egui::Panel::bottom("pd_legend3d").show(ui, |ui| {
-                        if let Some(note) = self.note3d {
+                if self.view == View::Flat {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| crate::plot::show(&mut self.plot, ui));
+                    return;
+                }
+                crate::window::fill_with_footer(
+                    ui,
+                    "plot_data",
+                    self,
+                    |s, ui| {
+                        if let Some(note) = s.note3d {
                             ui.weak(note);
                         }
                         ui.horizontal_wrapped(|ui| {
-                            for (i, (label, color)) in self.legend3d.iter().enumerate() {
+                            for (i, (label, color)) in s.legend3d.iter().enumerate() {
                                 ui.colored_label(*color, format!("{} {label}", i + 1));
                                 ui.add_space(8.0);
                             }
                         });
-                    });
-                    self.scene.show(ui);
-                });
+                    },
+                    |s, ui| s.scene.show(ui),
+                );
             },
         );
         self.open = self.open && keep_open;
@@ -2880,6 +2884,27 @@ mod tests {
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
         assert_eq!(h.state().0.note3d, None);
+    }
+
+    #[test]
+    fn a_long_series_leaves_the_3d_view_its_room() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        w.view = View::Lines;
+        let name = |i| format!("NCM50_cathode_insitu_{i:03}");
+        w.loaded
+            .set_files((0..66).map(|i| edge(&name(i), 0.0)).collect());
+        w.dirty = true;
+        h.run();
+        h.run();
+        let above = h.get_by_label("Reset view").rect().bottom();
+        let names = h.get_by_label(&format!("1 {}", name(0))).rect().top();
+        assert!(names - above > 300.0, "{above} to {names}");
     }
 
     /// Curves that each miss an x have a surface, and an average, over the rest.
