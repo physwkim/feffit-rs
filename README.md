@@ -47,7 +47,8 @@ cargo run -p xafsview --release
 
 The Feff step runs FEFF10 in-process by default; its FEFF8L choice runs the
 `feff8l_*` executables in `FEFF8L_DIR` when it is set, else the bundled ones,
-else those on `PATH`.
+else those on `PATH`. The crate on crates.io has none bundled: its size limit
+is below theirs.
 Data reduction, plotting, and the calculators are self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).

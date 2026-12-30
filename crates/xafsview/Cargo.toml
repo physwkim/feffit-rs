@@ -10,6 +10,8 @@ repository.workspace = true
 rust-version = "1.95"
 description = "XAFSView — a modern Rust GUI for XAFS data reduction and FEFF fitting, built on feffit-rs + rsplot"
 default-run = "xafsview"
+# With them the package is over the 10 MiB that crates.io takes.
+exclude = ["assets/feff8l"]
 
 [[bin]]
 name = "xafsview"
