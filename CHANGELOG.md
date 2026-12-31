@@ -7,6 +7,28 @@ versioned independently.
 
 ## [Unreleased]
 
+### Changed
+
+- The data watcher, with no standard picked, aligns each scan to the first
+  group at the scan's own edge; the first scan of an edge nobody has loaded is
+  the standard for those after it.
+- A file read, by *Open data*, the watcher or the MCP tool `load_data`, always
+  finds its own E₀ and edge step. An E₀ or edge step set for a group stays that
+  group's, and the two fields go back to auto when the group is left for one not
+  reduced yet, or removed.
+
+### Fixed
+
+- The data watcher moved scans of one element onto a group of another, by
+  thousands of eV, and only a line in the log told it. A scan that a picked
+  standard would move by more than 50 eV is now left as it is, and the window
+  and the MCP tool's `status` name it.
+- A FEFF10 run repeated with the same input goes to the folder it is in already.
+  It made another `feff_N` each time, as FEFF10 writes unset memory to four of its
+  scratch files; the path files were the same.
+- A merge that leaves out so many short scans that fewer than two remain names
+  them, where it said only that one group was given.
+
 ## [0.6.2] - 2026-12-31
 
 ### Changed
