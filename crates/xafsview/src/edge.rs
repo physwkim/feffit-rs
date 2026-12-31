@@ -20,6 +20,9 @@ pub const EDGES: [&str; 5] = ["K", "L1", "L2", "L3", "M5"];
 /// element above 1.2 keV are as close.
 const NEAR: f64 = 25.0;
 
+/// How far apart, in eV, the E0s of two spectra of one edge lie at most.
+pub const SAME_EDGE: f64 = 2.0 * NEAR;
+
 /// Where the nearest edge of the first element is commonly the edge of the
 /// second, a little below it: Demeter's exceptions (Data/Mu.pm `find_edge`),
 /// then Y L2 to Nd L2 by the same rule.

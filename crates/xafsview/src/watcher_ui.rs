@@ -15,6 +15,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
+use crate::edge::SAME_EDGE;
 use crate::failures::reason;
 use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick_or_kept, tails};
 use crate::import::{BatchSetup, ImportState};
@@ -281,13 +282,17 @@ impl WatcherWindow {
         self.left_out.splice(0..0, items);
     }
 
-    /// The group scans are aligned to: the one picked, else the first with
-    /// μ(E), which may be the first scan imported.
-    fn standard_of(&mut self, groups: &Groups) -> Option<usize> {
-        if self.standard.at(groups).is_none() {
-            self.standard = Pick::of(groups, groups.iter().position(has_mu));
+    /// The group `scan` is aligned to: the one picked, else the first with μ(E)
+    /// at the scan's edge, which is the scan itself if it is the first there.
+    fn standard_of(&self, groups: &Groups, scan: &XasGroup) -> Result<usize, String> {
+        if let Some(picked) = self.standard.at(groups) {
+            return Ok(picked);
         }
-        self.standard.at(groups)
+        let e0 = scan.e0_or_find().map_err(|e| e.to_string())?;
+        let at_its_edge = |g: &XasGroup| {
+            has_mu(g) && (g.e0_or_find()).is_ok_and(|other| (other - e0).abs() <= SAME_EDGE)
+        };
+        (groups.iter().position(at_its_edge)).ok_or_else(|| "it has no μ(E)".to_owned())
     }
 
     /// What is wrong with the E0 scans are aligned to `standard` about, unless
@@ -303,13 +308,12 @@ impl WatcherWindow {
         std::mem::take(&mut self.messages)
     }
 
-    /// Start watching, from what the folder holds now, aligning to the
-    /// picked group, else the first with μ(E); the scans are read with the
-    /// columns `import` has chosen now.
+    /// Start watching, from what the folder holds now; the scans are read with
+    /// the columns `import` has chosen now.
     fn start(&mut self, groups: &Groups, import: Option<&ImportState>) -> Result<String, String> {
         let (dir, pattern, setup) = self.ready(import, &self.dir, &self.pattern, self.interval)?;
         let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
-        let standard = self.standard_of(groups).filter(|_| self.align);
+        let standard = self.standard.at(groups).filter(|_| self.align);
         let interval = Duration::from_secs(self.interval);
         let run = Running {
             dir,
@@ -496,13 +500,22 @@ impl WatcherWindow {
         if !self.align || imported.is_empty() {
             return out;
         }
-        let Some(si) = self.standard_of(groups) else {
-            self.leave_out("Not aligned: no group with μ(E) to align to".to_owned());
-            return out;
-        };
-        let s = &groups[si];
-        for i in imported.into_iter().filter(|&i| i != si) {
+        for i in imported {
             let mut g = groups[i].clone();
+            let s = match self.standard_of(groups, &g) {
+                Ok(si) if si == i => {
+                    self.say(format!(
+                        "{}: the first group at its edge; the scans after it are aligned to it",
+                        g.label
+                    ));
+                    continue;
+                }
+                Ok(si) => &groups[si],
+                Err(e) => {
+                    self.leave_out(format!("{}: not aligned: {e}", g.label));
+                    continue;
+                }
+            };
             let with = AlignWith::for_pair(s, &g);
             if let Some(line) = self.e0_news(s, with) {
                 self.leave_out(line);
@@ -510,6 +523,13 @@ impl WatcherWindow {
             let aligned = align_groups(s, &g, with, &self.fit)
                 .map_err(|e| reason(&g.label, &e))
                 .and_then(|fit| {
+                    if fit.shift.abs() > SAME_EDGE {
+                        return Err(format!(
+                            "aligning it to {} would move it by {:+.1} eV, over the {SAME_EDGE} \
+                             eV two scans of one edge may lie apart: pick a standard of its edge",
+                            s.label, fit.shift
+                        ));
+                    }
                     apply_alignment(&mut g, fit.shift, fit.delta_shift, fallback)
                         .map(|()| fit)
                         .map_err(|e| e.to_string())
@@ -543,7 +563,6 @@ impl WatcherWindow {
         if !self.open {
             return;
         }
-        self.standard_of(groups);
         let mut open = self.open;
         crate::window::detached(
             ctx,
@@ -610,6 +629,9 @@ impl WatcherWindow {
             ui.checkbox(&mut self.align, "Align each group");
             if self.align {
                 self.standard.combo(ui, "Align to", groups, has_mu);
+                if self.standard.at(groups).is_none() {
+                    ui.weak("None picked: each scan to the first group at its own edge.");
+                }
                 ui.weak("By the foils when both have one, else by μ(E), as Athena does.");
                 ui.horizontal(|ui| {
                     let l = ui.label("Fit from");

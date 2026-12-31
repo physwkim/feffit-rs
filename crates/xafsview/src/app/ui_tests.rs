@@ -23538,6 +23538,54 @@ fn the_first_scan_watched_is_the_default_standard() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan is aligned to a group of its own edge: with none picked the groups
+/// of another edge are passed over, and one picked is told of in `status`.
+#[test]
+fn the_watcher_aligns_no_scan_to_another_edge() {
+    let pt = &*shifted(2585.0);
+    let dir = folder("watchedge", &[("pt.dat", pt), ("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("pt.dat")]);
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str, standard: Option<&str>| {
+        let args = json!({
+            "action": action, "dir": dir, "pattern": "cu", "interval": 3600, "standard": standard,
+        });
+        let args = serde_json::from_value(args).unwrap();
+        let app = h.state_mut();
+        let (groups, import) = (&app.session.groups, app.import.as_ref());
+        let reply = app.watcher.apply_mcp(groups, import, &args).unwrap();
+        settle(h);
+        reply
+    };
+    let watch = |h: &mut Harness<'static, XafsViewApp>, standard, scans: &[(&str, f64)]| {
+        call(h, "start", standard);
+        for (scan, de) in scans {
+            std::fs::write(dir.join(scan), shifted(*de)).unwrap();
+            call(h, "check", None);
+        }
+        call(h, "stop", None);
+        let shift = |scan: &(&str, f64)| {
+            let label = scan.0.replace('.', "_");
+            let groups = &h.state().session.groups;
+            groups
+                .iter()
+                .find(|g| g.label == label)
+                .unwrap()
+                .energy_shift
+        };
+        scans.iter().map(shift).collect::<Vec<_>>()
+    };
+    let own = watch(&mut h, None, &[("cu.001", 0.0), ("cu.002", 0.7)]);
+    assert!(own[0] == 0.0 && (own[1] + 0.7).abs() < 0.05, "{own:?}");
+    assert_eq!(call(&mut h, "status", None), "not watching");
+
+    assert_eq!(watch(&mut h, Some("pt"), &[("cu.003", 0.0)]), [0.0]);
+    let status = call(&mut h, "status", None);
+    let told = "cu_003: not aligned: aligning it to pt would move it by +2585.0 eV, over the 50 eV";
+    assert!(status.contains(told), "{status}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_watcher_aligns_by_the_foils_when_both_have_one() {
     use crate::mcp::WatcherArgs;

@@ -973,8 +973,9 @@ pub struct WatcherArgs {
     /// 50).
     pub emin: Option<Given<f64>>,
     pub emax: Option<Given<f64>>,
-    /// The group to align to, by label; left out, the window's, else the first
-    /// group with μ(E).
+    /// The group to align to, by label; left out, the window's, else for each
+    /// scan the first group with μ(E) at its own edge (E0 within 50 eV). A scan
+    /// that would move by more than 50 eV is of another edge and is not aligned.
     pub standard: Option<GroupRef>,
 }
 
@@ -1966,7 +1967,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; a file there at the start is a scan once it changes; stop imports the scans still under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one since the start that was skipped or failed, read in part, aligned over less than the range asked for, or given a background beyond its χ(k) standard, with the reason."
+        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; a file there at the start is a scan once it changes; stop imports the scans still under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one since the start that was skipped or failed, read in part, not aligned, aligned over less than the range asked for, or given a background beyond its χ(k) standard, with the reason."
     )]
     async fn watcher(
         &self,
