@@ -9,6 +9,9 @@ versioned independently.
 
 ### Changed
 
+- The Feff step, and the MCP tool `run_feff`, run FEFF8L by default. FEFF10 is the
+  other choice, and stays the default where no FEFF8L is found, as in a build
+  from crates.io. A project keeps the one it was saved with.
 - The data watcher, with no standard picked, aligns each scan to the first
   group at the scan's own edge; the first scan of an edge nobody has loaded is
   the standard for those after it.
