@@ -1107,8 +1107,9 @@ fn unnumbered(name: &str) -> Option<&str> {
 /// where one of the names is another file's, in the first of `<name>_2`,
 /// `<name>_3`, … in `dir` where none is. Its files carry no mark of the run they
 /// come from, so a file is ours only if it is the same to the byte, which makes
-/// the same run again go to the same folder. Returns that folder and what `work`
-/// did; files not delivered stay where they are.
+/// the same run again go to the same folder ([`UNSET`] are left as they are
+/// there). Returns that folder and what `work` did; files not delivered stay where
+/// they are.
 pub(crate) fn run_into<T>(
     dir: &Path,
     name: &str,
@@ -1262,6 +1263,10 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The files in which FEFF10 writes memory it never set, unless its FMS is asked
+/// for: they differ between two runs of one input.
+const UNSET: [&str; 4] = ["fms.bin", "gg.bin", "gg.dat", "gtr.dat"];
+
 /// How long a run waits for another to get its files into the same folder.
 const A_RUN: Duration = Duration::from_secs(5);
 
@@ -1274,9 +1279,17 @@ fn put_run(files: &[(OsString, Vec<u8>)], folder: &Path) -> Put {
         .map(|(name, content)| (folder.join(name), &**content))
         .collect();
     let there = |(path, content): &&(PathBuf, &[u8])| holds(path, content);
-    if let Some((first, _)) = files.iter().find(|file| !there(file)) {
+    let unset = |path: &Path| UNSET.iter().any(|name| path.ends_with(name));
+    let missing = || {
+        let mut new: Vec<_> = files.iter().filter(|file| !there(file)).collect();
+        if new.iter().all(|(path, _)| unset(path)) {
+            new.retain(|(path, _)| !is_taken(path));
+        }
+        new
+    };
+    if let Some((first, _)) = missing().first() {
         let lock = claim(&folder.join("feff"), false, A_RUN).map_err(|e| (first.clone(), e))?;
-        let new: Vec<_> = files.iter().filter(|file| !there(file)).collect();
+        let new = missing();
         if let Some((path, _)) = new.iter().find(|(path, _)| is_taken(path)) {
             return Err((path.clone(), another()));
         }
@@ -1951,6 +1964,38 @@ mod tests {
         failed.clear();
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), before.len());
         assert_eq!(texts(&out), before);
+    }
+
+    #[test]
+    fn a_run_that_differs_in_unset_memory_alone_is_the_same_run() {
+        let dir = std::env::temp_dir().join(format!("xafsview_unset_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |path: &str, memory: &str| {
+            let ran = run_into(&dir, "feff", |made| {
+                let all = UNSET.map(|name| (name, memory));
+                for (name, text) in all.into_iter().chain([("feff0001.dat", path)]) {
+                    std::fs::write(made.join(name), text).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            });
+            ran.unwrap_or_else(|e| panic!("{e}")).0
+        };
+        assert_eq!(run("a path", "0.0"), dir);
+        let first = texts(&dir);
+        assert_eq!(run("a path", "4E+25"), dir);
+        assert_eq!(texts(&dir), first);
+        std::fs::remove_file(dir.join("gg.dat")).unwrap();
+        assert_eq!(run("a path", "0.0"), dir);
+        assert_eq!(texts(&dir), first);
+
+        let second = dir.join("feff_2");
+        assert_eq!(run("another", "0.0"), second);
+        assert_eq!(run("another", "4E+25"), second);
+        assert_eq!(
+            std::fs::read_to_string(second.join("gg.dat")).unwrap(),
+            "0.0"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The same run again is written there, and any other is not.
