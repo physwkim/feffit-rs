@@ -26095,7 +26095,11 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
         ("remove_groups", &[], ACTS),
         ("remove_paths", &[], ACTS),
         ("run_autobk", &[], ACTS),
-        ("run_feff", &[], "its other backend is a program to install"),
+        (
+            "run_feff",
+            &[],
+            "one of its backends is a program to install",
+        ),
         ("run_multi_autobk", &[], ACTS),
         ("screenshot", &[], TELLS),
         ("select_groups", &[], ACTS),

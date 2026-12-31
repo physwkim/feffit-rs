@@ -4,9 +4,9 @@
 //! All three share one `feff.inp` text buffer owned by the app: Atoms *writes*
 //! it, Feff *edits and runs* it, Plot Sites *reads* it. The crystal/cluster math
 //! and `feff.inp` parsing live in the headless [`feffinp`](feffit::feffinp) crate; running FEFF is
-//! [`feffrun`](feffit::feffrun) (the in-process FEFF10 pipeline by default; the external FEFF8.5L
-//! pipeline stays selectable — its `feff8l_*` binaries ship bundled under
-//! `assets/feff8l/<platform>/`); the 3D scene is `rsplot`'s [`SceneWidget`].
+//! [`feffrun`](feffit::feffrun) (the external FEFF8.5L pipeline by default, its `feff8l_*`
+//! binaries bundled under `assets/feff8l/<platform>/`; the in-process FEFF10
+//! pipeline stays selectable); the 3D scene is `rsplot`'s [`SceneWidget`].
 //!
 //! **Scope note.** The Atoms step *does* apply space-group symmetry: enter the
 //! asymmetric unit plus the space-group number, and [`AtomsTab::build`] expands
@@ -557,7 +557,7 @@ fn wrap01(x: f64) -> f64 {
 /// Which FEFF backend to run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackendSel {
-    /// In-process FEFF10 (no external executables). The default. (The old
+    /// In-process FEFF10 (no external executables). (The old
     /// `Ameyanagi/feff10-rs#1` Linux/Windows breakage that kept this disabled
     /// is gone in the `feff10 0.2.3` dep — the `feff10_pipeline_*` integration
     /// test covers it.)
@@ -568,6 +568,16 @@ enum BackendSel {
 }
 
 impl BackendSel {
+    /// What a new session runs. A build from crates.io has no FEFF8L programs:
+    /// their size is over the limit there.
+    fn of_new_session(feff8l_found: bool) -> Self {
+        if feff8l_found {
+            BackendSel::Feff8l
+        } else {
+            BackendSel::Feff10
+        }
+    }
+
     /// Resolve this choice into a concrete [`Runner`]: FEFF8L from
     /// [`bundled_feff8l_bindir`] (`FEFF8L_DIR`, then the bundled binaries),
     /// else from `PATH`.
@@ -592,6 +602,18 @@ enum Runner {
     Feff8lPath,
 }
 
+fn has_feff8l(dir: &Path) -> bool {
+    dir.join(format!("feff8l_pot{}", std::env::consts::EXE_SUFFIX))
+        .is_file()
+}
+
+/// Whether there is a FEFF8L for [`BackendSel::runner`] to run.
+fn feff8l_found() -> bool {
+    bundled_feff8l_bindir().is_some()
+        || std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| has_feff8l(&dir)))
+}
+
 /// Locate the bundled `feff8l_*` binaries for the current platform.
 ///
 /// Resolution order: an explicit `FEFF8L_DIR` override, then a `feff8l/`
@@ -606,13 +628,11 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
     } else {
         "linux64"
     };
-    let probe = format!("feff8l_pot{}", std::env::consts::EXE_SUFFIX);
-    let has_exes = |dir: &Path| dir.join(&probe).is_file();
 
     // 1. Explicit override.
     if let Some(d) = std::env::var_os(feffit::feffrun::BIN_DIR_ENV) {
         let p = PathBuf::from(d);
-        if has_exes(&p) {
+        if has_feff8l(&p) {
             return Some(p);
         }
     }
@@ -621,7 +641,7 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
         && let Some(dir) = exe.parent()
     {
         let p = dir.join("feff8l").join(sub);
-        if has_exes(&p) {
+        if has_feff8l(&p) {
             return Some(p);
         }
     }
@@ -629,7 +649,7 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets/feff8l")
         .join(sub);
-    if has_exes(&p) {
+    if has_feff8l(&p) {
         return Some(p);
     }
     None
@@ -681,7 +701,7 @@ pub struct FeffTab {
 impl Default for FeffTab {
     fn default() -> Self {
         Self {
-            backend: BackendSel::Feff10,
+            backend: BackendSel::of_new_session(feff8l_found()),
             running: false,
             rx: None,
             last: None,
@@ -725,8 +745,8 @@ impl FeffTab {
         ui.add_space(8.0);
         ui.label("Select Feff Version");
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.backend, BackendSel::Feff10, "FEFF10 (in-process)");
             ui.selectable_value(&mut self.backend, BackendSel::Feff8l, "FEFF8L (external)");
+            ui.selectable_value(&mut self.backend, BackendSel::Feff10, "FEFF10 (in-process)");
         });
         ui.add_space(8.0);
         let has_inp = !feff_inp.trim().is_empty();
@@ -1692,9 +1712,15 @@ mod tests {
     #[test]
     fn a_refused_run_keeps_the_backend() {
         let mut tab = FeffTab::default();
-        let e = tab.mcp_start(Some("feff8l"), "  ", None).unwrap_err();
+        let e = tab.mcp_start(Some("feff10"), "  ", None).unwrap_err();
         assert!(e.starts_with("feff.inp is empty"), "{e}");
-        assert!(tab.backend == BackendSel::Feff10);
+        assert!(tab.backend == BackendSel::Feff8l);
+    }
+
+    #[test]
+    fn a_new_session_runs_feff8l_where_there_is_one() {
+        assert!(FeffTab::default().backend == BackendSel::Feff8l);
+        assert!(BackendSel::of_new_session(false) == BackendSel::Feff10);
     }
 
     #[test]
@@ -1757,7 +1783,6 @@ mod tests {
         // A dev checkout (via CARGO_MANIFEST_DIR), or CI with FEFF8L_DIR set,
         // must resolve to a directory that actually holds feff8l_pot.
         let dir = bundled_feff8l_bindir().expect("feff8l bin dir should resolve");
-        let probe = format!("feff8l_pot{}", std::env::consts::EXE_SUFFIX);
-        assert!(dir.join(&probe).is_file(), "resolved {dir:?} lacks {probe}");
+        assert!(has_feff8l(&dir), "resolved {dir:?} lacks feff8l_pot");
     }
 }
