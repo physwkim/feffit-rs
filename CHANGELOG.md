@@ -7,6 +7,8 @@ versioned independently.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-31
+
 ### Changed
 
 - The Feff step, and the MCP tool `run_feff`, run FEFF8L by default. FEFF10 is the
@@ -1361,7 +1363,8 @@ Earlier releases predate this changelog; see the GitHub release notes.
 
 See the GitHub release notes.
 
-[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.6.2...HEAD
+[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.6.3...HEAD
+[0.6.3]: https://github.com/physwkim/feffit-rs/compare/0.6.2...0.6.3
 [0.6.2]: https://github.com/physwkim/feffit-rs/compare/0.6.1...0.6.2
 [0.6.1]: https://github.com/physwkim/feffit-rs/compare/0.6.0...0.6.1
 [0.6.0]: https://github.com/physwkim/feffit-rs/compare/0.5.0...0.6.0
