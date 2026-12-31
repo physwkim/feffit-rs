@@ -494,7 +494,8 @@ pub struct SetParamsArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AutobkPatch {
-    /// Manual E₀ (eV). Setting it turns E₀ auto-detection off.
+    /// Manual E₀ (eV) for the groups reduced next. Setting it turns E₀
+    /// auto-detection off; a file loaded later finds its own all the same.
     pub e0: Option<Given<f64>>,
     /// Re-enable automatic E₀ detection. `false` turns it off, and E₀ starts at
     /// the current group's: the one set for it, else the one found.
@@ -1574,7 +1575,7 @@ fn closing() -> ErrorData {
 #[tool_router(vis = "pub(crate)")]
 impl XafsMcp {
     #[tool(
-        description = "Load XAS data (beamline column files or .xmu): columns are auto-detected, μ(E) is built and each file becomes a group. `path` loads one file (it becomes current); `paths` loads a batch with the first file's column mapping. Names each file skipped or failed, and what of a file was not read."
+        description = "Load XAS data (beamline column files or .xmu): columns are auto-detected, μ(E) is built and each file becomes a group with an E0 and edge step of its own, whatever is set for another. `path` loads one file (it becomes current); `paths` loads a batch with the first file's column mapping. Names each file skipped or failed, and what of a file was not read."
     )]
     async fn load_data(
         &self,

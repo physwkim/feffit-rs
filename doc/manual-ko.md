@@ -326,6 +326,10 @@ measured(측정), calculated(계산), reconstructed(재구성) 가운데 하나�
   레코드)도 레코드에 적힌 설정이 나타납니다. 그 밖에 아직 처리하지 않은 group으로 바꾸거나, 칸의 값이 아직 어느
   group에도 적용되지 않았으면(MCP로 바꾼 값 등) 칸은 그대로 두고 다음 처리에
   씁니다.
+- 정해 둔 E₀와 edge step은 그 group의 값입니다. 새로 여는 파일과 폴더 감시가 읽는
+  스캔은 칸의 나머지 설정으로 처리하되 E₀와 edge step은 제 데이터에서 찾고, 아직
+  처리하지 않은 group으로 바꾸거나 group을 모두 지우면 두 칸은 auto로 돌아갑니다.
+  여러 group에 같은 E₀를 쓰려면 다 연 뒤 E₀를 적고 **Multiple AUTOBK**을 누릅니다.
 - auto를 끄면 칸은 그 group에 정해 둔 값에서 시작하고, 정해 둔 값이 없으면
   처리할 때 찾은 값에서 시작합니다. pre-edge나 normalization 범위가 통째로
   데이터 밖이면 가장 가까운 끝의 점들로 맞추고, 그렇게 했다고 Normalize

@@ -1522,8 +1522,10 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
 
     let raw = json!({"clear": true, "stage": [dir.join("raw.dat")], "start": true});
     let reply = bench.call("open_data", &raw).unwrap();
-    assert_eq!(told(&reply), ["raw"], "open_data: {reply}");
-    count(&reply, 1);
+    assert!(
+        told(&reply).is_empty(),
+        "a file read finds its own: {reply}"
+    );
 
     bench
         .call("set_params", &json!({"autobk": {"e0_auto": true}}))
@@ -21156,11 +21158,10 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// As an alignment asked for: the E0 the reduction steps sets for a watched scan is
-/// from before the watcher aligns it, and the standard's may be from before a
-/// shift of its own.
+/// As an alignment asked for: the E0 of a watch's standard may be from before a
+/// shift of its own. That set in the reduction steps is no watched scan's.
 #[test]
-fn a_watched_scans_e0_from_before_its_alignment_is_told() {
+fn the_e0_a_watchs_standard_leaves_behind_is_told() {
     use crate::mcp::McpRequest as Ask;
     use output_files::ask;
     use serde_json::{from_value, json};
@@ -21196,9 +21197,9 @@ fn a_watched_scans_e0_from_before_its_alignment_is_told() {
     watcher(&mut h, "start");
     import(&mut h, "w.001", 0);
     let status = import(&mut h, "w.002", 1);
-    let note = format!("w_001: E0 {e0:.2} eV is from before its energy shift of -15.00 eV");
-    assert_eq!(status.matches(&note).count(), 1, "{status}");
-    assert!(h.state().status.text(None).contains(&note));
+    assert!(!status.contains("from before"), "{status}");
+    let scan = &h.state().session.groups[2];
+    assert_eq!(scan.reduced_with.as_ref().unwrap().pre.e0, None);
 
     // The standard moves while the watch runs: the next scan is aligned about
     // the E0 it leaves behind.
@@ -21216,6 +21217,61 @@ fn a_watched_scans_e0_from_before_its_alignment_is_told() {
         let status = import(&mut h, scan, n);
         assert_eq!(of_cu(&status), 1, "{scan}: {status}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The E0 and edge step set for a group are its own: a file read finds others,
+/// with that group shown or gone, read alone or in a batch.
+#[test]
+fn a_file_read_finds_its_own_e0_and_edge_step() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    use serde_json::{from_value, json};
+
+    let texts = [
+        ("a.dat", 0.0),
+        ("b.dat", 3.0),
+        ("c.dat", 5.0),
+        ("d.dat", 7.0),
+    ];
+    let texts = texts.map(|(name, by)| (name, shifted(by)));
+    let texts: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let dir = folder("ownedge", &texts);
+    let mut h = harness();
+    let finds = |h: &Harness<'static, XafsViewApp>, i: usize| {
+        let g = &h.state().session.groups[i];
+        let pre = &g.reduced_with.as_ref().unwrap().pre;
+        assert_eq!((pre.e0, pre.step), (None, None), "{}", g.label);
+        let found = feffit::xasproc::find_e0(&g.energy, &g.mu).unwrap();
+        assert_eq!(g.e0, Some(found), "{}", g.label);
+        assert_ne!(g.edge_step, Some(5.0), "{}", g.label);
+    };
+    let shown = |h: &Harness<'static, XafsViewApp>| {
+        let pre = h.state().reduction.pre_params();
+        (pre.e0, pre.step)
+    };
+
+    load(&mut h, &[dir.join("a.dat")]);
+    let args = from_value(json!({"autobk": {"e0": 8990.0, "edge_step": 5.0}})).unwrap();
+    ask(&mut h, |reply| Ask::SetParams { args, reply }).unwrap();
+    ask(&mut h, |reply| Ask::RunAutobk { reply }).unwrap();
+    assert_eq!(h.state().session.groups[0].e0, Some(8990.0));
+
+    load(&mut h, &[dir.join("b.dat"), dir.join("c.dat")]);
+    finds(&h, 1);
+    finds(&h, 2);
+    h.run();
+    assert_eq!(shown(&h), (None, None));
+
+    h.state_mut().session.current = Some(0);
+    h.run();
+    assert_eq!(shown(&h), (Some(8990.0), Some(5.0)));
+    let indices = from_value(json!([0, 1, 2])).unwrap();
+    ask(&mut h, |reply| Ask::RemoveGroups { indices, reply }).unwrap();
+    let paths = vec![dir.join("d.dat")];
+    ask(&mut h, |reply| Ask::LoadData { paths, reply }).unwrap();
+    ask(&mut h, |reply| Ask::RunAutobk { reply }).unwrap();
+    finds(&h, 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

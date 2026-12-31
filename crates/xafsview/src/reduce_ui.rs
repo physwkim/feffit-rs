@@ -428,6 +428,14 @@ impl ReductionUi {
         }
     }
 
+    /// What a file just read is reduced with: the fields' settings with an E0
+    /// and edge step of its own, as those set are another spectrum's.
+    pub fn new_file_params(&self) -> ReduceParams {
+        let mut p = self.reduce_params();
+        (p.pre.e0, p.pre.step) = (None, None);
+        p
+    }
+
     /// Show `p` in the fields, so that [`reduce_params`](Self::reduce_params)
     /// gives it back.
     pub fn load(&mut self, p: &ReduceParams) {
@@ -486,8 +494,13 @@ impl ReductionUi {
     /// Athena record's, whenever the current group or its settings change. A
     /// group with neither leaves the fields as they are, and so do fields
     /// holding settings no group was reduced with yet (an edit the live preview
-    /// did not run, such as one over MCP), until a run records them.
+    /// did not run, such as one over MCP), until a run records them. An E0 or
+    /// edge step set for a group never stays for another.
     pub fn follow_group(&mut self, current: Option<(Pick, &XasGroup)>) {
+        let same = |(of, _): &(Pick, _)| current.is_some_and(|(pick, _)| pick == *of);
+        if !self.followed.as_ref().is_some_and(same) {
+            self.leave_group();
+        }
         let Some((pick, g)) = current else {
             self.followed = None;
             return;
@@ -509,6 +522,19 @@ impl ReductionUi {
             }
         }
         self.followed = Some((pick, own));
+    }
+
+    /// Put the E0 and edge step a group was reduced with back to auto.
+    fn leave_group(&mut self) {
+        let of_group = &mut self.loaded.pre;
+        if !self.e0_auto && of_group.e0 == Some(self.e0) {
+            self.e0_auto = true;
+            of_group.e0 = None;
+        }
+        if !self.step_auto && of_group.step == Some(self.step) {
+            self.step_auto = true;
+            of_group.step = None;
+        }
     }
 
     /// A group was reduced with what the fields show.
@@ -1212,6 +1238,50 @@ mod tests {
         a.reduced_with = record(1.7);
         ui.follow_group(Some((at(0), &a)));
         assert_eq!(ui.rbkg, 1.7, "a new record of the same group shows");
+    }
+
+    /// The E0 and edge step a group was reduced with leave the fields with it;
+    /// those no group was reduced with yet stay for the next run.
+    #[test]
+    fn a_set_e0_and_step_leave_with_their_group() {
+        let set = |e0, step, rbkg| {
+            let mut p = ReductionUi::default().reduce_params();
+            (p.pre.e0, p.pre.step, p.autobk.rbkg) = (e0, step, rbkg);
+            p
+        };
+        let of = |p| XasGroup {
+            reduced_with: Some(p),
+            ..XasGroup::default()
+        };
+        let pt = of(set(Some(11564.725), Some(1.5), 1.1));
+        let (new, none) = (of(set(None, None, 1.4)), XasGroup::default());
+        let list = Groups::from(vec![XasGroup::default(); 3]);
+        let at = |i| Pick::of(&list, Some(i));
+        let shown = |ui: &ReductionUi| (ui.pre_params().e0, ui.pre_params().step);
+
+        for (after, rbkg) in [(None, 1.1), (Some((at(1), &none)), 1.1)] {
+            let mut ui = ReductionUi::default();
+            ui.follow_group(Some((at(0), &pt)));
+            assert_eq!(shown(&ui), (Some(11564.725), Some(1.5)));
+            ui.follow_group(after);
+            assert_eq!(shown(&ui), (None, None));
+            assert_eq!(ui.rbkg, rbkg, "the rest stays");
+            ui.follow_group(Some((at(0), &pt)));
+            assert_eq!(shown(&ui), (Some(11564.725), Some(1.5)), "back on it");
+        }
+
+        // A file read with an edit no group was reduced with before.
+        let mut ui = ReductionUi::default();
+        ui.follow_group(Some((at(0), &pt)));
+        ui.rbkg = 1.4;
+        assert_eq!(ui.new_file_params(), *new.reduced_with.as_ref().unwrap());
+        ui.follow_group(Some((at(2), &new)));
+        assert_eq!((shown(&ui), ui.rbkg), ((None, None), 1.4));
+
+        ui.follow_group(Some((at(0), &pt)));
+        (ui.e0, ui.step) = (8979.0, 2.0);
+        ui.follow_group(Some((at(1), &none)));
+        assert_eq!(shown(&ui), (Some(8979.0), Some(2.0)), "not used yet");
     }
 
     #[test]

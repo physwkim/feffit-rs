@@ -3728,12 +3728,13 @@ impl XafsViewApp {
         skipped: Vec<LogEntry>,
         watched: bool,
     ) {
+        self.end_edits();
         let ReduceParams {
             pre,
             autobk: bk,
             ft,
             xftr: xr,
-        } = self.settings();
+        } = self.reduction.new_file_params();
         let total = paths.len();
         let saving = self.saving;
         let started = self.jobs.start("Batch μ(E)", total, move |job| {
