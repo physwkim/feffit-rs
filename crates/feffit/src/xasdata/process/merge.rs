@@ -141,10 +141,17 @@ pub fn merge_groups(
     let (used, excluded): (Vec<usize>, Vec<usize>) = (0..groups.len())
         .partition(|&i| first.saturating_sub(scans[i].0.len()) <= SHORT_DATA_MARGIN);
     if used.len() < 2 {
-        return Err(ProcessError::TooFewGroups {
-            need: 2,
-            got: used.len(),
-        });
+        let short: Vec<String> = excluded
+            .iter()
+            .map(|&i| format!("'{}'", groups[i].label))
+            .collect();
+        return Err(ProcessError::Invalid(format!(
+            "nothing is left to merge '{}' with: {} left out as too short, more than \
+             {SHORT_DATA_MARGIN} points shorter than it; a shorter scan as the standard keeps the \
+             longer ones",
+            groups[0].label,
+            short.join(", ")
+        )));
     }
     let along = if space == MergeSpace::Chi {
         "k"
@@ -378,9 +385,12 @@ mod tests {
         assert_eq!((m.used, m.excluded), (vec![0, 1], vec![2]));
         assert_eq!(m.group.energy, x[..29].to_vec());
         assert_eq!(m.group.stddev, Some(vec![0.0; 29]));
+        let d = scan("d", &x[..20], &y[..20]);
+        let refused = merge_groups(&[&a, &c, &d], MergeSpace::Mu, MergeWeight::Importance);
         assert_eq!(
-            merge_groups(&[&a, &c], MergeSpace::Mu, MergeWeight::Importance).unwrap_err(),
-            ProcessError::TooFewGroups { need: 2, got: 1 }
+            refused.unwrap_err().to_string(),
+            "nothing is left to merge 'a' with: 'c', 'd' left out as too short, more than 10 \
+             points shorter than it; a shorter scan as the standard keeps the longer ones"
         );
     }
 
